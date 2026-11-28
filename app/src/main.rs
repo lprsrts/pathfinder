@@ -35,10 +35,12 @@ Usage: pathfinder [command]
   pathfinder bug [what happened]
                               Send a bug report (you see it all first)
   pathfinder update [--check] Install the newest release
+  pathfinder setup <harness>  Wire MCP, hooks, and skill for an AI harness
   pathfinder paths            Where settings, data and logs are kept
   pathfinder help             This text
 
 For developers:
+  pathfinder hook <harness>   Run a cross-harness lifecycle hook (reads stdin)
   pathfinder models [--refresh]
                               The models your keys can use
   pathfinder coverage [--export] [folder]
@@ -83,8 +85,25 @@ async fn main() -> std::process::ExitCode {
             eprintln!("The Zed agent server was removed. Run `pathfinder` in a terminal instead.");
             return ExitCode::from(2);
         }
+        "hook" => {
+            return match hook::run(&args[1..]) {
+                Ok(resp) => {
+                    if !resp.stdout.is_empty() {
+                        print!("{}", resp.stdout);
+                    }
+                    if !resp.stderr.is_empty() {
+                        eprint!("{}", resp.stderr);
+                    }
+                    ExitCode::from(resp.exit_code)
+                }
+                Err(e) => {
+                    eprintln!("{}", explain(&e));
+                    ExitCode::from(2)
+                }
+            };
+        }
         "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" | "serve"
-        | "mcp" | "tool" => {}
+        | "mcp" | "tool" | "setup" => {}
         other => {
             eprintln!("Unknown command `{other}`.\n\n{}", usage());
             return ExitCode::from(2);
@@ -210,6 +229,7 @@ async fn run(args: Vec<String>) -> Result<()> {
         Some("coverage") => cli::coverage(&args[1..]),
         Some("mcp") => cli::mcp(&args[1..]).await,
         Some("tool") => cli::tool(&args[1..]).await,
+        Some("setup") => setup::run(&args[1..]),
         Some("eval") => {
             // Live suites run in a throwaway database; the record suites
             // read your real one.
