@@ -11,6 +11,9 @@ struct ThreadView: View {
     @FocusState private var isComposerFocused: Bool
     @State private var isDropTargeted = false
     @State private var hoveredSlashCmd: String?
+    @State private var showModelPopover = false
+    @State private var isAttachHovered = false
+    @State private var isModelButtonHovered = false
 
     private let readingMaxWidth: CGFloat = 740
     private let composerMaxWidth: CGFloat = 760
@@ -331,41 +334,55 @@ struct ThreadView: View {
                     .padding(.top, 11)
                     .padding(.bottom, 6)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Button {
                             state.pickAttachments()
                         } label: {
-                            Label("Attach files", systemImage: "plus")
-                                .labelStyle(.iconOnly)
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(isAttachHovered ? .primary : .secondary)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    isAttachHovered ? Color(nsColor: .quaternaryLabelColor).opacity(0.6) : Color.clear,
+                                    in: Circle()
+                                )
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.accessoryBarAction)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
+                        .animation(.easeOut(duration: 0.12), value: isAttachHovered)
+                        .onHover { isAttachHovered = $0 }
                         .help("Attach files")
 
-                        Menu {
-                            if state.availableModels.isEmpty {
-                                Text("No models configured")
-                            } else {
-                                ForEach(state.availableModels) { model in
-                                    Button {
-                                        state.selectModel(model.id)
-                                    } label: {
-                                        if (state.selectedModelId ?? thread.modelMain) == model.id {
-                                            Label(model.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(model.label)
-                                        }
-                                    }
-                                }
-                            }
+                        Button {
+                            state.refreshModels(for: thread.id)
+                            showModelPopover.toggle()
                         } label: {
-                            Text(state.currentModelLabel)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(state.composerModelSummary)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .foregroundStyle(isModelButtonHovered || showModelPopover ? .primary : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                isModelButtonHovered || showModelPopover
+                                    ? Color(nsColor: .quaternaryLabelColor).opacity(0.55)
+                                    : Color.clear,
+                                in: Capsule()
+                            )
+                            .contentShape(Capsule())
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .help("Select model")
+                        .buttonStyle(.plain)
+                        .animation(.easeOut(duration: 0.12), value: isModelButtonHovered)
+                        .onHover { isModelButtonHovered = $0 }
+                        .popover(isPresented: $showModelPopover, arrowEdge: .top) {
+                            ModelPickerPopover(state: state)
+                        }
+                        .help("Configure System 2, System 1, and Decision models")
 
                         Spacer(minLength: 8)
 
@@ -378,7 +395,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.circle)
-                            .controlSize(.regular)
+                            .controlSize(.small)
                             .help("Stop response")
                         } else if canSend {
                             Button {
@@ -389,7 +406,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.circle)
-                            .controlSize(.regular)
+                            .controlSize(.small)
                             .help("Send message")
                         } else {
                             Button {
@@ -400,7 +417,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
-                            .controlSize(.regular)
+                            .controlSize(.small)
                             .disabled(true)
                             .help("Send message")
                         }
@@ -408,7 +425,7 @@ struct ThreadView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 8)
                 }
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }
@@ -447,6 +464,182 @@ struct ThreadView: View {
             }
         }
         return true
+    }
+}
+
+// MARK: - Native Popover for System 2 (Main), System 1 (Fast), and Decision Models
+
+private struct ModelPickerPopover: View {
+    @Bindable var state: AppState
+
+    enum Tier: String, CaseIterable, Identifiable {
+        case system2 = "System 2"
+        case system1 = "System 1"
+        case decision = "Decision"
+        var id: String { rawValue }
+    }
+
+    @State private var selectedTier: Tier = .system2
+    @State private var filterText: String = ""
+
+    private let effortLevels = ["default", "low", "medium", "high"]
+
+    private var filteredModels: [ModelChoice] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return state.modelSettings.models }
+        return state.modelSettings.models.filter {
+            $0.label.lowercased().contains(q) || $0.id.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Tier", selection: $selectedTier) {
+                ForEach(Tier.allCases) { tier in
+                    Text(tier.rawValue).tag(tier)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if selectedTier == .decision {
+                decisionSection
+            } else {
+                modelListSection(isSystem2: selectedTier == .system2)
+            }
+        }
+        .padding(12)
+        .frame(width: 310)
+    }
+
+    @ViewBuilder
+    private func modelListSection(isSystem2: Bool) -> some View {
+        let activeId = isSystem2 ? state.modelSettings.system2 : state.modelSettings.system1
+        let optionKey = isSystem2 ? "system2" : "system1"
+        let effortKey = isSystem2 ? "effort" : "fast_effort"
+        let currentEffort = isSystem2 ? state.modelSettings.effort : state.modelSettings.fastEffort
+
+        TextField("Filter models…", text: $filterText)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                if filteredModels.isEmpty {
+                    Text("No matching models")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                } else {
+                    ForEach(filteredModels) { model in
+                        let isSelected = model.id == activeId
+                        Button {
+                            state.setModelOption(optionKey, value: model.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(model.label)
+                                    .font(.callout)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected
+                                    ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+                                    : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .frame(height: 210)
+
+        Divider()
+
+        HStack(spacing: 8) {
+            Text("Effort")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker(
+                "Effort",
+                selection: Binding(
+                    get: { currentEffort },
+                    set: { state.setModelOption(effortKey, value: $0) }
+                )
+            ) {
+                ForEach(effortLevels, id: \.self) { level in
+                    Text(level.capitalized).tag(level)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .labelsHidden()
+        }
+    }
+
+    private var decisionSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(
+                "Enable Decision Model",
+                isOn: Binding(
+                    get: { state.modelSettings.decisionsOn },
+                    set: { state.setDecisionsEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            if state.modelSettings.decisionAvailable.isEmpty {
+                Text("No decision model providers are configured.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(state.modelSettings.decisionAvailable, id: \.self) { provider in
+                        let isSelected = state.modelSettings.decisionModel == provider
+                        Button {
+                            state.setModelOption("decision_model", value: provider)
+                        } label: {
+                            HStack {
+                                Text(provider.capitalized)
+                                    .font(.callout)
+                                Spacer()
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected
+                                    ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+                                    : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!state.modelSettings.decisionsOn)
+                        .opacity(state.modelSettings.decisionsOn ? 1 : 0.45)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

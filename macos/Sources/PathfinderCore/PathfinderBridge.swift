@@ -21,8 +21,34 @@ public struct ModelChoice: Identifiable, Hashable, Sendable {
 }
 
 public struct ModelListResponse: Sendable {
-    public let models: [ModelChoice]
-    public let currentMain: String?
+    public var models: [ModelChoice]
+    public var system2: String?
+    public var system1: String?
+    public var effort: String
+    public var fastEffort: String
+    public var decisionsOn: Bool
+    public var decisionModel: String?
+    public var decisionAvailable: [String]
+
+    public init(
+        models: [ModelChoice] = [],
+        system2: String? = nil,
+        system1: String? = nil,
+        effort: String = "default",
+        fastEffort: String = "default",
+        decisionsOn: Bool = false,
+        decisionModel: String? = nil,
+        decisionAvailable: [String] = []
+    ) {
+        self.models = models
+        self.system2 = system2
+        self.system1 = system1
+        self.effort = effort
+        self.fastEffort = fastEffort
+        self.decisionsOn = decisionsOn
+        self.decisionModel = decisionModel
+        self.decisionAvailable = decisionAvailable
+    }
 }
 
 /// Manages a persistent `pathfinder serve` subprocess over stdio NDJSON.
@@ -213,14 +239,36 @@ public actor PathfinderBridge {
         }
     }
 
-    public func setModel(sessionId: String, modelId: String) async throws {
+    public func setOption(sessionId: String, option: String, value: String) async throws {
         try ensureRunning()
         let id = allocateId()
         let payload: [String: Any] = [
-            "op": "set_model",
+            "op": "set_option",
             "id": id,
             "session_id": sessionId,
-            "model_id": modelId,
+            "option": option,
+            "value": value,
+        ]
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pendingVoid[id] = cont
+            do {
+                try sendJSON(payload)
+            } catch {
+                pendingVoid.removeValue(forKey: id)
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
+    public func setBoolOption(sessionId: String, option: String, flag: Bool) async throws {
+        try ensureRunning()
+        let id = allocateId()
+        let payload: [String: Any] = [
+            "op": "set_option",
+            "id": id,
+            "session_id": sessionId,
+            "option": option,
+            "flag": flag,
         ]
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             pendingVoid[id] = cont
@@ -385,8 +433,16 @@ public actor PathfinderBridge {
                     let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? mid
                     return ModelChoice(id: mid, label: label)
                 }
-                let current = json["current_main"] as? String
-                cont.resume(returning: ModelListResponse(models: models, currentMain: current))
+                cont.resume(returning: ModelListResponse(
+                    models: models,
+                    system2: json["system2"] as? String,
+                    system1: json["system1"] as? String,
+                    effort: json["effort"] as? String ?? "default",
+                    fastEffort: json["fast_effort"] as? String ?? "default",
+                    decisionsOn: json["decisions_on"] as? Bool ?? false,
+                    decisionModel: json["decision_model"] as? String,
+                    decisionAvailable: json["decision_available"] as? [String] ?? []
+                ))
             } else {
                 let err = json["error"] as? String ?? "Failed to list models"
                 cont.resume(throwing: NSError(domain: "PathfinderBridge", code: 6, userInfo: [NSLocalizedDescriptionKey: err]))

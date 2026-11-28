@@ -43,10 +43,14 @@ enum Request {
         #[serde(default)]
         session_id: Option<String>,
     },
-    SetModel {
+    SetOption {
         id: String,
         session_id: String,
-        model_id: String,
+        option: String,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        flag: Option<bool>,
     },
     Ping {
         id: String,
@@ -114,14 +118,13 @@ pub async fn run(runtime: Arc<Runtime>, store: Arc<Store>) -> Result<()> {
                 emit(&stdout, json!({ "id": id, "ok": true }));
             }
             Request::ListModels { id, session_id } => {
-                let config = runtime.config();
-                let catalog = config.catalog();
-                let current_main = session_id
+                let session = session_id
                     .as_deref()
                     .and_then(|sid| store.load_session(sid).ok().flatten())
-                    .and_then(|s| config.pick(s.system2.as_deref(), true).map(|m| m.id))
-                    .or_else(|| config.pick(None, true).map(|m| m.id));
-                let models: Vec<serde_json::Value> = catalog
+                    .unwrap_or_else(|| crate::domain::Session::new(String::new(), PathBuf::new()));
+                let choices = runtime.model_choices(&session);
+                let models: Vec<serde_json::Value> = choices
+                    .catalog
                     .into_iter()
                     .map(|m| {
                         json!({
@@ -130,31 +133,47 @@ pub async fn run(runtime: Arc<Runtime>, store: Arc<Store>) -> Result<()> {
                         })
                     })
                     .collect();
+                let decision_available: Vec<String> = choices
+                    .decision_available
+                    .into_iter()
+                    .map(|p| p.id().to_string())
+                    .collect();
                 emit(
                     &stdout,
                     json!({
                         "id": id,
                         "ok": true,
                         "models": models,
-                        "current_main": current_main,
+                        "system2": choices.system2,
+                        "system1": choices.system1,
+                        "effort": choices.effort,
+                        "fast_effort": choices.fast_effort,
+                        "decisions_on": choices.decisions_on,
+                        "decision_model": choices.decision_model.map(|p| p.id().to_string()),
+                        "decision_available": decision_available,
                     }),
                 );
             }
-            Request::SetModel {
+            Request::SetOption {
                 id,
                 session_id,
-                model_id,
-            } => match runtime.set_option(
-                &session_id,
-                crate::options::MAIN_MODEL,
-                OptionValue::Id(model_id),
-            ) {
-                Ok(_) => emit(&stdout, json!({ "id": id, "ok": true })),
-                Err(e) => emit(
-                    &stdout,
-                    json!({ "id": id, "ok": false, "error": format!("{e:#}") }),
-                ),
-            },
+                option,
+                value,
+                flag,
+            } => {
+                let opt_val = if let Some(b) = flag {
+                    OptionValue::Bool(b)
+                } else {
+                    OptionValue::Id(value.unwrap_or_default())
+                };
+                match runtime.set_option(&session_id, &option, opt_val) {
+                    Ok(_) => emit(&stdout, json!({ "id": id, "ok": true })),
+                    Err(e) => emit(
+                        &stdout,
+                        json!({ "id": id, "ok": false, "error": format!("{e:#}") }),
+                    ),
+                }
+            }
             Request::NewSession { id, cwd } => {
                 let session_id = uuid::Uuid::new_v4().to_string();
                 let path = PathBuf::from(&cwd);

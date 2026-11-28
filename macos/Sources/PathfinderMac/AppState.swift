@@ -124,8 +124,7 @@ final class AppState {
     // Composer & live streaming state
     var composerText: String = ""
     var attachedFiles: [URL] = []
-    var availableModels: [ModelChoice] = []
-    var selectedModelId: String?
+    var modelSettings = ModelListResponse()
     var isStreaming: Bool = false
     var streamingThreadId: String?
     var pendingUserMessage: String?
@@ -565,7 +564,6 @@ final class AppState {
         activeThreadId = thread.id
         lastError = nil
         restoreLayout(for: thread.id)
-        selectedModelId = thread.modelMain ?? selectedModelId
         refreshModels(for: thread.id)
         if case .graph = activeRightTab?.content {
             requestFitToView()
@@ -768,36 +766,59 @@ final class AppState {
         }
     }
 
-    var currentModelLabel: String {
-        let effectiveId = selectedModelId ?? activeThread?.modelMain
-        if let id = effectiveId {
-            if let match = availableModels.first(where: { $0.id == id }) {
-                return match.label
-            }
-            return id
+    func labelForModel(_ id: String?) -> String {
+        guard let id, !id.isEmpty else { return "Default" }
+        return modelSettings.models.first(where: { $0.id == id })?.label ?? id
+    }
+
+    var composerModelSummary: String {
+        let s2 = labelForModel(modelSettings.system2 ?? activeThread?.modelMain)
+        let s1 = labelForModel(modelSettings.system1 ?? activeThread?.modelFast)
+        if s1 != "Default" && s1 != s2 {
+            return "\(s2) · \(s1)"
         }
-        return availableModels.first?.label ?? "Model"
+        return s2
     }
 
     func refreshModels(for sessionId: String?) {
         Task { [weak self] in
             guard let self else { return }
             if let res = try? await self.bridge.listModels(sessionId: sessionId) {
-                self.availableModels = res.models
-                if let current = res.currentMain {
-                    self.selectedModelId = current
-                }
+                self.modelSettings = res
             }
         }
     }
 
-    func selectModel(_ modelId: String) {
-        selectedModelId = modelId
+    func setModelOption(_ option: String, value: String) {
+        switch option {
+        case "system2": modelSettings.system2 = value
+        case "system1": modelSettings.system1 = value
+        case "effort": modelSettings.effort = value
+        case "fast_effort": modelSettings.fastEffort = value
+        case "decision_model":
+            modelSettings.decisionModel = value
+            modelSettings.decisionsOn = true
+        default: break
+        }
         guard let sessionId = activeThread?.id else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.bridge.setModel(sessionId: sessionId, modelId: modelId)
+                try await self.bridge.setOption(sessionId: sessionId, option: option, value: value)
+                self.reload()
+            } catch {
+                self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func setDecisionsEnabled(_ on: Bool) {
+        modelSettings.decisionsOn = on
+        guard let sessionId = activeThread?.id else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.bridge.setBoolOption(sessionId: sessionId, option: "decisions", flag: on)
                 self.reload()
             } catch {
                 self.lastError = error.localizedDescription
