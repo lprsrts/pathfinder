@@ -100,7 +100,7 @@ struct ThreadView: View {
             composerBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Theme.mainBackground(scheme: colorScheme))
     }
 
     // MARK: - Empty State
