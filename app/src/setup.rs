@@ -180,6 +180,12 @@ pub struct SetupEnv {
     pub cwd: PathBuf,
     pub binary: String,
     pub skill_source: Option<PathBuf>,
+    pub logo_source: Option<PathBuf>,
+    pub claude_config_dir: Option<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+    pub pi_agent_dir: Option<PathBuf>,
+    pub xdg_config_home: Option<PathBuf>,
+    pub gemini_cli_home: Option<PathBuf>,
 }
 
 impl SetupEnv {
@@ -188,11 +194,18 @@ impl SetupEnv {
         let cwd = env::current_dir().context("cannot determine current directory")?;
         let binary = resolve_binary();
         let skill_source = find_skill_source(&cwd);
+        let logo_source = find_logo_source(&cwd);
         Ok(Self {
             home,
             cwd,
             binary,
             skill_source,
+            logo_source,
+            claude_config_dir: non_empty_env_path("CLAUDE_CONFIG_DIR"),
+            codex_home: non_empty_env_path("CODEX_HOME"),
+            pi_agent_dir: non_empty_env_path("PI_CODING_AGENT_DIR"),
+            xdg_config_home: non_empty_env_path("XDG_CONFIG_HOME"),
+            gemini_cli_home: non_empty_env_path("GEMINI_CLI_HOME"),
         })
     }
 }
@@ -342,14 +355,23 @@ fn hook_command(binary: &str, harness: &str, event: &str) -> String {
 fn setup_claude(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let mut actions = Vec::new();
     // Claude Code reads user-scoped MCP servers from `~/.claude.json` and
-    // user-scoped hooks from `~/.claude/settings.json`; project scope uses
-    // `.mcp.json` and `.claude/settings.json`.
+    // user-scoped hooks from `~/.claude/settings.json` (or `<CLAUDE_CONFIG_DIR>/.claude.json`,
+    // `<CLAUDE_CONFIG_DIR>/settings.json`, and `<CLAUDE_CONFIG_DIR>/skills/pathfinder`
+    // when `CLAUDE_CONFIG_DIR` is set); project scope uses `.mcp.json` and
+    // `.claude/settings.json`.
     let (settings_path, mcp_path, skill_dir) = match opts.scope {
-        Scope::User => (
-            env.home.join(".claude").join("settings.json"),
-            env.home.join(".claude.json"),
-            env.home.join(".claude").join("skills").join("pathfinder"),
-        ),
+        Scope::User => match &env.claude_config_dir {
+            Some(dir) => (
+                dir.join("settings.json"),
+                dir.join(".claude.json"),
+                dir.join("skills").join("pathfinder"),
+            ),
+            None => (
+                env.home.join(".claude").join("settings.json"),
+                env.home.join(".claude.json"),
+                env.home.join(".claude").join("skills").join("pathfinder"),
+            ),
+        },
         Scope::Project => (
             env.cwd.join(".claude").join("settings.json"),
             env.cwd.join(".mcp.json"),
@@ -441,8 +463,10 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
         });
     }
 
+    let logo_src = env.logo_source.as_deref().filter(|p| p.is_file());
+
     // Strict top-level fields only per Antigravity plugin.json spec.
-    let plugin_json = json!({
+    let mut plugin_json = json!({
         "name": "pathfinder",
         "displayName": "Pathfinder",
         "description": "Make sure you understand the work before an AI agent edits your files: verified source quotes, honest understanding ledger, and session-gated handoffs.",
@@ -453,6 +477,11 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
             "Show /why and /coverage for this repository"
         ]
     });
+    if logo_src.is_some()
+        && let Some(obj) = plugin_json.as_object_mut()
+    {
+        obj.insert("logo".into(), json!("assets/logo.png"));
+    }
 
     let mcp_config = json!({
         "mcpServers": {
@@ -520,6 +549,14 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
         false,
         opts.dry_run,
     )?);
+    if let Some(logo_src) = logo_src {
+        actions.push(copy_file_if_changed(
+            logo_src,
+            &bundle_dir.join("assets").join("logo.png"),
+            "plugin logo",
+            opts.dry_run,
+        )?);
+    }
 
     Ok(TargetReport {
         target: Target::Antigravity,
@@ -533,11 +570,17 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
 
 fn setup_codex(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let (toml_path, hooks_path, skill_dir) = match opts.scope {
-        Scope::User => (
-            env.home.join(".codex").join("config.toml"),
-            env.home.join(".codex").join("hooks.json"),
-            env.home.join(".agents").join("skills").join("pathfinder"),
-        ),
+        Scope::User => {
+            let codex_dir = env
+                .codex_home
+                .clone()
+                .unwrap_or_else(|| env.home.join(".codex"));
+            (
+                codex_dir.join("config.toml"),
+                codex_dir.join("hooks.json"),
+                env.home.join(".agents").join("skills").join("pathfinder"),
+            )
+        }
         Scope::Project => (
             env.cwd.join(".codex").join("config.toml"),
             env.cwd.join(".codex").join("hooks.json"),
@@ -663,7 +706,11 @@ fn setup_cursor(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
 
 fn setup_gemini(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let base = match opts.scope {
-        Scope::User => env.home.join(".gemini"),
+        Scope::User => env
+            .gemini_cli_home
+            .as_deref()
+            .unwrap_or(&env.home)
+            .join(".gemini"),
         Scope::Project => env.cwd.join(".gemini"),
     };
     let settings_path = base.join("settings.json");
@@ -722,17 +769,19 @@ fn setup_gemini(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
 
 fn setup_opencode(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let (cfg_path, skill_dir) = match opts.scope {
-        Scope::User => (
-            env.home
-                .join(".config")
-                .join("opencode")
-                .join("opencode.json"),
-            env.home
-                .join(".config")
-                .join("opencode")
-                .join("skills")
-                .join("pathfinder"),
-        ),
+        Scope::User => {
+            let config_home = env
+                .xdg_config_home
+                .clone()
+                .unwrap_or_else(|| env.home.join(".config"));
+            (
+                config_home.join("opencode").join("opencode.json"),
+                config_home
+                    .join("opencode")
+                    .join("skills")
+                    .join("pathfinder"),
+            )
+        }
         Scope::Project => (
             env.cwd.join("opencode.json"),
             env.cwd.join(".opencode").join("skills").join("pathfinder"),
@@ -780,12 +829,13 @@ fn setup_opencode(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
 
 fn setup_pi(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let skill_dir = match opts.scope {
-        Scope::User => env
-            .home
-            .join(".pi")
-            .join("agent")
-            .join("skills")
-            .join("pathfinder"),
+        Scope::User => {
+            let pi_dir = env
+                .pi_agent_dir
+                .clone()
+                .unwrap_or_else(|| env.home.join(".pi").join("agent"));
+            pi_dir.join("skills").join("pathfinder")
+        }
         Scope::Project => env.cwd.join(".pi").join("skills").join("pathfinder"),
     };
 
@@ -1218,6 +1268,54 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_file_if_changed(
+    src: &Path,
+    dst: &Path,
+    label: &str,
+    dry_run: bool,
+) -> Result<FileAction> {
+    let same_file = dunce::canonicalize(src)
+        .ok()
+        .zip(dunce::canonicalize(dst).ok())
+        .is_some_and(|(a, b)| a == b);
+    if same_file {
+        return Ok(FileAction {
+            kind: ActionKind::Unchanged,
+            path: dst.to_path_buf(),
+            detail: format!("{label} (already at canonical location)"),
+        });
+    }
+    let src_bytes = fs::read(src).with_context(|| format!("read {}", src.display()))?;
+    if dst.is_file() && fs::read(dst).is_ok_and(|dst_bytes| dst_bytes == src_bytes) {
+        return Ok(FileAction {
+            kind: ActionKind::Unchanged,
+            path: dst.to_path_buf(),
+            detail: format!("{label} (already up to date)"),
+        });
+    }
+    if !dry_run {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create directory {}", parent.display()))?;
+        }
+        fs::copy(src, dst)
+            .with_context(|| format!("copy {} -> {}", src.display(), dst.display()))?;
+    }
+    Ok(FileAction {
+        kind: ActionKind::Write,
+        path: dst.to_path_buf(),
+        detail: format!("copied {label} from {}", src.display()),
+    })
+}
+
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    let val = env::var_os(key)?;
+    if val.is_empty() || val.to_str().is_some_and(|s| s.trim().is_empty()) {
+        return None;
+    }
+    Some(PathBuf::from(val))
+}
+
 fn resolve_binary() -> String {
     let exe = env::current_exe().ok();
     if let Some(path_var) = env::var_os("PATH") {
@@ -1249,6 +1347,32 @@ fn find_skill_source(cwd: &Path) -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|p| p.join("SKILL.md").is_file())
+}
+
+fn find_logo_source(cwd: &Path) -> Option<PathBuf> {
+    let mut roots = vec![cwd.to_path_buf()];
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors().skip(1).take(4) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    find_logo_source_in(&roots)
+}
+
+fn find_logo_source_in(roots: &[PathBuf]) -> Option<PathBuf> {
+    let rels = [
+        Path::new("plugins/antigravity/assets/logo.png"),
+        Path::new("collector/public/icon-512.png"),
+    ];
+    for root in roots {
+        for rel in rels {
+            let candidate = root.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1287,6 +1411,12 @@ mod tests {
                     cwd,
                     binary: "pathfinder".into(),
                     skill_source: Some(skill_src),
+                    logo_source: None,
+                    claude_config_dir: None,
+                    codex_home: None,
+                    pi_agent_dir: None,
+                    xdg_config_home: None,
+                    gemini_cli_home: None,
                 },
             }
         }
@@ -1556,5 +1686,298 @@ mod tests {
         assert!(oc_after.get("mcp").is_none());
         assert!(!fx.env.cwd.join(".pi/skills/pathfinder").exists());
         assert!(!fx.env.cwd.join(".agents/plugins/pathfinder").exists());
+    }
+
+    #[test]
+    fn env_overrides_route_user_scope_dry_run_install_idempotency_and_uninstall() {
+        let mut fx = SetupFixture::new();
+        let xdg = fx.root.join("xdg");
+        let claude_dir = xdg.join("claude");
+        let codex_dir = xdg.join("codex");
+        let pi_dir = xdg.join("pi");
+        let gemini_home = fx.root.join("gemini-home");
+
+        fx.env.claude_config_dir = Some(claude_dir.clone());
+        fx.env.codex_home = Some(codex_dir.clone());
+        fx.env.pi_agent_dir = Some(pi_dir.clone());
+        fx.env.xdg_config_home = Some(xdg.clone());
+        fx.env.gemini_cli_home = Some(gemini_home.clone());
+
+        // Seed unrelated user configs in overridden locations to verify preservation.
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join(".claude.json"),
+            serde_json::to_string_pretty(&json!({"numStartups": 7})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join("settings.json"),
+            serde_json::to_string_pretty(&json!({"theme": "light"})).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(codex_dir.join("config.toml"), "model = \"o3\"\n").unwrap();
+        fs::create_dir_all(xdg.join("opencode")).unwrap();
+        fs::write(
+            xdg.join("opencode/opencode.json"),
+            serde_json::to_string_pretty(&json!({"theme": "opencode-dark"})).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(gemini_home.join(".gemini")).unwrap();
+        fs::write(
+            gemini_home.join(".gemini/settings.json"),
+            serde_json::to_string_pretty(&json!({"selectedAuthType": "oauth"})).unwrap(),
+        )
+        .unwrap();
+
+        // 1. Dry-run previews overridden paths without creating new files or touching defaults.
+        let dry_run = SetupOptions {
+            target: Target::All,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: true,
+        };
+        let dry_reports = execute(&fx.env, &dry_run).unwrap();
+        let rendered = render_reports(&dry_reports, &dry_run);
+        assert!(rendered.contains(&claude_dir.join(".claude.json").display().to_string()));
+        assert!(rendered.contains(&claude_dir.join("settings.json").display().to_string()));
+        assert!(rendered.contains(&claude_dir.join("skills/pathfinder").display().to_string()));
+        assert!(rendered.contains(&codex_dir.join("config.toml").display().to_string()));
+        assert!(rendered.contains(&codex_dir.join("hooks.json").display().to_string()));
+        assert!(rendered.contains(
+            &fx.env
+                .home
+                .join(".agents/skills/pathfinder")
+                .display()
+                .to_string()
+        ));
+        assert!(rendered.contains(&pi_dir.join("skills/pathfinder").display().to_string()));
+        assert!(rendered.contains(&xdg.join("opencode/opencode.json").display().to_string()));
+        assert!(rendered.contains(
+            &xdg.join("opencode/skills/pathfinder")
+                .display()
+                .to_string()
+        ));
+        assert!(rendered.contains(
+            &gemini_home
+                .join(".gemini/settings.json")
+                .display()
+                .to_string()
+        ));
+        assert!(rendered.contains(
+            &gemini_home
+                .join(".gemini/skills/pathfinder")
+                .display()
+                .to_string()
+        ));
+        assert!(!codex_dir.join("hooks.json").exists());
+        assert!(!pi_dir.exists());
+        assert!(!fx.env.home.join(".claude.json").exists());
+        assert!(!fx.env.home.join(".claude").exists());
+        assert!(!fx.env.home.join(".codex").exists());
+        assert!(!fx.env.home.join(".pi").exists());
+        assert!(!fx.env.home.join(".config").exists());
+        assert!(!fx.env.home.join(".gemini").exists());
+
+        // 2. Real install writes to overridden dirs and leaves legacy default paths untouched.
+        let install = SetupOptions {
+            target: Target::All,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: false,
+        };
+        execute(&fx.env, &install).unwrap();
+
+        let claude_mcp: Value =
+            serde_json::from_str(&fs::read_to_string(claude_dir.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(claude_mcp["numStartups"], 7);
+        assert_eq!(claude_mcp["mcpServers"]["pathfinder"]["command"], "pathfinder");
+        let claude_settings: Value =
+            serde_json::from_str(&fs::read_to_string(claude_dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(claude_settings["theme"], "light");
+        assert!(claude_settings["hooks"]["PreToolUse"].is_array());
+        assert!(claude_dir.join("skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".claude.json").exists());
+        assert!(!fx.env.home.join(".claude").exists());
+
+        let codex_toml = fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+        assert!(codex_toml.contains("model = \"o3\""));
+        assert!(codex_toml.contains("[mcp_servers.pathfinder]"));
+        let codex_hooks: Value =
+            serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap())
+                .unwrap();
+        assert!(codex_hooks["hooks"]["PreToolUse"].is_array());
+        assert!(fx.env.home.join(".agents/skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".codex").exists());
+
+        assert!(pi_dir.join("skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".pi").exists());
+
+        let oc: Value = serde_json::from_str(
+            &fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oc["theme"], "opencode-dark");
+        assert_eq!(oc["mcp"]["pathfinder"]["type"], "local");
+        assert!(xdg.join("opencode/skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".config/opencode").exists());
+
+        let gem: Value = serde_json::from_str(
+            &fs::read_to_string(gemini_home.join(".gemini/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gem["selectedAuthType"], "oauth");
+        assert_eq!(gem["mcpServers"]["pathfinder"]["command"], "pathfinder");
+        assert!(gem["hooks"]["BeforeTool"].is_array());
+        assert!(gemini_home.join(".gemini/skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".gemini/settings.json").exists());
+        assert!(!fx.env.home.join(".gemini/skills").exists());
+        // Antigravity remains under `~/.gemini/config/plugins/pathfinder`.
+        assert!(
+            fx.env
+                .home
+                .join(".gemini/config/plugins/pathfinder/plugin.json")
+                .is_file()
+        );
+
+        // 3. Second install is completely idempotent across all 7 targets.
+        let second = execute(&fx.env, &install).unwrap();
+        for report in &second {
+            assert!(
+                report.actions.iter().all(|a| a.kind == ActionKind::Unchanged),
+                "expected unchanged on second run for {:?}, got {:?}",
+                report.target,
+                report.actions
+            );
+        }
+
+        // 4. Uninstall removes Pathfinder entries from overridden dirs while preserving user keys.
+        let uninstall = SetupOptions {
+            uninstall: true,
+            ..install
+        };
+        execute(&fx.env, &uninstall).unwrap();
+
+        let claude_mcp_after: Value =
+            serde_json::from_str(&fs::read_to_string(claude_dir.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(claude_mcp_after["numStartups"], 7);
+        assert!(claude_mcp_after.get("mcpServers").is_none());
+        let claude_settings_after: Value =
+            serde_json::from_str(&fs::read_to_string(claude_dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(claude_settings_after["theme"], "light");
+        assert!(claude_settings_after.get("hooks").is_none());
+        assert!(!claude_dir.join("skills/pathfinder").exists());
+
+        let codex_toml_after = fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+        assert!(codex_toml_after.contains("model = \"o3\""));
+        assert!(!codex_toml_after.contains("[mcp_servers.pathfinder]"));
+        let codex_hooks_after: Value =
+            serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap())
+                .unwrap();
+        assert!(codex_hooks_after.get("hooks").is_none());
+        assert!(!fx.env.home.join(".agents/skills/pathfinder").exists());
+
+        assert!(!pi_dir.join("skills/pathfinder").exists());
+
+        let oc_after: Value = serde_json::from_str(
+            &fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oc_after["theme"], "opencode-dark");
+        assert!(oc_after.get("mcp").is_none());
+        assert!(!xdg.join("opencode/skills/pathfinder").exists());
+
+        let gem_after: Value = serde_json::from_str(
+            &fs::read_to_string(gemini_home.join(".gemini/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gem_after["selectedAuthType"], "oauth");
+        assert!(gem_after.get("mcpServers").is_none());
+        assert!(gem_after.get("hooks").is_none());
+        assert!(!gemini_home.join(".gemini/skills/pathfinder").exists());
+    }
+
+    #[test]
+    fn antigravity_copies_logo_when_present_and_omits_when_absent() {
+        let mut fx = SetupFixture::new();
+        let bundle = fx.env.home.join(".gemini/config/plugins/pathfinder");
+        let install = SetupOptions {
+            target: Target::Antigravity,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: false,
+        };
+
+        // Without a logo_source, plugin.json omits `logo` and no assets dir is created.
+        execute(&fx.env, &install).unwrap();
+        let manifest_no_logo: Value =
+            serde_json::from_str(&fs::read_to_string(bundle.join("plugin.json")).unwrap()).unwrap();
+        assert!(manifest_no_logo.get("logo").is_none());
+        assert!(!bundle.join("assets/logo.png").exists());
+
+        // With a logo_source present, dry-run previews copy and install copies + sets `logo`.
+        let logo_src = fx.root.join("repo/plugins/antigravity/assets/logo.png");
+        fs::create_dir_all(logo_src.parent().unwrap()).unwrap();
+        let fake_png = b"\x89PNG\r\n\x1a\npathfinder-logo";
+        fs::write(&logo_src, fake_png).unwrap();
+        fx.env.logo_source = Some(logo_src.clone());
+
+        let dry_reports = execute(
+            &fx.env,
+            &SetupOptions {
+                dry_run: true,
+                ..install
+            },
+        )
+        .unwrap();
+        assert!(
+            dry_reports[0]
+                .actions
+                .iter()
+                .any(|a| a.path == bundle.join("assets/logo.png") && a.kind == ActionKind::Write)
+        );
+        assert!(!bundle.join("assets/logo.png").exists());
+
+        execute(&fx.env, &install).unwrap();
+        let manifest_with_logo: Value =
+            serde_json::from_str(&fs::read_to_string(bundle.join("plugin.json")).unwrap()).unwrap();
+        assert_eq!(manifest_with_logo["logo"], "assets/logo.png");
+        assert_eq!(fs::read(bundle.join("assets/logo.png")).unwrap(), fake_png);
+
+        // Second install is idempotent (logo and manifest both unchanged).
+        let second = execute(&fx.env, &install).unwrap();
+        assert!(
+            second[0]
+                .actions
+                .iter()
+                .all(|a| a.kind == ActionKind::Unchanged)
+        );
+
+        // Fallback search prefers plugins/antigravity/assets/logo.png over collector/public/icon-512.png.
+        let repo = fx.root.join("logo-search-repo");
+        let collector_icon = repo.join("collector/public/icon-512.png");
+        fs::create_dir_all(collector_icon.parent().unwrap()).unwrap();
+        fs::write(&collector_icon, b"icon").unwrap();
+        assert_eq!(find_logo_source_in(&[repo.clone()]), Some(collector_icon));
+
+        let agy_logo = repo.join("plugins/antigravity/assets/logo.png");
+        fs::create_dir_all(agy_logo.parent().unwrap()).unwrap();
+        fs::write(&agy_logo, b"agy").unwrap();
+        assert_eq!(find_logo_source_in(&[repo]), Some(agy_logo));
+
+        // Uninstall removes the bundle including assets/logo.png.
+        execute(
+            &fx.env,
+            &SetupOptions {
+                uninstall: true,
+                ..install
+            },
+        )
+        .unwrap();
+        assert!(!bundle.exists());
     }
 }

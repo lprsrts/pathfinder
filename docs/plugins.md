@@ -38,6 +38,8 @@ pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
 # Optional flags: --scope user|project, --dry-run, --uninstall
 ```
 
+User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, and `GEMINI_CLI_HOME` when set.
+
 ## Per-harness installation
 
 Each harness also has an isolated, self-contained bundle under `plugins/<harness>/` generated from the single canonical skill at `skills/pathfinder/`:
