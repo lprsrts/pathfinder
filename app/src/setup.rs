@@ -326,11 +326,7 @@ pub fn render_reports(reports: &[TargetReport], opts: &SetupOptions) -> String {
         if idx > 0 {
             out.push('\n');
         }
-        let verb = if opts.uninstall {
-            "Uninstall"
-        } else {
-            "Setup"
-        };
+        let verb = if opts.uninstall { "Uninstall" } else { "Setup" };
         out.push_str(&format!("{} — {}:\n", verb, report.target.label()));
         for action in &report.actions {
             let tag = match (action.kind.clone(), opts.dry_run) {
@@ -432,7 +428,10 @@ fn setup_claude(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let next_steps = if opts.uninstall {
         vec!["Restart Claude Code to unload Pathfinder hooks and MCP tools.".into()]
     } else {
-        vec!["Restart Claude Code (or run `/mcp` and `/hooks`) to verify Pathfinder is active.".into()]
+        vec![
+            "Restart Claude Code (or run `/mcp` and `/hooks`) to verify Pathfinder is active."
+                .into(),
+        ]
     };
     Ok(TargetReport {
         target: Target::Claude,
@@ -515,11 +514,7 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
             .join("config")
             .join("plugins")
             .join("pathfinder"),
-        Scope::Project => env
-            .cwd
-            .join(".agents")
-            .join("plugins")
-            .join("pathfinder"),
+        Scope::Project => env.cwd.join(".agents").join("plugins").join("pathfinder"),
     };
 
     let mut actions = Vec::new();
@@ -1005,12 +1000,7 @@ fn update_json_file(
     })
 }
 
-fn write_json_exact(
-    path: &Path,
-    value: &Value,
-    detail: &str,
-    dry_run: bool,
-) -> Result<FileAction> {
+fn write_json_exact(path: &Path, value: &Value, detail: &str, dry_run: bool) -> Result<FileAction> {
     let after = format!("{}\n", serde_json::to_string_pretty(value)?);
     if path.is_file()
         && let Ok(existing) = fs::read_to_string(path)
@@ -1219,7 +1209,7 @@ fn upsert_toml_section(content: &str, section: &str, new_block: &str) -> String 
     if cleaned.trim().is_empty() {
         new_block.to_string()
     } else {
-        format!("{}\n{}", cleaned.trim_end(), format!("\n{new_block}"))
+        format!("{}\n\n{new_block}", cleaned.trim_end())
     }
 }
 
@@ -1269,8 +1259,7 @@ fn sync_skill_dir(
 
     // Fallback when running from a standalone binary without a repo checkout.
     let skill_file = dest_dir.join("SKILL.md");
-    if skill_file.is_file()
-        && fs::read_to_string(&skill_file).is_ok_and(|c| c == FALLBACK_SKILL_MD)
+    if skill_file.is_file() && fs::read_to_string(&skill_file).is_ok_and(|c| c == FALLBACK_SKILL_MD)
     {
         return Ok(FileAction {
             kind: ActionKind::Unchanged,
@@ -1351,12 +1340,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy_file_if_changed(
-    src: &Path,
-    dst: &Path,
-    label: &str,
-    dry_run: bool,
-) -> Result<FileAction> {
+fn copy_file_if_changed(src: &Path, dst: &Path, label: &str, dry_run: bool) -> Result<FileAction> {
     let same_file = dunce::canonicalize(src)
         .ok()
         .zip(dunce::canonicalize(dst).ok())
@@ -1779,7 +1763,10 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(fx.env.cwd.join("opencode.json")).unwrap())
                 .unwrap();
         assert_eq!(oc["mcp"]["pathfinder"]["type"], "local");
-        assert_eq!(oc["mcp"]["pathfinder"]["command"], json!(["pathfinder", "mcp"]));
+        assert_eq!(
+            oc["mcp"]["pathfinder"]["command"],
+            json!(["pathfinder", "mcp"])
+        );
 
         // Spot-check Cursor hooks + MCP.
         let cursor_hooks: Value = serde_json::from_str(
@@ -1870,35 +1857,59 @@ mod tests {
         let rendered = render_reports(&dry_reports, &dry_run);
         assert!(rendered.contains(&claude_dir.join(".claude.json").display().to_string()));
         assert!(rendered.contains(&claude_dir.join("settings.json").display().to_string()));
-        assert!(rendered.contains(&claude_dir.join("skills/pathfinder").display().to_string()));
+        assert!(
+            rendered.contains(
+                &claude_dir
+                    .join("skills")
+                    .join("pathfinder")
+                    .display()
+                    .to_string()
+            )
+        );
         assert!(rendered.contains(&codex_dir.join("config.toml").display().to_string()));
         assert!(rendered.contains(&codex_dir.join("hooks.json").display().to_string()));
-        assert!(rendered.contains(
-            &fx.env
-                .home
-                .join(".agents/skills/pathfinder")
-                .display()
-                .to_string()
-        ));
-        assert!(rendered.contains(&pi_dir.join("skills/pathfinder").display().to_string()));
-        assert!(rendered.contains(&xdg.join("opencode/opencode.json").display().to_string()));
-        assert!(rendered.contains(
-            &xdg.join("opencode/skills/pathfinder")
-                .display()
-                .to_string()
-        ));
-        assert!(rendered.contains(
-            &gemini_home
-                .join(".gemini/settings.json")
-                .display()
-                .to_string()
-        ));
-        assert!(rendered.contains(
-            &gemini_home
-                .join(".gemini/skills/pathfinder")
-                .display()
-                .to_string()
-        ));
+        assert!(
+            rendered.contains(
+                &fx.env
+                    .home
+                    .join(".agents")
+                    .join("skills")
+                    .join("pathfinder")
+                    .display()
+                    .to_string()
+            )
+        );
+        assert!(
+            rendered.contains(
+                &pi_dir
+                    .join("skills")
+                    .join("pathfinder")
+                    .display()
+                    .to_string()
+            )
+        );
+        let opencode = xdg.join("opencode");
+        assert!(rendered.contains(&opencode.join("opencode.json").display().to_string()));
+        assert!(
+            rendered.contains(
+                &opencode
+                    .join("skills")
+                    .join("pathfinder")
+                    .display()
+                    .to_string()
+            )
+        );
+        let gemini = gemini_home.join(".gemini");
+        assert!(rendered.contains(&gemini.join("settings.json").display().to_string()));
+        assert!(
+            rendered.contains(
+                &gemini
+                    .join("skills")
+                    .join("pathfinder")
+                    .display()
+                    .to_string()
+            )
+        );
         assert!(!codex_dir.join("hooks.json").exists());
         assert!(!pi_dir.exists());
         assert!(!fx.env.home.join(".claude.json").exists());
@@ -1921,7 +1932,10 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(claude_dir.join(".claude.json")).unwrap())
                 .unwrap();
         assert_eq!(claude_mcp["numStartups"], 7);
-        assert_eq!(claude_mcp["mcpServers"]["pathfinder"]["command"], "pathfinder");
+        assert_eq!(
+            claude_mcp["mcpServers"]["pathfinder"]["command"],
+            "pathfinder"
+        );
         let claude_settings: Value =
             serde_json::from_str(&fs::read_to_string(claude_dir.join("settings.json")).unwrap())
                 .unwrap();
@@ -1938,16 +1952,20 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap())
                 .unwrap();
         assert!(codex_hooks["hooks"]["PreToolUse"].is_array());
-        assert!(fx.env.home.join(".agents/skills/pathfinder/SKILL.md").is_file());
+        assert!(
+            fx.env
+                .home
+                .join(".agents/skills/pathfinder/SKILL.md")
+                .is_file()
+        );
         assert!(!fx.env.home.join(".codex").exists());
 
         assert!(pi_dir.join("skills/pathfinder/SKILL.md").is_file());
         assert!(!fx.env.home.join(".pi").exists());
 
-        let oc: Value = serde_json::from_str(
-            &fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap(),
-        )
-        .unwrap();
+        let oc: Value =
+            serde_json::from_str(&fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap())
+                .unwrap();
         assert_eq!(oc["theme"], "opencode-dark");
         assert_eq!(oc["mcp"]["pathfinder"]["type"], "local");
         assert!(xdg.join("opencode/skills/pathfinder/SKILL.md").is_file());
@@ -1960,7 +1978,11 @@ mod tests {
         assert_eq!(gem["selectedAuthType"], "oauth");
         assert_eq!(gem["mcpServers"]["pathfinder"]["command"], "pathfinder");
         assert!(gem["hooks"]["BeforeTool"].is_array());
-        assert!(gemini_home.join(".gemini/skills/pathfinder/SKILL.md").is_file());
+        assert!(
+            gemini_home
+                .join(".gemini/skills/pathfinder/SKILL.md")
+                .is_file()
+        );
         assert!(!fx.env.home.join(".gemini/settings.json").exists());
         assert!(!fx.env.home.join(".gemini/skills").exists());
         // Antigravity remains under `~/.gemini/config/plugins/pathfinder`.
@@ -1975,7 +1997,10 @@ mod tests {
         let second = execute(&fx.env, &install).unwrap();
         for report in &second {
             assert!(
-                report.actions.iter().all(|a| a.kind == ActionKind::Unchanged),
+                report
+                    .actions
+                    .iter()
+                    .all(|a| a.kind == ActionKind::Unchanged),
                 "expected unchanged on second run for {:?}, got {:?}",
                 report.target,
                 report.actions
@@ -2012,10 +2037,9 @@ mod tests {
 
         assert!(!pi_dir.join("skills/pathfinder").exists());
 
-        let oc_after: Value = serde_json::from_str(
-            &fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap(),
-        )
-        .unwrap();
+        let oc_after: Value =
+            serde_json::from_str(&fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap())
+                .unwrap();
         assert_eq!(oc_after["theme"], "opencode-dark");
         assert!(oc_after.get("mcp").is_none());
         assert!(!xdg.join("opencode/skills/pathfinder").exists());
@@ -2091,7 +2115,10 @@ mod tests {
         let collector_icon = repo.join("collector/public/icon-512.png");
         fs::create_dir_all(collector_icon.parent().unwrap()).unwrap();
         fs::write(&collector_icon, b"icon").unwrap();
-        assert_eq!(find_logo_source_in(&[repo.clone()]), Some(collector_icon));
+        assert_eq!(
+            find_logo_source_in(std::slice::from_ref(&repo)),
+            Some(collector_icon)
+        );
 
         let agy_logo = repo.join("plugins/antigravity/assets/logo.png");
         fs::create_dir_all(agy_logo.parent().unwrap()).unwrap();
@@ -2140,7 +2167,10 @@ mod tests {
         let dry_reports = execute(&fx.env, &dry_run).unwrap();
         assert_eq!(dry_reports.len(), 1);
         assert_eq!(dry_reports[0].actions[0].kind, ActionKind::Write);
-        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), format!("{initial}\n"));
+        assert_eq!(
+            fs::read_to_string(&cfg_path).unwrap(),
+            format!("{initial}\n")
+        );
 
         // Install merges only mcpServers.pathfinder with the absolute gui_binary.
         let install = SetupOptions {
@@ -2213,7 +2243,8 @@ mod tests {
     }
 
     #[test]
-    fn gui_desktop_targets_use_absolute_gui_binary_in_user_scope_and_portable_binary_in_project_scope() {
+    fn gui_desktop_targets_use_absolute_gui_binary_in_user_scope_and_portable_binary_in_project_scope()
+     {
         let fx = SetupFixture::new();
 
         // Antigravity user scope uses gui_binary; project scope uses binary.
@@ -2295,10 +2326,9 @@ mod tests {
             },
         )
         .unwrap();
-        let cursor_proj_mcp: Value = serde_json::from_str(
-            &fs::read_to_string(fx.env.cwd.join(".cursor/mcp.json")).unwrap(),
-        )
-        .unwrap();
+        let cursor_proj_mcp: Value =
+            serde_json::from_str(&fs::read_to_string(fx.env.cwd.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
         assert_eq!(
             cursor_proj_mcp["mcpServers"]["pathfinder"]["command"],
             "pathfinder"

@@ -22,8 +22,8 @@ use crate::auth::Credentials;
 use crate::config::Config;
 use crate::decide::SystemDecider;
 use crate::domain::{
-    CandidateProposal, MapChange, MapProposal, Part, PartStatus, PendingCandidate,
-    ProposedConcept, ProposedPart, Session, SessionMode, Undoable,
+    CandidateProposal, MapChange, MapProposal, Part, PartStatus, PendingCandidate, ProposedConcept,
+    ProposedPart, Session, SessionMode, Undoable,
 };
 use crate::engine::{Engine, EngineRequest, StreamSink};
 use crate::ledger::{self, Entry, FileDiff};
@@ -589,11 +589,7 @@ fn parts_summary_json(session: &Session) -> Vec<Value> {
         .collect()
 }
 
-fn concept_views_json(
-    ctx: &ToolContext,
-    session: &Session,
-    concept_ids: &[String],
-) -> Vec<Value> {
+fn concept_views_json(ctx: &ToolContext, session: &Session, concept_ids: &[String]) -> Vec<Value> {
     let views = ctx
         .runtime
         .api_concept_views(session, concept_ids)
@@ -842,7 +838,9 @@ async fn map_set(ctx: &ToolContext, args: Value) -> Result<Value> {
     )
     .context("parsing `parts`")?;
     let concepts: Vec<ProposedConcept> = match args.get("concepts") {
-        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).context("parsing `concepts`")?,
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).context("parsing `concepts`")?
+        }
         _ => Vec::new(),
     };
 
@@ -895,11 +893,9 @@ async fn map_set(ctx: &ToolContext, args: Value) -> Result<Value> {
     ctx.store.save_session(&session)?;
 
     let lang = session.language.as_deref();
-    let mermaid = session
-        .map
-        .mermaid(session.active.as_deref(), |s| {
-            crate::i18n::part_status(lang, s).to_string()
-        });
+    let mermaid = session.map.mermaid(session.active.as_deref(), |s| {
+        crate::i18n::part_status(lang, s).to_string()
+    });
 
     Ok(json!({
         "session_id": session.id,
@@ -931,7 +927,9 @@ async fn map_change(ctx: &ToolContext, args: Value) -> Result<Value> {
             .and_then(Value::as_str)
             .map(|s| s.to_string()),
         parts: match args.get("parts") {
-            Some(v) if !v.is_null() => serde_json::from_value(v.clone()).context("parsing `parts`")?,
+            Some(v) if !v.is_null() => {
+                serde_json::from_value(v.clone()).context("parsing `parts`")?
+            }
             _ => Vec::new(),
         },
         remove: match args.get("remove") {
@@ -978,11 +976,9 @@ async fn map_change(ctx: &ToolContext, args: Value) -> Result<Value> {
     ctx.store.save_session(&session)?;
 
     let lang = session.language.as_deref();
-    let mermaid = session
-        .map
-        .mermaid(session.active.as_deref(), |s| {
-            crate::i18n::part_status(lang, s).to_string()
-        });
+    let mermaid = session.map.mermaid(session.active.as_deref(), |s| {
+        crate::i18n::part_status(lang, s).to_string()
+    });
 
     Ok(json!({
         "session_id": session.id,
@@ -1279,12 +1275,8 @@ async fn web_search(ctx: &ToolContext, args: Value) -> Result<Value> {
     if let Some(session) = ctx.load_session_optional(&cwd, &args) {
         lang = session.language.clone();
         if !hits.is_empty() {
-            ctx.runtime.api_record_source(
-                &session,
-                &queries.join(" "),
-                EventKind::Searched,
-                "web",
-            );
+            ctx.runtime
+                .api_record_source(&session, &queries.join(" "), EventKind::Searched, "web");
         }
     }
     let rendered = sources::render(lang.as_deref(), &hits, &words, true, &found.notes);
@@ -1400,9 +1392,9 @@ fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
                             .detail(json!({"note": note}))
                     })
                     .collect();
-                event_ids = ctx
-                    .store
-                    .append_events(&ws, &session.id, &events, understanding::now())?;
+                event_ids =
+                    ctx.store
+                        .append_events(&ws, &session.id, &events, understanding::now())?;
             }
             session.turn += 1;
             ctx.store.save_session(&session)?;
@@ -1492,8 +1484,12 @@ fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
                 let prev_mode = session.mode;
                 let prev_change = session.pending_change.clone();
                 let prev_gaps = session.gaps_raised.clone();
-                ctx.runtime
-                    .api_set_status(&mut session, &p.id, PartStatus::Known, "claimed by user")?;
+                ctx.runtime.api_set_status(
+                    &mut session,
+                    &p.id,
+                    PartStatus::Known,
+                    "claimed by user",
+                )?;
                 claimed_events = ctx
                     .runtime
                     .api_record_skip(&session, &p.id, EventKind::Claim);
@@ -1523,12 +1519,14 @@ fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
                     .iter()
                     .map(|c| NewEvent::new(c, EventKind::Claim))
                     .collect();
-                let ids =
-                    ctx.store
-                        .append_events(&ws, &session.id, &evs, understanding::now())?;
+                let ids = ctx
+                    .store
+                    .append_events(&ws, &session.id, &evs, understanding::now())?;
                 claimed_events = ids.into_iter().zip(concepts).collect();
             } else {
-                bail!("provide an open `part_id` (or focus one) or explicit `concepts` for `claim`");
+                bail!(
+                    "provide an open `part_id` (or focus one) or explicit `concepts` for `claim`"
+                );
             }
             session.turn += 1;
             ctx.store.save_session(&session)?;
@@ -1548,7 +1546,9 @@ fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
                     .map(|c| {
                         let mut ev = NewEvent::new(c, EventKind::Told);
                         if !text.is_empty() {
-                            ev = ev.detail(json!({"question": text.chars().take(200).collect::<String>()}));
+                            ev = ev.detail(
+                                json!({"question": text.chars().take(200).collect::<String>()}),
+                            );
                         }
                         ev
                     })
@@ -1761,7 +1761,9 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("`candidate_text` (or `candidate`) is required when submitting a check"))?
+            .ok_or_else(|| {
+                anyhow!("`candidate_text` (or `candidate`) is required when submitting a check")
+            })?
             .to_string();
         let key_reason = args
             .get("key_reason")
@@ -1936,7 +1938,9 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
         .filter(|s| !s.is_empty())
         && given_id != expected_secret_id
     {
-        bail!("secret_id `{given_id}` does not match active pending candidate secret `{expected_secret_id}`");
+        bail!(
+            "secret_id `{given_id}` does not match active pending candidate secret `{expected_secret_id}`"
+        );
     }
 
     let secret = ctx
@@ -2076,10 +2080,7 @@ async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("`draft` is required"))?
         .to_string();
-    let strict = args
-        .get("strict")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
 
     let secrets = ctx.store.active_secrets(&session.id)?;
     if secrets.is_empty() {
@@ -2250,13 +2251,8 @@ fn handoff_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
 
     let git_root = ledger::repo_root(&root);
     let base_tree = git_root.as_deref().and_then(|r| ledger::snapshot(r).ok());
-    let ps = plugin_state::grant_edit(
-        &ctx.store,
-        &root,
-        "handoff",
-        &part.id,
-        base_tree.as_deref(),
-    )?;
+    let ps =
+        plugin_state::grant_edit(&ctx.store, &root, "handoff", &part.id, base_tree.as_deref())?;
     session.active = Some(part.id.clone());
     ctx.store.save_session(&session)?;
 
@@ -2349,15 +2345,9 @@ async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
     let mut session = ctx.load_session(&root, &args)?;
     let ps = plugin_state::get(&ctx.store, &root)?;
 
-    let grant_kind = ps
-        .as_ref()
-        .and_then(|p| p.edit_grant_kind.clone());
-    let grant_part = ps
-        .as_ref()
-        .and_then(|p| p.edit_grant_part_id.clone());
-    let base_tree = ps
-        .as_ref()
-        .and_then(|p| p.edit_grant_base_tree.clone());
+    let grant_kind = ps.as_ref().and_then(|p| p.edit_grant_kind.clone());
+    let grant_part = ps.as_ref().and_then(|p| p.edit_grant_part_id.clone());
+    let base_tree = ps.as_ref().and_then(|p| p.edit_grant_base_tree.clone());
 
     let part_id = args
         .get("part_id")
@@ -2458,8 +2448,12 @@ async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
                 }
                 p.unreviewed.clear();
             }
-            ctx.runtime
-                .api_set_status(&mut session, &part.id, PartStatus::Done, "result approved")?;
+            ctx.runtime.api_set_status(
+                &mut session,
+                &part.id,
+                PartStatus::Done,
+                "result approved",
+            )?;
             session.advance();
         }
         "object" => {
@@ -2715,10 +2709,7 @@ mod tests {
     fn defines_all_twenty_tools() {
         let defs = tool_definitions();
         assert_eq!(defs.len(), 20);
-        let names: Vec<&str> = defs
-            .iter()
-            .map(|d| d["name"].as_str().unwrap())
-            .collect();
+        let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
         for expected in [
             "pathfinder_session_start",
             "pathfinder_session_end",
@@ -2751,7 +2742,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ctx = test_ctx(&dir);
 
-        call_tool(&ctx, "pathfinder_session_start", json!({})).await.unwrap();
+        call_tool(&ctx, "pathfinder_session_start", json!({}))
+            .await
+            .unwrap();
         for forbidden in ["pass", "fail", "understood", "review_ok", "solid"] {
             let err = call_tool(
                 &ctx,
@@ -2784,7 +2777,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pf-g6-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]);
-        std::fs::write(dir.join("notes.md"), "Line one: Gauss's law links flux to charge.\n").unwrap();
+        std::fs::write(
+            dir.join("notes.md"),
+            "Line one: Gauss's law links flux to charge.\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("app.py"), "def main():\n    return 0\n").unwrap();
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-qm", "init"]);
@@ -2971,13 +2968,20 @@ mod tests {
 
         // 1. Zero-key default: mode is host_subagent, decision_model is deterministic_only.
         let ctx = test_ctx(&dir);
-        let started = call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Learn Bayes"}))
-            .await
-            .unwrap();
+        let started = call_tool(
+            &ctx,
+            "pathfinder_session_start",
+            json!({"goal": "Learn Bayes"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(started["mode"], "host_subagent");
         assert_eq!(started["decision_model"], "deterministic_only");
         assert_eq!(started["capabilities"]["mode"], "host_subagent");
-        assert_eq!(started["capabilities"]["decision_model"], "deterministic_only");
+        assert_eq!(
+            started["capabilities"]["decision_model"],
+            "deterministic_only"
+        );
 
         let status = call_tool(&ctx, "pathfinder_session_status", json!({}))
             .await
@@ -2985,7 +2989,10 @@ mod tests {
         assert_eq!(status["mode"], "host_subagent");
         assert_eq!(status["decision_model"], "deterministic_only");
         assert_eq!(status["capabilities"]["mode"], "host_subagent");
-        assert_eq!(status["capabilities"]["decision_model"], "deterministic_only");
+        assert_eq!(
+            status["capabilities"]["decision_model"],
+            "deterministic_only"
+        );
 
         call_tool(
             &ctx,
@@ -3043,9 +3050,13 @@ mod tests {
                 .with_decider(Arc::new(MockConfiguredDecider)),
         );
         let ctx2 = ToolContext::with_runtime(rt2, store2, dir.clone()).unwrap();
-        let started2 = call_tool(&ctx2, "pathfinder_session_start", json!({"goal": "Learn Bayes"}))
-            .await
-            .unwrap();
+        let started2 = call_tool(
+            &ctx2,
+            "pathfinder_session_start",
+            json!({"goal": "Learn Bayes"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(started2["mode"], "host_subagent");
         assert_eq!(started2["decision_model"], "configured");
         assert_eq!(started2["capabilities"]["decision_model"], "configured");
@@ -3069,9 +3080,13 @@ mod tests {
         git(&dir, &["commit", "-qm", "init"]);
 
         let ctx = test_ctx(&dir);
-        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Draft memo"}))
-            .await
-            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_session_start",
+            json!({"goal": "Draft memo"}),
+        )
+        .await
+        .unwrap();
         call_tool(
             &ctx,
             "pathfinder_map_set",
@@ -3084,13 +3099,21 @@ mod tests {
         .await
         .unwrap();
 
-        let del = call_tool(&ctx, "pathfinder_delegate_begin", json!({"part_id": "memo"}))
-            .await
-            .unwrap();
+        let del = call_tool(
+            &ctx,
+            "pathfinder_delegate_begin",
+            json!({"part_id": "memo"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(del["granted"], true);
         assert_eq!(del["kind"], "delegate");
 
-        std::fs::write(dir.join("doc.txt"), "Original line.\nDelegated paragraph.\n").unwrap();
+        std::fs::write(
+            dir.join("doc.txt"),
+            "Original line.\nDelegated paragraph.\n",
+        )
+        .unwrap();
 
         let fin = call_tool(
             &ctx,
@@ -3119,9 +3142,13 @@ mod tests {
         .unwrap();
 
         let ctx = test_ctx(&dir);
-        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Study linear algebra"}))
-            .await
-            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_session_start",
+            json!({"goal": "Study linear algebra"}),
+        )
+        .await
+        .unwrap();
         call_tool(
             &ctx,
             "pathfinder_map_set",
@@ -3154,13 +3181,21 @@ mod tests {
         assert_eq!(focused["part"]["id"], "diag");
 
         // Search and open local sources.
-        let found = call_tool(&ctx, "pathfinder_source_find", json!({"query": "eigenvector"}))
-            .await
-            .unwrap();
+        let found = call_tool(
+            &ctx,
+            "pathfinder_source_find",
+            json!({"query": "eigenvector"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(found["total"], 1);
-        let opened = call_tool(&ctx, "pathfinder_source_open", json!({"target": "guide.md:1-2"}))
-            .await
-            .unwrap();
+        let opened = call_tool(
+            &ctx,
+            "pathfinder_source_open",
+            json!({"target": "guide.md:1-2"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(opened["file"], "guide.md");
         assert!(opened["markdown"].as_str().unwrap().contains("Eigenvalues"));
 
@@ -3217,9 +3252,13 @@ mod tests {
 
         // 1. Subagent `{candidate, flawed: true, key_reason}` + handoff -> object -> re-handoff -> approve.
         let ctx = test_ctx(&dir);
-        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Fix calc"}))
-            .await
-            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_session_start",
+            json!({"goal": "Fix calc"}),
+        )
+        .await
+        .unwrap();
         call_tool(
             &ctx,
             "pathfinder_map_set",

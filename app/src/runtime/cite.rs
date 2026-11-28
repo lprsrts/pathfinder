@@ -619,7 +619,13 @@ impl Runtime {
 
     /// Files reading/searching on the ideas `text` names, else under `sources`
     /// so raw filenames/queries don't pollute the workspace's concept list.
-    pub(super) fn record_source(&self, session: &Session, text: &str, kind: EventKind, reference: &str) {
+    pub(super) fn record_source(
+        &self,
+        session: &Session,
+        text: &str,
+        kind: EventKind,
+        reference: &str,
+    ) {
         let concepts = self
             .store
             .concepts(&Self::workspace(session))

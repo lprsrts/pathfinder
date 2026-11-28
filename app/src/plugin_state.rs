@@ -229,10 +229,8 @@ mod tests {
     fn lifecycle_activate_grant_clear_deactivate() {
         let store = Store::open_in_memory().unwrap();
         ensure_table(&store).unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "pf-plugin-state-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("pf-plugin-state-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
 
         assert!(get(&store, &dir).unwrap().is_none());
@@ -281,7 +279,10 @@ mod tests {
         let sec = Secret::candidate_key("cand", false, "flaw", 0);
         store.add_secret("sess-1", &sec).unwrap();
         assert!(has_active_secret(&store, "sess-1").unwrap());
-        assert_eq!(active_secret_ids(&store, "sess-1").unwrap(), vec![sec.id.clone()]);
+        assert_eq!(
+            active_secret_ids(&store, "sess-1").unwrap(),
+            vec![sec.id.clone()]
+        );
 
         store.retire_secret(&sec.id).unwrap();
         assert!(!has_active_secret(&store, "sess-1").unwrap());

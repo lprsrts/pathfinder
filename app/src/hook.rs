@@ -345,10 +345,7 @@ fn parse_payload(event_override: Option<&str>, stdin_json: &str) -> ParsedPayloa
     // Cursor `beforeShellExecution` / `beforeReadFile` / `afterFileEdit` place
     // fields like `command` and `file_path` at top level without a tool_name.
     if let Some(obj) = root.as_object() {
-        let mut merged = tool_input
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let mut merged = tool_input.as_object().cloned().unwrap_or_default();
         for key in [
             "command",
             "CommandLine",
@@ -597,9 +594,7 @@ fn evaluate_pre_tool(
 
     // 1. DB & private path protection (enforced even with an active edit grant).
     let mutating_tool = is_mutating_tool(tool);
-    let mutating_shell = shell_cmd
-        .as_deref()
-        .is_some_and(is_mutating_shell_command);
+    let mutating_shell = shell_cmd.as_deref().is_some_and(is_mutating_shell_command);
     let is_mutating = mutating_tool || mutating_shell;
 
     for raw_path in extract_tool_paths(&parsed.tool_input) {
@@ -965,7 +960,8 @@ fn collect_paths_from_value(val: &Value, key: Option<&str>, out: &mut Vec<String
         Value::String(s) => {
             if key.is_some_and(is_path_key) {
                 push_nonempty_path(s, out);
-            } else if key.is_some_and(|k| matches!(k.to_ascii_lowercase().as_str(), "patch" | "input"))
+            } else if key
+                .is_some_and(|k| matches!(k.to_ascii_lowercase().as_str(), "patch" | "input"))
             {
                 // Extract `*** Update File: <path>` / `+++ b/<path>` targets from patches.
                 for line in s.lines() {
@@ -1074,7 +1070,9 @@ fn touches_private_path(raw: &str, cwd: &Path, private: &Private, is_write: bool
         return true;
     }
 
-    if is_write && (has_component(&normalized, ".pathfinder") || has_component(&resolved, ".pathfinder")) {
+    if is_write
+        && (has_component(&normalized, ".pathfinder") || has_component(&resolved, ".pathfinder"))
+    {
         return true;
     }
 
@@ -1519,8 +1517,7 @@ fn is_env_assignment(token: &str) -> bool {
         return false;
     };
     !k.is_empty()
-        && k.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !k.chars().next().unwrap().is_ascii_digit()
 }
 
@@ -1612,7 +1609,11 @@ fn dirty_file_summary(cwd: &Path) -> Option<String> {
     if files.len() <= 4 {
         Some(files.join(", "))
     } else {
-        Some(format!("{} (+{} more)", files[..3].join(", "), files.len() - 3))
+        Some(format!(
+            "{} (+{} more)",
+            files[..3].join(", "),
+            files.len() - 3
+        ))
     }
 }
 
@@ -1795,7 +1796,10 @@ mod tests {
             &fx.private,
         );
         assert_eq!(resp_no_tbl.stderr, "");
-        assert_eq!(serde_json::from_str::<Value>(&resp_no_tbl.stdout).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&resp_no_tbl.stdout).unwrap(),
+            json!({})
+        );
 
         // 2. DB exists with inactive row (`active = 0`): still dormant.
         let conn = fx.init_db();
@@ -1813,7 +1817,10 @@ mod tests {
             &fx.db_path,
             &fx.private,
         );
-        assert_eq!(serde_json::from_str::<Value>(&resp.stdout).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&resp.stdout).unwrap(),
+            json!({})
+        );
     }
 
     #[test]
@@ -1850,7 +1857,12 @@ mod tests {
         );
         let v: Value = serde_json::from_str(&agy.stdout).unwrap();
         assert_eq!(v["decision"], "deny");
-        assert!(v["reason"].as_str().unwrap().contains("pathfinder_delegate_begin"));
+        assert!(
+            v["reason"]
+                .as_str()
+                .unwrap()
+                .contains("pathfinder_delegate_begin")
+        );
 
         // Codex
         let codex = evaluate(
@@ -1886,7 +1898,12 @@ mod tests {
         );
         let v: Value = serde_json::from_str(&cursor.stdout).unwrap();
         assert_eq!(v["permission"], "deny");
-        assert!(v["agent_message"].as_str().unwrap().contains("pathfinder_handoff_begin"));
+        assert!(
+            v["agent_message"]
+                .as_str()
+                .unwrap()
+                .contains("pathfinder_handoff_begin")
+        );
     }
 
     #[test]
@@ -1903,7 +1920,10 @@ mod tests {
             &fx.db_path,
             &fx.private,
         );
-        assert_eq!(serde_json::from_str::<Value>(&read_resp.stdout).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&read_resp.stdout).unwrap(),
+            json!({})
+        );
 
         let shell_ro = evaluate(
             Harness::Antigravity,
@@ -1925,7 +1945,10 @@ mod tests {
             &fx.db_path,
             &fx.private,
         );
-        assert_eq!(serde_json::from_str::<Value>(&mcp.stdout).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&mcp.stdout).unwrap(),
+            json!({})
+        );
 
         // Granting `handoff` or `delegate` allows workspace edits.
         for grant in ["handoff", "delegate"] {
@@ -1951,7 +1974,12 @@ mod tests {
         fx.activate_session("s1", Some("handoff"));
         let ws = fx.workspace.to_string_lossy();
         let db_str = fx.db_path.to_string_lossy().to_string();
-        let auth_str = fx.root.join("pf-config").join("auth.json").to_string_lossy().to_string();
+        let auth_str = fx
+            .root
+            .join("pf-config")
+            .join("auth.json")
+            .to_string_lossy()
+            .to_string();
 
         // Direct Read on SQLite DB blocked.
         let read_db = evaluate(
@@ -2054,7 +2082,9 @@ mod tests {
             &fx.private,
         );
         let v: Value = serde_json::from_str(&claude.stdout).unwrap();
-        let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        let ctx = v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
         assert!(ctx.contains("active secret"));
         assert!(ctx.contains("pathfinder_record_event"));
 
@@ -2094,13 +2124,19 @@ mod tests {
         let cursor = evaluate(
             Harness::Cursor,
             None,
-            &json!({"hookEventName":"beforeSubmitPrompt","cwd":ws,"prompt":"is it right?"}).to_string(),
+            &json!({"hookEventName":"beforeSubmitPrompt","cwd":ws,"prompt":"is it right?"})
+                .to_string(),
             &fx.db_path,
             &fx.private,
         );
         let v: Value = serde_json::from_str(&cursor.stdout).unwrap();
         assert_eq!(v["continue"], true);
-        assert!(v["additional_context"].as_str().unwrap().contains("active secret"));
+        assert!(
+            v["additional_context"]
+                .as_str()
+                .unwrap()
+                .contains("active secret")
+        );
     }
 
     #[test]
@@ -2147,7 +2183,10 @@ mod tests {
             &fx.db_path,
             &fx.private,
         );
-        assert_eq!(serde_json::from_str::<Value>(&agy.stdout).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&agy.stdout).unwrap(),
+            json!({})
+        );
     }
 
     #[test]
@@ -2156,14 +2195,20 @@ mod tests {
         assert!(!is_mutating_shell_command("git status && git diff"));
         assert!(!is_mutating_shell_command("rg foo src 2>/dev/null"));
         assert!(!is_mutating_shell_command("cargo test 2>&1 | head -n 20"));
-        assert!(!is_mutating_shell_command("pathfinder tool pathfinder_why --stdin"));
+        assert!(!is_mutating_shell_command(
+            "pathfinder tool pathfinder_why --stdin"
+        ));
 
         assert!(is_mutating_shell_command("echo hi > file.txt"));
         assert!(is_mutating_shell_command("cat a | tee b.txt"));
         assert!(is_mutating_shell_command("sed -i '' 's/a/b/' file.txt"));
         assert!(is_mutating_shell_command("rm file.txt"));
         assert!(is_mutating_shell_command("git checkout -- file.txt"));
-        assert!(is_mutating_shell_command("python3 -c \"open('x','w').write('y')\""));
-        assert!(is_mutating_shell_command("node -e \"fs.writeFileSync('x','y')\""));
+        assert!(is_mutating_shell_command(
+            "python3 -c \"open('x','w').write('y')\""
+        ));
+        assert!(is_mutating_shell_command(
+            "node -e \"fs.writeFileSync('x','y')\""
+        ));
     }
 }

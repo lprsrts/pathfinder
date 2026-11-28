@@ -848,7 +848,12 @@ impl Runtime {
     }
 
     pub(crate) fn api_mark_told(&self, session: &Session, question: &str) -> Vec<String> {
-        cite::mark_told(&self.store, &Self::workspace(session), &session.id, question)
+        cite::mark_told(
+            &self.store,
+            &Self::workspace(session),
+            &session.id,
+            question,
+        )
     }
 
     pub(crate) fn api_retire_stale_secrets(&self, session: &Session) {

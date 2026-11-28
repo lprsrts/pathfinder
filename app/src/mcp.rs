@@ -123,8 +123,8 @@ pub async fn handle_line(ctx: &ToolContext, line: &str) -> Option<Value> {
                 .unwrap_or_else(|| json!({}));
             match tool_api::call_tool(ctx, name, arguments).await {
                 Ok(value) => {
-                    let text = serde_json::to_string_pretty(&value)
-                        .unwrap_or_else(|_| value.to_string());
+                    let text =
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
                     json_rpc_ok(
                         id,
                         json!({
@@ -221,7 +221,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pf-mcp-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let rt = Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
+        let rt =
+            Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
         let ctx = ToolContext::with_runtime(rt, store, dir.clone()).unwrap();
 
         let input = [
@@ -257,13 +258,19 @@ mod tests {
         assert_eq!(responses[1]["result"], json!({}));
 
         assert_eq!(responses[2]["id"], 3);
-        assert_eq!(responses[2]["result"]["tools"].as_array().unwrap().len(), 20);
+        assert_eq!(
+            responses[2]["result"]["tools"].as_array().unwrap().len(),
+            20
+        );
 
         assert_eq!(responses[3]["id"], 4);
         assert_eq!(responses[3]["result"]["isError"], false);
-        let start_payload: Value =
-            serde_json::from_str(responses[3]["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
+        let start_payload: Value = serde_json::from_str(
+            responses[3]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(start_payload["active"], true);
         assert_eq!(start_payload["goal"], "Study Maxwell");
 
