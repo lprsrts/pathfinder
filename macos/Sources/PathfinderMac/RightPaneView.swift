@@ -56,15 +56,6 @@ struct RightPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-        )
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
