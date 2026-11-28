@@ -464,6 +464,26 @@ impl Store {
         }
     }
 
+    pub fn delete_session(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<bool> {
+        let Some(mut session) = self.load_session(id)? else {
+            return Ok(false);
+        };
+        let trimmed = title.trim();
+        session.goal = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self.save_session(&session)?;
+        Ok(true)
+    }
+
     pub fn record_outcome(
         &self,
         session_id: &str,

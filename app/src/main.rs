@@ -2,6 +2,7 @@ pub use pathfinder::*;
 
 mod cli;
 mod prompt;
+mod serve;
 mod tui;
 mod update;
 
@@ -78,7 +79,8 @@ async fn main() -> std::process::ExitCode {
             eprintln!("The Zed agent server was removed. Run `pathfinder` in a terminal instead.");
             return ExitCode::from(2);
         }
-        "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" => {}
+        "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" | "serve" => {
+        }
         other => {
             eprintln!("Unknown command `{other}`.\n\n{}", usage());
             return ExitCode::from(2);
@@ -177,6 +179,20 @@ async fn run(args: Vec<String>) -> Result<()> {
             let result = tui::run(runtime, cwd, creds).await;
             stop_telemetry().await;
             result
+        }
+        Some("serve") => {
+            let cfg = Config::load();
+            let store = Arc::new(Store::open(&cfg.db_path)?);
+            let creds = Arc::new(Credentials::system());
+            let engine = Arc::new(RouterEngine::new(
+                CliEngine::new(cfg),
+                ApiEngine::with_credentials(creds.clone()),
+            ));
+            let runtime = Arc::new(
+                Runtime::new(store.clone(), engine)
+                    .with_decider(Arc::new(decide::SystemDecider::new(creds))),
+            );
+            serve::run(runtime, store).await
         }
         Some("auth") => cli::auth(&args[1..]).await,
         Some("data") => cli::data(&args[1..]).await,
