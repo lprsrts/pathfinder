@@ -27,7 +27,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
-      - run: cargo install --locked cargo-zigbuild@0.20.1
+      # cargo-zigbuild 0.23 filters rustc's Cortex-A53 linker flag, which Zig 0.13 rejects.
+      - run: cargo install --locked cargo-zigbuild@0.23.0
       # Linked against glibc 2.28, so it runs on distributions older than
       # the runner (Debian 10, RHEL 8, Ubuntu 18.10 and later).
       - working-directory: app
