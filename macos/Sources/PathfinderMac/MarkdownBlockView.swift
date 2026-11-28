@@ -2,20 +2,24 @@ import AppKit
 import PathfinderCore
 import SwiftUI
 
-/// Renders block-level Markdown AST nodes with native macOS editorial typography.
+/// Renders block-level Markdown AST nodes with native macOS editorial typography,
+/// inline clickable links & file citations, and native LaTeX math formatting.
 struct MarkdownBlockView: View {
     let blocks: [MarkdownBlock]
+    var cwd: String = ""
 
-    init(blocks: [MarkdownBlock]) {
+    init(blocks: [MarkdownBlock], cwd: String = "") {
         self.blocks = blocks
+        self.cwd = cwd
     }
 
-    init(markdown: String) {
+    init(markdown: String, cwd: String = "") {
         self.blocks = MarkdownParser.parse(markdown)
+        self.cwd = cwd
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 blockView(block, isFirst: index == 0)
             }
@@ -30,21 +34,21 @@ struct MarkdownBlockView: View {
             headingView(level: level, text: text, isFirst: isFirst)
 
         case .paragraph(let text):
-            InlineMarkdownText(text: text, fontSize: 14)
-                .lineSpacing(4.5)
+            InlineMarkdownText(text: text, cwd: cwd, fontSize: 14.5)
+                .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
 
         case .bulletList(let items):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("•")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 14.5, weight: .bold))
+                            .foregroundStyle(Color.accentColor.opacity(0.85))
                             .frame(width: 10, alignment: .center)
-                        InlineMarkdownText(text: item, fontSize: 14)
-                            .lineSpacing(4)
+                        InlineMarkdownText(text: item, cwd: cwd, fontSize: 14.5)
+                            .lineSpacing(4.5)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -52,15 +56,15 @@ struct MarkdownBlockView: View {
             }
 
         case .orderedList(let items):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(idx + 1).")
-                            .font(.system(size: 13.5).monospacedDigit())
+                            .font(.system(size: 14, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .frame(minWidth: 22, alignment: .trailing)
-                        InlineMarkdownText(text: item, fontSize: 14)
-                            .lineSpacing(4)
+                            .frame(minWidth: 20, alignment: .trailing)
+                        InlineMarkdownText(text: item, cwd: cwd, fontSize: 14.5)
+                            .lineSpacing(4.5)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -70,27 +74,26 @@ struct MarkdownBlockView: View {
         case .blockquote(let innerBlocks):
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Color.accentColor)
+                    .fill(Color.accentColor.opacity(0.75))
                     .frame(width: 3)
-                MarkdownBlockView(blocks: innerBlocks)
-                    .foregroundStyle(.primary)
+                MarkdownBlockView(blocks: innerBlocks, cwd: cwd)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 9)
+            .padding(.vertical, 8)
             .padding(.horizontal, 12)
             .background(
-                Color(nsColor: .controlBackgroundColor),
+                Color(nsColor: .quaternaryLabelColor).opacity(0.18),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
             )
 
         case .codeBlock(let language, let code):
             CodeBlockView(language: language, code: code)
 
+        case .mathBlock(let latex):
+            DisplayMathView(latex: latex)
+
         case .table(let headers, let rows):
-            TableBlockView(headers: headers, rows: rows)
+            TableBlockView(headers: headers, rows: rows, cwd: cwd)
 
         case .horizontalRule:
             Divider()
@@ -101,31 +104,33 @@ struct MarkdownBlockView: View {
     @ViewBuilder
     private func headingView(level: Int, text: String, isFirst: Bool) -> some View {
         let fontSize: CGFloat = switch level {
-        case 1: 19
-        case 2: 16.5
-        default: 14.5
+        case 1: 20
+        case 2: 17
+        default: 15
         }
         let topPadding: CGFloat = if isFirst {
             0
         } else {
             switch level {
-            case 1: 8
-            case 2: 6
+            case 1: 10
+            case 2: 8
             default: 4
             }
         }
-        InlineMarkdownText(text: text, fontSize: fontSize, weight: .semibold)
-            .tracking(level <= 2 ? -0.15 : 0)
+        InlineMarkdownText(text: text, cwd: cwd, fontSize: fontSize, weight: .semibold)
+            .tracking(level <= 2 ? -0.2 : 0)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .padding(.top, topPadding)
     }
 }
 
-/// Renders inline Markdown (bold, italic, inline code, links) with crisp code-span styling.
+/// Renders inline Markdown (bold, italic, inline code, links), inline LaTeX math
+/// (`$...$` / `\(...\)`), and clickable local file/PDF citations directly in prose.
 struct InlineMarkdownText: View {
     let text: String
-    var fontSize: CGFloat = 14
+    var cwd: String = ""
+    var fontSize: CGFloat = 14.5
     var weight: Font.Weight = .regular
 
     var body: some View {
@@ -134,14 +139,97 @@ struct InlineMarkdownText: View {
     }
 
     private var attributedString: AttributedString {
+        // Split inline LaTeX math spans (`$...$` and `\(...\)`) outside backticks
+        // so math renders with native serif-italic & subscript/superscript baseline offsets.
+        let segments = splitInlineMath(text)
+        var combined = AttributedString()
+        for seg in segments {
+            switch seg {
+            case .markdown(let md):
+                combined.append(renderMarkdownSegment(md))
+            case .math(let latex):
+                combined.append(renderInlineMath(latex))
+            }
+        }
+        return combined
+    }
+
+    private enum InlineSegment {
+        case markdown(String)
+        case math(String)
+    }
+
+    private func splitInlineMath(_ input: String) -> [InlineSegment] {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"`[^`\n]+`|\\\((.+?)\\\)|(?<!\\|\$)\$(?!\s|\$)([^$\n]+?)(?<!\s|\$)\$(?!\$)"#,
+            options: []
+        ) else {
+            return [.markdown(input)]
+        }
+        let ns = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [.markdown(input)] }
+
+        var out: [InlineSegment] = []
+        var cursor = 0
+        for m in matches {
+            let full = m.range(at: 0)
+            if full.location > cursor {
+                out.append(.markdown(ns.substring(with: NSRange(location: cursor, length: full.location - cursor))))
+            }
+            let raw = ns.substring(with: full)
+            if raw.hasPrefix("`") {
+                out.append(.markdown(raw))
+            } else if m.range(at: 1).location != NSNotFound {
+                out.append(.math(ns.substring(with: m.range(at: 1))))
+            } else if m.range(at: 2).location != NSNotFound {
+                out.append(.math(ns.substring(with: m.range(at: 2))))
+            } else {
+                out.append(.markdown(raw))
+            }
+            cursor = full.location + full.length
+        }
+        if cursor < ns.length {
+            out.append(.markdown(ns.substring(from: cursor)))
+        }
+        return out
+    }
+
+    private func renderInlineMath(_ latex: String) -> AttributedString {
+        let runs = LatexMath.inlineRuns(latex)
+        var out = AttributedString()
+        let baseSerif = Font.system(size: fontSize + 0.5, weight: weight, design: .serif)
+        let scriptSize = max(9.5, fontSize * 0.72)
+        let scriptSerif = Font.system(size: scriptSize, weight: weight, design: .serif)
+
+        for run in runs {
+            var part = AttributedString(run.text)
+            switch run.role {
+            case .variable:
+                part.font = baseSerif.italic()
+            case .roman:
+                part.font = baseSerif
+            case .sub:
+                part.font = scriptSerif.italic()
+                part.baselineOffset = -fontSize * 0.22
+            case .sup:
+                part.font = scriptSerif
+                part.baselineOffset = fontSize * 0.34
+            }
+            out.append(part)
+        }
+        return out
+    }
+
+    private func renderMarkdownSegment(_ segment: String) -> AttributedString {
         guard var attr = try? AttributedString(
-            markdown: text,
+            markdown: segment,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else {
-            return AttributedString(text)
+            return AttributedString(segment)
         }
 
-        let codeBg = Color(nsColor: .controlBackgroundColor)
+        let codeBg = Color(nsColor: .quaternaryLabelColor).opacity(0.32)
         let codeFont = Font.system(size: max(11.5, fontSize - 1.5), design: .monospaced)
         let linkColor = Color(nsColor: .linkColor)
 
@@ -159,12 +247,11 @@ struct InlineMarkdownText: View {
         // Auto-linkify bare http(s) URLs (including those inside backticks from `/web`,
         // allowing apostrophes like Wikipedia's `Planck's_law` and balanced parens).
         let plain = String(attr.characters)
+        let nsPlain = plain as NSString
         if let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"`]+"#) {
-            let nsPlain = plain as NSString
             let matches = regex.matches(in: plain, range: NSRange(location: 0, length: nsPlain.length))
             for m in matches {
                 var raw = nsPlain.substring(with: m.range)
-                // Trim trailing sentence punctuation and unbalanced closing parens/brackets
                 while let last = raw.last {
                     if ".,;:!?".contains(last) {
                         raw.removeLast()
@@ -188,11 +275,153 @@ struct InlineMarkdownText: View {
                 attr[range].backgroundColor = nil
             }
         }
+
+        // Auto-linkify local file & PDF citations directly in prose (e.g. `FUB_Folien1.pdf p.18`)
+        // so clicking the citation opens it in the side pane with no extra button row underneath.
+        if !cwd.isEmpty {
+            let citationMatches = CitationParser.matchRanges(in: plain, cwd: cwd)
+            for item in citationMatches {
+                guard let url = CitationParser.linkURL(for: item.ref),
+                      let strRange = Range(item.range, in: plain),
+                      let attrStart = AttributedString.Index(strRange.lowerBound, within: attr),
+                      let attrEnd = AttributedString.Index(strRange.upperBound, within: attr)
+                else { continue }
+                let range = attrStart..<attrEnd
+                // Don't overwrite an existing http(s) link
+                if attr[range].link != nil { continue }
+                attr[range].link = url
+                attr[range].foregroundColor = linkColor
+                attr[range].underlineStyle = .single
+            }
+        }
+
         return attr
     }
 }
 
-/// Fenced code block card with language label, 1-click copy button, and horizontal scroll.
+// MARK: - Native Centered Display Math Renderer (`$$...$$` / `\[...\]`)
+
+private struct DisplayMathView: View {
+    let latex: String
+
+    var body: some View {
+        let nodes = LatexMath.parseNodes(latex)
+        ScrollView(.horizontal, showsIndicators: false) {
+            MathSequenceView(nodes: nodes, fontSize: 17)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct MathSequenceView: View {
+    let nodes: [MathNode]
+    let fontSize: CGFloat
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 1.5) {
+            ForEach(Array(nodes.enumerated()), id: \.offset) { _, node in
+                MathNodeView(node: node, fontSize: fontSize)
+            }
+        }
+    }
+}
+
+private struct MathNodeView: View {
+    let node: MathNode
+    let fontSize: CGFloat
+
+    var body: some View {
+        switch node {
+        case .variable(let s):
+            Text(s)
+                .font(.system(size: fontSize, design: .serif).italic())
+
+        case .number(let s), .text(let s):
+            Text(s)
+                .font(.system(size: fontSize, design: .serif))
+
+        case .operatorSymbol(let s):
+            let padded = ["=", "+", "−", "±", "∓", "≤", "≥", "≠", "≈", "≡", "∝", "→", "←", "↔", "⇒", "⇔", "×"].contains(s)
+            Text(s)
+                .font(.system(size: fontSize, design: .serif))
+                .padding(.horizontal, padded ? 4 : 0.5)
+
+        case .group(let inner):
+            MathSequenceView(nodes: inner, fontSize: fontSize)
+
+        case .fraction(let num, let den):
+            let childSize = max(11, fontSize * 0.80)
+            VStack(spacing: 2) {
+                MathSequenceView(nodes: num, fontSize: childSize)
+                    .padding(.horizontal, 3)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.85))
+                    .frame(height: 0.9)
+                MathSequenceView(nodes: den, fontSize: childSize)
+                    .padding(.horizontal, 3)
+            }
+            .fixedSize()
+            .padding(.horizontal, 3)
+
+        case .script(let base, let sub, let sup):
+            let scriptSize = max(9.5, fontSize * 0.68)
+            HStack(alignment: .center, spacing: 0.5) {
+                MathNodeView(node: base, fontSize: fontSize)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let sup {
+                        MathSequenceView(nodes: sup, fontSize: scriptSize)
+                            .offset(y: -fontSize * 0.14)
+                    }
+                    if let sub {
+                        MathSequenceView(nodes: sub, fontSize: scriptSize)
+                            .offset(y: fontSize * 0.14)
+                    }
+                }
+            }
+
+        case .sqrt(let body):
+            HStack(alignment: .center, spacing: 0) {
+                Text("√")
+                    .font(.system(size: fontSize * 1.1, design: .serif))
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.85))
+                        .frame(height: 0.85)
+                    MathSequenceView(nodes: body, fontSize: fontSize * 0.92)
+                        .padding(.horizontal, 2)
+                }
+                .fixedSize()
+            }
+
+        case .largeOp(let symbol, let sub, let sup):
+            let limitSize = max(9.5, fontSize * 0.65)
+            VStack(spacing: 0) {
+                if let sup {
+                    MathSequenceView(nodes: sup, fontSize: limitSize)
+                }
+                Text(symbol)
+                    .font(.system(size: symbol == "lim" ? fontSize : fontSize * 1.45, design: .serif))
+                if let sub {
+                    MathSequenceView(nodes: sub, fontSize: limitSize)
+                }
+            }
+            .padding(.horizontal, 3)
+
+        case .accent(let mark, let body):
+            VStack(spacing: -fontSize * 0.35) {
+                Text(mark)
+                    .font(.system(size: fontSize * 0.72, design: .serif))
+                MathSequenceView(nodes: body, fontSize: fontSize)
+            }
+        }
+    }
+}
+
+// MARK: - Fenced Code Block
+
 private struct CodeBlockView: View {
     let language: String?
     let code: String
@@ -223,13 +452,14 @@ private struct CodeBlockView: View {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .foregroundStyle(copied ? Color.green : Color.secondary)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .controlSize(.small)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
 
             Divider()
+                .opacity(0.6)
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
@@ -240,10 +470,9 @@ private struct CodeBlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+        .background(
+            Color(nsColor: .quaternaryLabelColor).opacity(0.22),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
     }
 
@@ -253,10 +482,12 @@ private struct CodeBlockView: View {
     }
 }
 
-/// Renders a native GFM Markdown table parsed by `Foundation` `PresentationIntent`.
+// MARK: - GFM Table Block
+
 private struct TableBlockView: View {
     let headers: [String]
     let rows: [[String]]
+    var cwd: String = ""
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -264,7 +495,7 @@ private struct TableBlockView: View {
                 if !headers.isEmpty {
                     GridRow {
                         ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
-                            InlineMarkdownText(text: h, fontSize: 13, weight: .semibold)
+                            InlineMarkdownText(text: h, cwd: cwd, fontSize: 13.5, weight: .semibold)
                         }
                     }
                     Divider()
@@ -272,24 +503,25 @@ private struct TableBlockView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            InlineMarkdownText(text: cell, fontSize: 13)
+                            InlineMarkdownText(text: cell, cwd: cwd, fontSize: 13.5)
                         }
                     }
                 }
             }
             .padding(12)
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+        .background(
+            Color(nsColor: .quaternaryLabelColor).opacity(0.2),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
     }
 }
 
-/// Highlighted footer callout rendered when an assistant reply ends with a `Next:` line.
+// MARK: - Highlighted `Next:` Callout
+
 struct NextCalloutView: View {
     let text: String
+    var cwd: String = ""
 
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -308,8 +540,8 @@ struct NextCalloutView: View {
                         .foregroundStyle(Color.accentColor)
                 }
 
-                InlineMarkdownText(text: text, fontSize: 13.5)
-                    .lineSpacing(3.5)
+                InlineMarkdownText(text: text, cwd: cwd, fontSize: 14)
+                    .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
@@ -318,12 +550,8 @@ struct NextCalloutView: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 12)
         .background(
-            Color(nsColor: .controlBackgroundColor),
+            Color.accentColor.opacity(0.08),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
         )
     }
 }

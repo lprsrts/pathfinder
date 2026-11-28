@@ -9,13 +9,25 @@ public enum CitationParser {
     private static let pattern = #"(?<!\w)([A-Za-z0-9_.\-\/]+\.(?:pdf|rs|swift|py|ts|tsx|js|jsx|md|txt|json|toml|yaml|yml|c|h|cpp|hpp|go|java|tex|typ|sh|sql))(?:\s+p\.(\d+)(?:\s+l\.(\d+)(?:-(\d+))?)?|:(\d+)(?:-(\d+))?|\s+l\.(\d+)(?:-(\d+))?)?"#
 
     public static func extract(from text: String, cwd: String) -> [SourceRef] {
+        var seen = Set<String>()
+        var out: [SourceRef] = []
+        for item in matchRanges(in: text, cwd: cwd) {
+            if seen.insert(item.ref.id).inserted {
+                out.append(item.ref)
+            }
+        }
+        return out
+    }
+
+    /// Returns every citation match with its exact `NSRange` in `text` so renderers can
+    /// turn citations directly into clickable inline links.
+    public static func matchRanges(in text: String, cwd: String) -> [(range: NSRange, ref: SourceRef)] {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return []
         }
         let nsText = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-        var seen = Set<String>()
-        var out: [SourceRef] = []
+        var out: [(range: NSRange, ref: SourceRef)] = []
 
         for m in matches {
             let fullRange = m.range(at: 0)
@@ -56,21 +68,62 @@ public enum CitationParser {
             }
 
             let key = "\(rawPath)#p\(page ?? 0)#l\(sLine ?? 0)-\(eLine ?? 0)"
-            guard seen.insert(key).inserted else { continue }
-
-            out.append(
-                SourceRef(
-                    id: key,
-                    display: rawDisplay,
-                    rawPath: rawPath,
-                    fileURL: resolved,
-                    page: page,
-                    startLine: sLine,
-                    endLine: eLine
-                )
+            let ref = SourceRef(
+                id: key,
+                display: rawDisplay,
+                rawPath: rawPath,
+                fileURL: resolved,
+                page: page,
+                startLine: sLine,
+                endLine: eLine
             )
+            out.append((range: fullRange, ref: ref))
         }
         return out
+    }
+
+    public static let sourceScheme = "pathfinder-source"
+
+    public static func linkURL(for ref: SourceRef) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = sourceScheme
+        comps.host = "open"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "path", value: ref.fileURL?.path ?? ref.rawPath),
+            URLQueryItem(name: "display", value: ref.display),
+        ]
+        if let p = ref.page { items.append(URLQueryItem(name: "page", value: String(p))) }
+        if let s = ref.startLine { items.append(URLQueryItem(name: "start", value: String(s))) }
+        if let e = ref.endLine { items.append(URLQueryItem(name: "end", value: String(e))) }
+        comps.queryItems = items
+        return comps.url
+    }
+
+    public static func sourceRef(from url: URL, cwd: String) -> SourceRef? {
+        guard url.scheme == sourceScheme,
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let rawPath = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+              !rawPath.isEmpty
+        else { return nil }
+        let display = comps.queryItems?.first(where: { $0.name == "display" })?.value
+            ?? URL(fileURLWithPath: rawPath).lastPathComponent
+        let page = comps.queryItems?.first(where: { $0.name == "page" })?.value.flatMap(Int.init)
+        let sLine = comps.queryItems?.first(where: { $0.name == "start" })?.value.flatMap(Int.init)
+        let eLine = comps.queryItems?.first(where: { $0.name == "end" })?.value.flatMap(Int.init)
+        let resolved: URL? = if FileManager.default.fileExists(atPath: rawPath) {
+            URL(fileURLWithPath: rawPath)
+        } else {
+            resolveFile(rawPath: rawPath, cwd: cwd)
+        }
+        return SourceRef(
+            id: "\(rawPath)#p\(page ?? 0)#l\(sLine ?? 0)-\(eLine ?? 0)",
+            display: display,
+            rawPath: rawPath,
+            fileURL: resolved,
+            page: page,
+            startLine: sLine,
+            endLine: eLine
+        )
     }
 
     public static func resolveFile(rawPath: String, cwd: String) -> URL? {

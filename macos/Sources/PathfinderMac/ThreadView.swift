@@ -44,24 +44,15 @@ struct ThreadView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
                             ForEach(thread.history) { turn in
-                                TurnRowView(
-                                    turn: turn,
-                                    cwd: thread.cwd,
-                                    onOpenSource: { ref in
-                                        state.openSourceRef(ref)
-                                    }
-                                )
-                                .id(turn.id)
+                                TurnRowView(turn: turn, cwd: thread.cwd)
+                                    .id(turn.id)
                             }
 
                             if isStreamingThisThread {
                                 if let pending = state.pendingUserMessage, !pending.isEmpty {
                                     TurnRowView(
                                         turn: TurnItem(id: "pending-user", role: "user", content: pending, steps: []),
-                                        cwd: thread.cwd,
-                                        onOpenSource: { ref in
-                                            state.openSourceRef(ref)
-                                        }
+                                        cwd: thread.cwd
                                     )
                                     .id("pending-user")
                                 }
@@ -129,6 +120,12 @@ struct ThreadView: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == CitationParser.sourceScheme,
+               let ref = CitationParser.sourceRef(from: url, cwd: thread.cwd)
+            {
+                state.openSourceRef(ref)
+                return .handled
+            }
             if url.scheme == "http" || url.scheme == "https" {
                 state.openURLInBrowser(url)
                 return .handled
@@ -160,9 +157,9 @@ struct ThreadView: View {
             }
             if !state.streamingText.isEmpty {
                 let parsed = MarkdownParser.parseReply(state.streamingText)
-                MarkdownBlockView(blocks: parsed.blocks)
+                MarkdownBlockView(blocks: parsed.blocks, cwd: thread.cwd)
                 if let next = parsed.nextCallout {
-                    NextCalloutView(text: next)
+                    NextCalloutView(text: next, cwd: thread.cwd)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -792,7 +789,6 @@ private struct AttachmentPreviewTile: View {
 private struct TurnRowView: View {
     let turn: TurnItem
     let cwd: String
-    let onOpenSource: (SourceRef) -> Void
 
     @State private var isHovered = false
     @State private var copied = false
@@ -816,13 +812,13 @@ private struct TurnRowView: View {
         HStack {
             Spacer(minLength: 64)
             Text(turn.content)
-                .font(.system(size: 13.5))
-                .lineSpacing(3)
+                .font(.system(size: 14))
+                .lineSpacing(3.5)
                 .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(
-                    Color(nsColor: .controlBackgroundColor),
+                    Color(nsColor: .quaternaryLabelColor).opacity(0.32),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
         }
@@ -830,26 +826,14 @@ private struct TurnRowView: View {
 
     private var assistantEditorialBody: some View {
         let parsed = MarkdownParser.parseReply(turn.content)
-        let citations = CitationParser.extract(from: turn.content, cwd: cwd)
 
         return VStack(alignment: .leading, spacing: 12) {
             if !parsed.blocks.isEmpty {
-                MarkdownBlockView(blocks: parsed.blocks)
+                MarkdownBlockView(blocks: parsed.blocks, cwd: cwd)
             }
 
             if let next = parsed.nextCallout {
-                NextCalloutView(text: next)
-            }
-
-            if !citations.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(citations) { ref in
-                        SourceCitationChip(ref: ref) {
-                            onOpenSource(ref)
-                        }
-                    }
-                }
-                .padding(.top, 2)
+                NextCalloutView(text: next, cwd: cwd)
             }
 
             // Subtle hover action bar (fixed height so hover never causes layout shift)
@@ -883,23 +867,6 @@ private struct TurnRowView: View {
         .onHover { hovering in
             isHovered = hovering
         }
-    }
-}
-
-// MARK: - Source Citation Chip
-
-private struct SourceCitationChip: View {
-    let ref: SourceRef
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(ref.display, systemImage: ref.isPDF ? "doc.richtext" : "doc.text")
-                .font(.system(size: 11.5, design: .monospaced))
-        }
-        .buttonStyle(.glass)
-        .controlSize(.small)
-        .help(ref.fileURL?.path ?? "Open \(ref.rawPath)")
     }
 }
 

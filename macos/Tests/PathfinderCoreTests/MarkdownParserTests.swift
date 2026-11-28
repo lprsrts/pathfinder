@@ -152,4 +152,31 @@ final class MarkdownParserTests: XCTestCase {
         XCTAssertNil(parsed.nextCallout)
         XCTAssertEqual(parsed.blocks, [.codeBlock(language: nil, code: "Next: this is code")])
     }
+
+    func testDisplayAndInlineLatexMathParsing() {
+        let md = """
+        The stochastic voltage source $v_n(t)$ drives the circuit:
+
+        $$
+        LC\\frac{d^2 u_c}{dt^2} + RC\\frac{du_c}{dt} + u_c = v_n(t)
+        $$
+
+        And with bracket syntax:
+
+        \\[E = \\hbar \\omega\\]
+        """
+        let blocks = MarkdownParser.parse(md)
+        XCTAssertEqual(blocks, [
+            .paragraph("The stochastic voltage source $v_n(t)$ drives the circuit:"),
+            .mathBlock("LC\\frac{d^2 u_c}{dt^2} + RC\\frac{du_c}{dt} + u_c = v_n(t)"),
+            .paragraph("And with bracket syntax:"),
+            .mathBlock("E = \\hbar \\omega"),
+        ])
+
+        let nodes = LatexMath.parseNodes("LC\\frac{d^2 u_c}{dt^2} + u_c = v_n(t)")
+        XCTAssertTrue(nodes.contains { if case .fraction = $0 { return true }; return false })
+
+        let runs = LatexMath.inlineRuns("v_n(t)")
+        XCTAssertTrue(runs.contains { $0.role == .sub && $0.text == "n" })
+    }
 }
