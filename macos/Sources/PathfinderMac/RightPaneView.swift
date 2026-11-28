@@ -166,7 +166,7 @@ private struct SafariTabItemView: View {
                         .frame(width: 16, height: 16)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .padding(.leading, 8)
                 .help("Close Tab")
             }
@@ -185,7 +185,7 @@ private struct SafariTabSurface: ViewModifier {
         if isActive {
             content.glassEffect(.regular, in: .capsule)
         } else if isHovered {
-            content.background(Color.primary.opacity(0.06), in: Capsule())
+            content.background(.quaternary, in: Capsule())
         } else {
             content
         }
@@ -283,7 +283,9 @@ private struct GraphTabContainer: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 6)
+
+                    Divider()
 
                     ConceptInspectorView(state: state)
                 }

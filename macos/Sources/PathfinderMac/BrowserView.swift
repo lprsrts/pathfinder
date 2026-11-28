@@ -4,50 +4,63 @@ import WebKit
 
 struct BrowserView: View {
     let initialURL: URL?
-    @Environment(\.colorScheme) private var colorScheme
 
+    @State private var page = WebPage()
     @State private var urlText: String = ""
-    @State private var currentURL: URL?
-    @State private var canGoBack: Bool = false
-    @State private var canGoForward: Bool = false
-    @State private var isLoading: Bool = false
-    @State private var navAction: BrowserNavAction?
+    @State private var hasRequestedLoad: Bool = false
+
+    private var canGoBack: Bool {
+        !page.backForwardList.backList.isEmpty
+    }
+
+    private var canGoForward: Bool {
+        !page.backForwardList.forwardList.isEmpty
+    }
+
+    private var activeURL: URL? {
+        page.url ?? initialURL
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Compact browser toolbar (like Claude's Browser tab)
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button {
-                    navAction = .back(UUID())
+                    if let prev = page.backForwardList.backList.last {
+                        _ = page.load(prev)
+                    }
                 } label: {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
+                    Label("Back", systemImage: "chevron.left")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(canGoBack ? .primary : .tertiary)
+                .buttonStyle(.borderless)
                 .disabled(!canGoBack)
+                .help("Back")
 
                 Button {
-                    navAction = .forward(UUID())
+                    if let next = page.backForwardList.forwardList.first {
+                        _ = page.load(next)
+                    }
                 } label: {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
+                    Label("Forward", systemImage: "chevron.right")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(canGoForward ? .primary : .tertiary)
+                .buttonStyle(.borderless)
                 .disabled(!canGoForward)
+                .help("Forward")
 
                 Button {
-                    navAction = .reload(UUID())
+                    if page.isLoading {
+                        page.stopLoading()
+                    } else {
+                        _ = page.reload()
+                    }
                 } label: {
-                    Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
+                    Label(page.isLoading ? "Stop" : "Reload", systemImage: page.isLoading ? "xmark" : "arrow.clockwise")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .buttonStyle(.borderless)
+                .disabled(!hasRequestedLoad && page.url == nil)
+                .help(page.isLoading ? "Stop Loading" : "Reload")
 
                 TextField("Type a URL", text: $urlText)
                     .textFieldStyle(.roundedBorder)
@@ -56,82 +69,62 @@ struct BrowserView: View {
                         navigateToTypedURL()
                     }
 
-                if let url = currentURL ?? initialURL {
+                if let url = activeURL {
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 24, height: 24)
+                        Label("Open in Default Browser", systemImage: "arrow.up.right.square")
+                            .labelStyle(.iconOnly)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.borderless)
                     .help("Open in Default Browser")
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Theme.paneBackground(scheme: colorScheme))
 
-            // Subtle loading bar
-            if isLoading {
-                ProgressView()
+            if page.isLoading {
+                ProgressView(value: page.estimatedProgress)
                     .progressViewStyle(.linear)
                     .controlSize(.mini)
-                    .tint(.accentColor)
             } else {
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
+                Divider()
             }
 
-            if currentURL == nil && initialURL == nil {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "globe")
-                        .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text("Browse the web")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text("Click any link in a thread or type a URL above.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.mainBackground(scheme: colorScheme))
-            } else {
-                NativeWebView(
-                    targetURL: currentURL ?? initialURL,
-                    navAction: navAction,
-                    onURLChange: { url in
-                        currentURL = url
-                        urlText = url.absoluteString
-                    },
-                    onStateChange: { back, forward, loading in
-                        canGoBack = back
-                        canGoForward = forward
-                        isLoading = loading
-                    }
+            if !hasRequestedLoad && initialURL == nil && page.url == nil {
+                ContentUnavailableView(
+                    "Browse the Web",
+                    systemImage: "globe",
+                    description: Text("Click any link in a thread or type a URL above.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                WebView(page)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            if let initialURL {
-                currentURL = initialURL
-                urlText = initialURL.absoluteString
+            if let initialURL, !hasRequestedLoad {
+                loadURL(initialURL)
             }
         }
         .onChange(of: initialURL) { _, newURL in
             if let newURL {
-                currentURL = newURL
-                urlText = newURL.absoluteString
-                navAction = .load(newURL, UUID())
+                loadURL(newURL)
             }
         }
+        .onChange(of: page.url) { _, newURL in
+            if let newURL {
+                urlText = newURL.absoluteString
+            }
+        }
+    }
+
+    private func loadURL(_ url: URL) {
+        hasRequestedLoad = true
+        urlText = url.absoluteString
+        _ = page.load(URLRequest(url: url))
     }
 
     private func navigateToTypedURL() {
@@ -141,106 +134,7 @@ struct BrowserView: View {
             trimmed = "https://" + trimmed
         }
         if let url = URL(string: trimmed) {
-            currentURL = url
-            navAction = .load(url, UUID())
-        }
-    }
-}
-
-private enum BrowserNavAction: Equatable {
-    case back(UUID)
-    case forward(UUID)
-    case reload(UUID)
-    case load(URL, UUID)
-}
-
-private struct NativeWebView: NSViewRepresentable {
-    let targetURL: URL?
-    let navAction: BrowserNavAction?
-    let onURLChange: (URL) -> Void
-    let onStateChange: (Bool, Bool, Bool) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onURLChange: onURLChange, onStateChange: onStateChange)
-    }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
-        if let targetURL {
-            context.coordinator.lastLoadedURL = targetURL
-            webView.load(URLRequest(url: targetURL))
-        }
-        return webView
-    }
-
-    func updateNSView(_ webView: WKWebView, context: Context) {
-        if let action = navAction, action != context.coordinator.lastAction {
-            context.coordinator.lastAction = action
-            switch action {
-            case .back:
-                if webView.canGoBack { webView.goBack() }
-            case .forward:
-                if webView.canGoForward { webView.goForward() }
-            case .reload:
-                if webView.isLoading { webView.stopLoading() } else { webView.reload() }
-            case .load(let url, _):
-                context.coordinator.lastLoadedURL = url
-                webView.load(URLRequest(url: url))
-            }
-        } else if let targetURL, context.coordinator.lastLoadedURL != targetURL {
-            context.coordinator.lastLoadedURL = targetURL
-            webView.load(URLRequest(url: targetURL))
-        }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let onURLChange: (URL) -> Void
-        let onStateChange: (Bool, Bool, Bool) -> Void
-        var lastLoadedURL: URL?
-        var lastAction: BrowserNavAction?
-
-        init(
-            onURLChange: @escaping (URL) -> Void,
-            onStateChange: @escaping (Bool, Bool, Bool) -> Void
-        ) {
-            self.onURLChange = onURLChange
-            self.onStateChange = onStateChange
-        }
-
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            onStateChange(webView.canGoBack, webView.canGoForward, true)
-            if let url = webView.url {
-                lastLoadedURL = url
-                onURLChange(url)
-            }
-        }
-
-        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-            onStateChange(webView.canGoBack, webView.canGoForward, webView.isLoading)
-            if let url = webView.url {
-                lastLoadedURL = url
-                onURLChange(url)
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            onStateChange(webView.canGoBack, webView.canGoForward, false)
-            if let url = webView.url {
-                lastLoadedURL = url
-                onURLChange(url)
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            onStateChange(webView.canGoBack, webView.canGoForward, false)
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            onStateChange(webView.canGoBack, webView.canGoForward, false)
+            loadURL(url)
         }
     }
 }

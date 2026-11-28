@@ -33,11 +33,8 @@ struct SidebarView: View {
 
                 DisclosureGroup(isExpanded: isExpanded) {
                     if project.threads.isEmpty {
-                        Button("Start a thread…") {
-                            state.createNewThread(in: project.id)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        Text("No Threads")
+                            .foregroundStyle(.secondary)
                     } else {
                         ForEach(project.threads) { thread in
                             HStack(spacing: 6) {
@@ -70,11 +67,12 @@ struct SidebarView: View {
                         Button {
                             state.createNewThread(in: project.id)
                         } label: {
-                            Image(systemName: "plus")
+                            Label("New Thread", systemImage: "plus")
+                                .labelStyle(.iconOnly)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .help("New thread in \(project.name)")
                     }
                     .help(project.id)
@@ -93,26 +91,6 @@ struct SidebarView: View {
                             state.removeProjectFromSidebar(project.id)
                         }
                     }
-                }
-            }
-
-            Section {
-                Button {
-                    state.addProjectFolder()
-                } label: {
-                    Label("Add Folder…", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-
-                if !state.hiddenProjects.isEmpty {
-                    Button {
-                        state.restoreHiddenProjects()
-                    } label: {
-                        Label("Restore \(state.hiddenProjects.count) Hidden", systemImage: "eye")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
                 }
             }
         }

@@ -2,29 +2,11 @@ import AppKit
 import PathfinderCore
 import SwiftUI
 
-/// Native macOS semantic colors — no hardcoded hex overrides so Liquid Glass,
+/// Pure Apple semantic colors — no hardcoded hex overrides so Liquid Glass,
 /// vibrancy, and Light/Dark/High-Contrast appearances work automatically.
 enum Theme {
-    static let hairline = Color(nsColor: .separatorColor)
-
-    static func mainBackground(scheme: ColorScheme) -> Color {
-        Color(nsColor: .textBackgroundColor)
-    }
-
-    static func paneBackground(scheme: ColorScheme) -> Color {
-        Color(nsColor: .windowBackgroundColor)
-    }
-
     static func cardSurface(scheme: ColorScheme) -> Color {
         Color(nsColor: .controlBackgroundColor)
-    }
-
-    static func elevatedSurface(scheme: ColorScheme) -> Color {
-        Color(nsColor: .controlBackgroundColor)
-    }
-
-    static func nsMainBackground(scheme: ColorScheme) -> NSColor {
-        NSColor.textBackgroundColor
     }
 
     static func accentColor(for state: VisualState) -> Color {
@@ -36,7 +18,7 @@ enum Theme {
         case .misconception: Color.red
         case .claimed: Color.secondary
         case .delegated: Color.purple
-        case .unknown: Color.secondary.opacity(0.6)
+        case .unknown: Color(nsColor: .tertiaryLabelColor)
         }
     }
 
@@ -52,6 +34,6 @@ enum Theme {
     }
 
     static func gridDotColor(scheme: ColorScheme) -> Color {
-        Color.primary.opacity(scheme == .dark ? 0.08 : 0.07)
+        Color(nsColor: .quaternaryLabelColor)
     }
 }

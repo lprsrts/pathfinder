@@ -23,26 +23,11 @@ struct FileTreeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("Filter files…", text: $filterText)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                if !filterText.isEmpty {
-                    Button {
-                        filterText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            TextField("Filter files…", text: $filterText)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
 
             Divider()
 
@@ -58,12 +43,6 @@ struct FileTreeView: View {
                         Label(node.name, systemImage: iconName(for: node))
                             .lineLimit(1)
                             .tag(node.id)
-                            .onTapGesture {
-                                selectedNodeId = node.id
-                                if !node.isDirectory {
-                                    onSelectFile(node.url)
-                                }
-                            }
                             .contextMenu {
                                 if !node.isDirectory {
                                     Button("Open in Default App") {
@@ -90,6 +69,24 @@ struct FileTreeView: View {
         .onChange(of: selectedPath) { _, newVal in
             selectedNodeId = newVal
         }
+        .onChange(of: selectedNodeId) { _, newId in
+            guard let newId, let node = findNode(id: newId, in: rootNodes), !node.isDirectory else {
+                return
+            }
+            if node.url.path != selectedPath {
+                onSelectFile(node.url)
+            }
+        }
+    }
+
+    private func findNode(id: String, in nodes: [FileTreeNode]) -> FileTreeNode? {
+        for node in nodes {
+            if node.id == id { return node }
+            if let children = node.children, let found = findNode(id: id, in: children) {
+                return found
+            }
+        }
+        return nil
     }
 
     private func reloadTree() {

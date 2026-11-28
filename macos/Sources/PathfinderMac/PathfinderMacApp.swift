@@ -118,6 +118,12 @@ struct PathfinderMacApp: App {
 
                 Toggle("Hide Empty Threads", isOn: $state.hideEmptyThreads)
 
+                if !state.hiddenProjects.isEmpty {
+                    Button("Restore \(state.hiddenProjects.count) Hidden Folders") {
+                        state.restoreHiddenProjects()
+                    }
+                }
+
                 Divider()
 
                 Button("Fit Graph to Window") {

@@ -8,102 +8,73 @@ struct SourceViewerView: View {
     var emptyTitle: String = "No Source Open"
     var emptySubtitle: String = "Click any citation in a thread (like `FUB_Folien1.pdf p.19` or `src/runtime.rs:42`) to open it here."
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        Group {
-            if let source {
-                VStack(spacing: 0) {
-                    // Compact file header bar
-                    HStack(spacing: 8) {
-                        Image(systemName: source.isPDF ? "doc.richtext" : "doc.text")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(URL(fileURLWithPath: source.rawPath).lastPathComponent)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                            Text(subtitle(for: source))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        if let url = source.fileURL {
-                            Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            } label: {
-                                Image(systemName: "folder")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Reveal in Finder")
-
-                            Button {
-                                NSWorkspace.shared.open(url)
-                            } label: {
-                                Image(systemName: "arrow.up.forward.square")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Open in Default App")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Theme.paneBackground(scheme: colorScheme))
-
-                    Rectangle()
-                        .fill(Theme.hairline)
-                        .frame(height: 1)
-
-                    if let url = source.fileURL {
-                        if source.isPDF {
-                            NativePDFView(url: url, targetPage: source.page, colorScheme: colorScheme)
-                        } else if Self.isImageFile(url) {
-                            ImageSourceView(url: url)
-                        } else {
-                            CodeSourceView(url: url, startLine: source.startLine, endLine: source.endLine)
-                        }
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "doc.questionmark")
-                                .font(.system(size: 24, weight: .light))
-                                .foregroundStyle(.tertiary)
-                            Text("File Not Found Locally")
-                                .font(.callout.weight(.medium))
-                            Text("Could not locate `\(source.rawPath)` inside this project folder.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 280)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(emptyTitle)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.primary.opacity(0.85))
-                    Text(emptySubtitle)
-                        .font(.caption)
+        if let source {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: source.isPDF ? "doc.richtext" : "doc.text")
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 260)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(URL(fileURLWithPath: source.rawPath).lastPathComponent)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                        Text(subtitle(for: source))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if let url = source.fileURL {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "folder")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reveal in Finder")
+
+                        Button {
+                            NSWorkspace.shared.open(url)
+                        } label: {
+                            Label("Open in Default App", systemImage: "arrow.up.forward.square")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Open in Default App")
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+
+                Divider()
+
+                if let url = source.fileURL {
+                    if source.isPDF {
+                        NativePDFView(url: url, targetPage: source.page)
+                    } else if Self.isImageFile(url) {
+                        ImageSourceView(url: url)
+                    } else {
+                        CodeSourceView(url: url, startLine: source.startLine, endLine: source.endLine)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "File Not Found Locally",
+                        systemImage: "doc.questionmark",
+                        description: Text("Could not locate `\(source.rawPath)` inside this project folder.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
+        } else {
+            ContentUnavailableView(
+                emptyTitle,
+                systemImage: "doc.text",
+                description: Text(emptySubtitle)
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.mainBackground(scheme: colorScheme))
     }
 
     private func subtitle(for source: SourceRef) -> String {
@@ -170,7 +141,6 @@ private final class SourceContentCache {
 private struct NativePDFView: NSViewRepresentable {
     let url: URL
     let targetPage: Int?
-    let colorScheme: ColorScheme
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -181,13 +151,11 @@ private struct NativePDFView: NSViewRepresentable {
         pdfView.autoScales = true
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
-        pdfView.backgroundColor = Theme.nsMainBackground(scheme: colorScheme)
         load(into: pdfView, coordinator: context.coordinator)
         return pdfView
     }
 
     func updateNSView(_ pdfView: PDFView, context: Context) {
-        pdfView.backgroundColor = Theme.nsMainBackground(scheme: colorScheme)
         if context.coordinator.lastURL != url {
             load(into: pdfView, coordinator: context.coordinator)
         } else if context.coordinator.lastTargetPage != targetPage {
