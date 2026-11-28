@@ -5,47 +5,26 @@ struct RightPaneView: View {
     @Bindable var state: AppState
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Safari-style macOS 27 Liquid Glass tab strip aligned on the same row
-            // as the floating + and sidebar.right toolbar buttons (52pt toolbar height).
-            HStack(spacing: 0) {
-                if !state.openRightTabs.isEmpty {
-                    SafariTabBar(
-                        tabs: state.openRightTabs,
-                        activeTabId: state.activeRightTabId,
-                        onSelect: { state.activeRightTabId = $0 },
-                        onClose: { state.closeRightTab($0) },
-                        onSwitchContent: { tabId, content in
-                            state.setTabContent(id: tabId, content)
-                        }
-                    )
-                } else {
-                    Spacer()
-                }
-            }
-            .padding(.leading, 10)
-            .padding(.trailing, 92)
-            .frame(height: 52)
-
-            if !state.openRightTabs.isEmpty {
-                Divider()
-            }
-
-            // Keep all open tabs alive in a ZStack so switching tabs never reloads
-            // WebView pages, PDFView documents/scroll positions, or code viewers.
-            ZStack {
-                if state.openRightTabs.isEmpty {
-                    TabStartView(
-                        onPickBrowser: { state.openRightTab(.browser(nil)) },
-                        onPickFiles: { state.openRightTab(.file(nil, showTree: true)) },
-                        onPickGraph: { state.openRightTab(.graph) },
-                        onPickPlan: { state.openRightTab(.plan) },
-                        onOpenFile: { state.openFilePickerForSource() }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ForEach(state.openRightTabs) { tab in
-                        let isActive = state.activeRightTabId == tab.id
+        // Keep open browser & file tabs alive in a ZStack so switching tabs never reloads
+        // WebView pages, PDFView documents/scroll positions, or code viewers.
+        ZStack {
+            if state.openRightTabs.isEmpty {
+                TabStartView(
+                    onPickBrowser: { state.openRightTab(.browser(nil)) },
+                    onPickFiles: { state.openRightTab(.file(nil, showTree: true)) },
+                    onPickGraph: { state.openRightTab(.graph) },
+                    onPickPlan: { state.openRightTab(.plan) },
+                    onOpenFile: { state.openFilePickerForSource() }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ForEach(state.openRightTabs) { tab in
+                    let isActive = state.activeRightTabId == tab.id
+                    let shouldKeepAlive: Bool = switch tab.content {
+                    case .browser, .file: true
+                    case .newTab, .graph, .plan: isActive
+                    }
+                    if shouldKeepAlive {
                         Group {
                             switch tab.content {
                             case .newTab:
@@ -80,7 +59,6 @@ struct RightPaneView: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -134,9 +112,9 @@ private struct TabStartView: View {
     }
 }
 
-// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar
+// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar (hosted directly in NSToolbar)
 
-private struct SafariTabBar: View {
+struct SafariTabBar: View {
     let tabs: [RightTabItem]
     let activeTabId: String?
     let onSelect: (String) -> Void
@@ -144,29 +122,42 @@ private struct SafariTabBar: View {
     let onSwitchContent: (String, RightTabContent) -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 4) {
-            HStack(spacing: 0) {
-                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                    let isActive = activeTabId == tab.id
-                    let nextIsActive = idx + 1 < tabs.count && tabs[idx + 1].id == activeTabId
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 4) {
+                    HStack(spacing: 2) {
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                            let isActive = activeTabId == tab.id
+                            let nextIsActive = idx + 1 < tabs.count && tabs[idx + 1].id == activeTabId
 
-                    SafariTabItemView(
-                        tab: tab,
-                        isActive: isActive,
-                        onSelect: { onSelect(tab.id) },
-                        onClose: { onClose(tab.id) },
-                        onSwitchContent: { content in onSwitchContent(tab.id, content) }
-                    )
+                            SafariTabItemView(
+                                tab: tab,
+                                isActive: isActive,
+                                onSelect: { onSelect(tab.id) },
+                                onClose: { onClose(tab.id) },
+                                onSwitchContent: { content in onSwitchContent(tab.id, content) }
+                            )
+                            .id(tab.id)
 
-                    if idx + 1 < tabs.count && !isActive && !nextIsActive {
-                        Rectangle()
-                            .fill(Color(nsColor: .separatorColor))
-                            .frame(width: 1, height: 14)
+                            if idx + 1 < tabs.count && !isActive && !nextIsActive {
+                                Rectangle()
+                                    .fill(Color(nsColor: .separatorColor))
+                                    .frame(width: 1, height: 14)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+            }
+            .frame(maxWidth: 440, minHeight: 28, maxHeight: 28)
+            .onChange(of: activeTabId) { _, newId in
+                if let newId {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(newId, anchor: .center)
                     }
                 }
             }
         }
-        .frame(height: 28)
     }
 }
 
@@ -183,7 +174,7 @@ private struct SafariTabItemView: View {
         ZStack(alignment: .leading) {
             // Centered icon + title (Safari style)
             Button(action: onSelect) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: tab.systemImage)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(isActive ? .primary : .secondary)
@@ -192,8 +183,9 @@ private struct SafariTabItemView: View {
                         .foregroundStyle(isActive ? .primary : .secondary)
                         .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 24)
+                .padding(.leading, 22)
+                .padding(.trailing, 12)
+                .frame(minWidth: 96, maxWidth: 156, minHeight: 28, maxHeight: 28)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -208,11 +200,11 @@ private struct SafariTabItemView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.borderless)
-                .padding(.leading, 8)
+                .padding(.leading, 5)
                 .help("Close Tab")
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+        .frame(minHeight: 28, maxHeight: 28)
         .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered))
         .onHover { isHovered = $0 }
         .contextMenu {

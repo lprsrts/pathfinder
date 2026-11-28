@@ -209,6 +209,21 @@ private struct ContentView: View {
                     .help("New Thread (⌘N)")
                 }
 
+                if state.isRightPaneVisible && !state.openRightTabs.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        SafariTabBar(
+                            tabs: state.openRightTabs,
+                            activeTabId: state.activeRightTabId,
+                            onSelect: { state.activeRightTabId = $0 },
+                            onClose: { state.closeRightTab($0) },
+                            onSwitchContent: { tabId, content in
+                                state.setTabContent(id: tabId, content)
+                            }
+                        )
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         state.newRightTab()
@@ -230,7 +245,6 @@ private struct ContentView: View {
             RightPaneView(state: state)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .inspectorColumnWidth(min: 300, ideal: 520, max: 900)
-                .ignoresSafeArea(.container, edges: .top)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
