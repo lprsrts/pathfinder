@@ -125,6 +125,8 @@ final class AppState {
     var composerText: String = ""
     var attachedFiles: [URL] = []
     var isStreaming: Bool = false
+    var streamingThreadId: String?
+    var pendingUserMessage: String?
     var streamingText: String = ""
     var streamingSteps: [TurnStep] = []
     var lastError: String?
@@ -669,6 +671,18 @@ final class AppState {
 
     // MARK: - Messaging & Streaming
 
+    func cancelStreaming() {
+        guard isStreaming else { return }
+        isStreaming = false
+        streamingThreadId = nil
+        pendingUserMessage = nil
+        streamingText = ""
+        streamingSteps = []
+        Task {
+            await bridge.stop()
+        }
+    }
+
     func sendMessage(_ explicitText: String? = nil) {
         let raw = (explicitText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !isStreaming else { return }
@@ -681,6 +695,8 @@ final class AppState {
         attachedFiles.removeAll()
 
         isStreaming = true
+        streamingThreadId = thread.id
+        pendingUserMessage = raw
         streamingText = ""
         streamingSteps = []
         lastError = nil
@@ -719,17 +735,27 @@ final class AppState {
                             }
                         case .finished:
                             self.isStreaming = false
+                            self.streamingThreadId = nil
+                            self.pendingUserMessage = nil
                             self.streamingText = ""
                             self.streamingSteps = []
                             self.reload()
                         case .failed(let err):
                             self.isStreaming = false
-                            self.lastError = err
+                            self.streamingThreadId = nil
+                            self.pendingUserMessage = nil
+                            self.streamingText = ""
+                            self.streamingSteps = []
+                            if err != "Cancelled" {
+                                self.lastError = err
+                            }
                         }
                     }
                 }
             } catch {
                 self.isStreaming = false
+                self.streamingThreadId = nil
+                self.pendingUserMessage = nil
                 self.lastError = error.localizedDescription
             }
         }

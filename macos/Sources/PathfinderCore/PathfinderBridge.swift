@@ -15,6 +15,8 @@ public actor PathfinderBridge {
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutTask: Task<Void, Never>?
+    private var stderrTask: Task<Void, Never>?
+    private var recentStderr: String = ""
     private var nextReqId: Int = 1
 
     private var pendingSessions: [String: CheckedContinuation<String, Error>] = [:]
@@ -30,18 +32,33 @@ public actor PathfinderBridge {
             return URL(fileURLWithPath: explicit)
         }
 
-        // Check repo debug/release build relative to current directory or bundle
+        // Check repo debug/release builds relative to current directory and pick the newest one
+        // so a stale release build never shadows a freshly compiled debug build.
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
-        let candidates: [URL] = [
+        let localCandidates: [URL] = [
             cwd.appendingPathComponent("app/target/release/pathfinder"),
             cwd.appendingPathComponent("app/target/debug/pathfinder"),
             cwd.appendingPathComponent("../app/target/release/pathfinder"),
             cwd.appendingPathComponent("../app/target/debug/pathfinder"),
+        ]
+        let validLocal = localCandidates
+            .map(\.standardizedFileURL)
+            .filter { fm.isExecutableFile(atPath: $0.path) }
+            .sorted { a, b in
+                let da = (try? fm.attributesOfItem(atPath: a.path)[.modificationDate] as? Date) ?? .distantPast
+                let db = (try? fm.attributesOfItem(atPath: b.path)[.modificationDate] as? Date) ?? .distantPast
+                return da > db
+            }
+        if let newestLocal = validLocal.first {
+            return newestLocal
+        }
+
+        let systemCandidates: [URL] = [
             URL(fileURLWithPath: "/usr/local/bin/pathfinder"),
             URL(fileURLWithPath: "/opt/homebrew/bin/pathfinder"),
             fm.homeDirectoryForCurrentUser.appendingPathComponent(".cargo/bin/pathfinder"),
         ]
-        for url in candidates {
+        for url in systemCandidates {
             let std = url.standardizedFileURL
             if fm.isExecutableFile(atPath: std.path) {
                 return std
@@ -78,6 +95,19 @@ public actor PathfinderBridge {
         try proc.run()
         self.process = proc
         self.stdinHandle = inPipe.fileHandleForWriting
+        self.recentStderr = ""
+
+        let errHandle = errPipe.fileHandleForReading
+        stderrTask?.cancel()
+        stderrTask = Task.detached { [weak self] in
+            while true {
+                let chunk = errHandle.availableData
+                if chunk.isEmpty { break }
+                if let text = String(data: chunk, encoding: .utf8), !text.isEmpty {
+                    await self?.appendStderr(text)
+                }
+            }
+        }
 
         let handle = outPipe.fileHandleForReading
         stdoutTask?.cancel()
@@ -95,6 +125,7 @@ public actor PathfinderBridge {
                     }
                 }
             }
+            await self?.handleProcessExit(proc)
         }
     }
 
@@ -168,11 +199,49 @@ public actor PathfinderBridge {
     }
 
     public func stop() {
-        process?.terminate()
+        let oldProc = process
         process = nil
         stdinHandle = nil
         stdoutTask?.cancel()
         stdoutTask = nil
+        stderrTask?.cancel()
+        stderrTask = nil
+        oldProc?.terminate()
+        failAllPending(message: "Cancelled")
+    }
+
+    private func appendStderr(_ text: String) {
+        recentStderr.append(text)
+        if recentStderr.count > 2000 {
+            recentStderr = String(recentStderr.suffix(2000))
+        }
+    }
+
+    private func handleProcessExit(_ exitedProc: Process) {
+        guard process === exitedProc else { return }
+        process = nil
+        stdinHandle = nil
+        let detail = recentStderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = detail.isEmpty
+            ? "pathfinder serve exited unexpectedly (status \(exitedProc.terminationStatus))."
+            : detail
+        failAllPending(message: msg)
+    }
+
+    private func failAllPending(message: String) {
+        let err = NSError(domain: "PathfinderBridge", code: 5, userInfo: [NSLocalizedDescriptionKey: message])
+        for (_, cont) in pendingSessions {
+            cont.resume(throwing: err)
+        }
+        pendingSessions.removeAll()
+        for (_, cont) in pendingVoid {
+            cont.resume(throwing: err)
+        }
+        pendingVoid.removeAll()
+        for (_, cb) in pendingTurnCallbacks {
+            cb(.failed(message))
+        }
+        pendingTurnCallbacks.removeAll()
     }
 
     private func allocateId() -> String {

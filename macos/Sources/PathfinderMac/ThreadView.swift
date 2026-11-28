@@ -27,9 +27,13 @@ struct ThreadView: View {
         ("/next", "move to the next open part"),
     ]
 
+    private var isStreamingThisThread: Bool {
+        state.isStreaming && state.streamingThreadId == thread.id
+    }
+
     var body: some View {
         Group {
-            if thread.history.isEmpty && !state.isStreaming {
+            if thread.history.isEmpty && !isStreamingThisThread {
                 emptyStateView
             } else {
                 ScrollViewReader { proxy in
@@ -46,7 +50,17 @@ struct ThreadView: View {
                                 .id(turn.id)
                             }
 
-                            if state.isStreaming {
+                            if isStreamingThisThread {
+                                if let pending = state.pendingUserMessage, !pending.isEmpty {
+                                    TurnRowView(
+                                        turn: TurnItem(id: "pending-user", role: "user", content: pending, steps: []),
+                                        cwd: thread.cwd,
+                                        onOpenSource: { ref in
+                                            state.openSourceRef(ref)
+                                        }
+                                    )
+                                    .id("pending-user")
+                                }
                                 streamingView
                                     .id("streaming-live")
                             }
@@ -91,8 +105,17 @@ struct ThreadView: View {
                             }
                         }
                     }
+                    .onChange(of: state.pendingUserMessage) { _, newValue in
+                        if newValue != nil && isStreamingThisThread {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo("streaming-live", anchor: .bottom)
+                            }
+                        }
+                    }
                     .onChange(of: state.streamingText) { _, _ in
-                        proxy.scrollTo("streaming-live", anchor: .bottom)
+                        if isStreamingThisThread {
+                            proxy.scrollTo("streaming-live", anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -312,7 +335,11 @@ struct ThreadView: View {
                             .glassEffect(.regular.interactive(), in: .capsule)
 
                             Button {
-                                state.sendMessage()
+                                if state.isStreaming {
+                                    state.cancelStreaming()
+                                } else {
+                                    state.sendMessage()
+                                }
                             } label: {
                                 Label(
                                     state.isStreaming ? "Stop" : "Send",
@@ -325,7 +352,7 @@ struct ThreadView: View {
                             .controlSize(.regular)
                             .tint(canSend ? Color.accentColor : nil)
                             .disabled(!canSend)
-                            .help(state.isStreaming ? "Streaming response" : "Send message")
+                            .help(state.isStreaming ? "Stop response" : "Send message")
                         }
                     }
                 }
