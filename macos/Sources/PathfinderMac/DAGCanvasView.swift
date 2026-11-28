@@ -339,14 +339,15 @@ struct DAGCanvasView: View {
 
     private func hudOverlay(viewport: CGSize, layout: DAGLayout) -> some View {
         GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Button {
                     state.zoomOut()
                 } label: {
-                    Image(systemName: "minus")
-                        .frame(width: 22, height: 22)
+                    Label("Zoom Out", systemImage: "minus")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.accessoryBarAction)
+                .controlSize(.small)
                 .help("Zoom Out (⌘-)")
 
                 Text("\(Int(round(state.zoom * 100)))%")
@@ -356,10 +357,11 @@ struct DAGCanvasView: View {
                 Button {
                     state.zoomIn()
                 } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 22, height: 22)
+                    Label("Zoom In", systemImage: "plus")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.accessoryBarAction)
+                .controlSize(.small)
                 .help("Zoom In (⌘+)")
 
                 Divider().frame(height: 14)
@@ -367,14 +369,15 @@ struct DAGCanvasView: View {
                 Button {
                     fitToView(in: viewport, layout: layout)
                 } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .frame(width: 22, height: 22)
+                    Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.accessoryBarAction)
+                .controlSize(.small)
                 .help("Fit Graph to Window (⌘0)")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
     }

@@ -6,22 +6,9 @@ struct RightPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Single parent tab bar integrated directly into the side panel
-            // so tabs extend and collapse as one unified layer with the panel.
+            // Native macOS 27 tab picker integrated directly into the side panel
             if !state.openRightTabs.isEmpty {
-                SafariTabBar(
-                    tabs: state.openRightTabs,
-                    activeTabId: state.activeRightTabId,
-                    onSelect: { state.activeRightTabId = $0 },
-                    onClose: { state.closeRightTab($0) },
-                    onSwitchContent: { tabId, content in
-                        state.setTabContent(id: tabId, content)
-                    }
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.bar)
-
+                NativeRightTabBar(state: state)
                 Divider()
             }
 
@@ -165,182 +152,96 @@ private struct TabStartView: View {
     }
 }
 
-// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar
+// MARK: - Native macOS 27 Tab Bar (stock Picker(.tabs) / Picker(.segmented))
 
-private struct SafariTabBar: View {
-    let tabs: [RightTabItem]
-    let activeTabId: String?
-    let onSelect: (String) -> Void
-    let onClose: (String) -> Void
-    let onSwitchContent: (String, RightTabContent) -> Void
+private struct NativeRightTabBar: View {
+    @Bindable var state: AppState
 
-    @Namespace private var activeTabNamespace
-    @State private var barWidth: CGFloat = 400
-
-    private var perTabWidth: CGFloat {
-        let count = max(1, tabs.count)
-        let separators = CGFloat(max(0, count - 1)) * 5
-        let ideal = (barWidth - 6 - separators) / CGFloat(count)
-        return max(108, ideal)
+    private var selection: Binding<String> {
+        Binding(
+            get: { state.activeRightTabId ?? state.openRightTabs.first?.id ?? "" },
+            set: { newId in
+                if !newId.isEmpty {
+                    state.activeRightTabId = newId
+                }
+            }
+        )
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                GlassEffectContainer(spacing: 4) {
-                    HStack(spacing: 2) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                            let isActive = activeTabId == tab.id
-                            let nextIsActive = idx + 1 < tabs.count && tabs[idx + 1].id == activeTabId
-
-                            SafariTabItemView(
-                                tab: tab,
-                                isActive: isActive,
-                                width: perTabWidth,
-                                namespace: activeTabNamespace,
-                                onSelect: {
-                                    withAnimation(.interactiveSpring(duration: 0.24)) {
-                                        onSelect(tab.id)
-                                    }
-                                },
-                                onClose: {
-                                    withAnimation(.interactiveSpring(duration: 0.22)) {
-                                        onClose(tab.id)
-                                    }
-                                },
-                                onSwitchContent: { content in onSwitchContent(tab.id, content) }
-                            )
-                            .id(tab.id)
-
-                            if idx + 1 < tabs.count && !isActive && !nextIsActive {
-                                Rectangle()
-                                    .fill(Color(nsColor: .separatorColor))
-                                    .frame(width: 1, height: 14)
-                            }
+        HStack(spacing: 6) {
+            tabPicker
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .contextMenu {
+                    if let activeId = state.activeRightTabId {
+                        Button {
+                            state.setTabContent(id: activeId, .browser(nil))
+                        } label: {
+                            Label("Switch to Browser", systemImage: "globe")
+                        }
+                        Button {
+                            state.setTabContent(id: activeId, .file(nil, showTree: true))
+                        } label: {
+                            Label("Switch to Files", systemImage: "folder")
+                        }
+                        Button {
+                            state.setTabContent(id: activeId, .graph)
+                        } label: {
+                            Label("Switch to Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        Button {
+                            state.setTabContent(id: activeId, .plan)
+                        } label: {
+                            Label("Switch to Plan", systemImage: "list.bullet.rectangle")
+                        }
+                        Button {
+                            state.setTabContent(id: activeId, .newTab)
+                        } label: {
+                            Label("Reset to Start Page", systemImage: "square.grid.2x2")
+                        }
+                        Divider()
+                        Button("Close Tab", role: .destructive) {
+                            state.closeRightTab(activeId)
                         }
                     }
-                    .padding(3)
                 }
-            }
-            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
-            .background(
-                Color(nsColor: .quaternaryLabelColor).opacity(0.28),
-                in: Capsule()
-            )
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { newWidth in
-                if newWidth > 0, abs(barWidth - newWidth) > 1 {
-                    barWidth = newWidth
-                }
-            }
-            .onChange(of: activeTabId) { _, newId in
-                if let newId {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(newId, anchor: .center)
-                    }
-                }
-            }
-        }
-    }
-}
 
-private struct SafariTabItemView: View {
-    let tab: RightTabItem
-    let isActive: Bool
-    let width: CGFloat
-    let namespace: Namespace.ID
-    let onSelect: () -> Void
-    let onClose: () -> Void
-    let onSwitchContent: (RightTabContent) -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            // Centered icon + title (Safari style)
-            Button(action: onSelect) {
-                HStack(spacing: 5) {
-                    Image(systemName: tab.systemImage)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isActive ? .primary : .secondary)
-                    Text(tab.title)
-                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                        .foregroundStyle(isActive ? .primary : .secondary)
-                        .lineLimit(1)
-                }
-                .padding(.leading, 22)
-                .padding(.trailing, 12)
-                .frame(width: width, height: 28)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-
-            // Hover-revealed leading close button (Safari style)
-            if isHovered {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16)
-                        .contentShape(Circle())
+            if let activeId = state.activeRightTabId {
+                Button {
+                    state.closeRightTab(activeId)
+                } label: {
+                    Label("Close Tab", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.accessoryBarAction)
-                .padding(.leading, 5)
-                .help("Close Tab")
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                .controlSize(.small)
+                .help("Close Tab (⌘W)")
             }
         }
-        .frame(minHeight: 28, maxHeight: 28)
-        .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered, namespace: namespace))
-        .animation(.easeOut(duration: 0.14), value: isHovered)
-        .onHover { isHovered = $0 }
-        .contextMenu {
-            Button {
-                onSwitchContent(.browser(nil))
-            } label: {
-                Label("Switch to Browser", systemImage: "globe")
-            }
-            Button {
-                onSwitchContent(.file(nil, showTree: true))
-            } label: {
-                Label("Switch to Files", systemImage: "folder")
-            }
-            Button {
-                onSwitchContent(.graph)
-            } label: {
-                Label("Switch to Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-            Button {
-                onSwitchContent(.plan)
-            } label: {
-                Label("Switch to Plan", systemImage: "list.bullet.rectangle")
-            }
-            Button {
-                onSwitchContent(.newTab)
-            } label: {
-                Label("Reset to Start Page", systemImage: "square.grid.2x2")
-            }
-            Divider()
-            Button("Close Tab", role: .destructive, action: onClose)
-        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
     }
-}
 
-private struct SafariTabSurface: ViewModifier {
-    let isActive: Bool
-    let isHovered: Bool
-    let namespace: Namespace.ID
-
-    func body(content: Content) -> some View {
-        if isActive {
-            content
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .glassEffectID("activeTab", in: namespace)
-        } else if isHovered {
-            content.background(.quaternary, in: Capsule())
+    @ViewBuilder
+    private var tabPicker: some View {
+        if #available(macOS 27.0, *) {
+            Picker("Tabs", selection: selection) {
+                ForEach(state.openRightTabs) { tab in
+                    Label(tab.title, systemImage: tab.systemImage)
+                        .tag(tab.id)
+                }
+            }
+            .pickerStyle(.tabs)
         } else {
-            content
+            Picker("Tabs", selection: selection) {
+                ForEach(state.openRightTabs) { tab in
+                    Label(tab.title, systemImage: tab.systemImage)
+                        .tag(tab.id)
+                }
+            }
+            .pickerStyle(.segmented)
         }
     }
 }

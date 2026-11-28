@@ -284,12 +284,12 @@ struct ThreadView: View {
                             Button {
                                 state.pickAttachments()
                             } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 24, height: 24)
+                                Label("Attach files", systemImage: "plus")
+                                    .labelStyle(.iconOnly)
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
+                            .controlSize(.regular)
                             .help("Attach files")
 
                             HStack(spacing: 8) {
@@ -308,18 +308,21 @@ struct ThreadView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .frame(minHeight: 32)
+                            .frame(minHeight: 30)
                             .glassEffect(.regular.interactive(), in: .capsule)
 
                             Button {
                                 state.sendMessage()
                             } label: {
-                                Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
-                                    .font(.system(size: state.isStreaming ? 10 : 12.5, weight: .semibold))
-                                    .frame(width: 24, height: 24)
+                                Label(
+                                    state.isStreaming ? "Stop" : "Send",
+                                    systemImage: state.isStreaming ? "stop.fill" : "arrow.up"
+                                )
+                                .labelStyle(.iconOnly)
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
+                            .controlSize(.regular)
                             .tint(canSend ? Color.accentColor : nil)
                             .disabled(!canSend)
                             .help(state.isStreaming ? "Streaming response" : "Send message")

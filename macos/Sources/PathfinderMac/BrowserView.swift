@@ -24,23 +24,19 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Safari-style macOS 27 Liquid Glass navigation & URL pill bar
+            // Native macOS 27 Safari-style navigation & URL bar
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    // Grouped Back / Forward glass capsule
-                    HStack(spacing: 2) {
+                    ControlGroup {
                         Button {
                             if let prev = page.backForwardList.backList.last {
                                 _ = page.load(prev)
                             }
                         } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 22, height: 22)
+                            Label("Back", systemImage: "chevron.left")
+                                .labelStyle(.iconOnly)
                         }
-                        .buttonStyle(.accessoryBarAction)
                         .disabled(!canGoBack)
-                        .opacity(canGoBack ? 1 : 0.35)
                         .help("Back")
 
                         Button {
@@ -48,24 +44,19 @@ struct BrowserView: View {
                                 _ = page.load(next)
                             }
                         } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 22, height: 22)
+                            Label("Forward", systemImage: "chevron.right")
+                                .labelStyle(.iconOnly)
                         }
-                        .buttonStyle(.accessoryBarAction)
                         .disabled(!canGoForward)
-                        .opacity(canGoForward ? 1 : 0.35)
                         .help("Forward")
                     }
-                    .padding(.horizontal, 4)
-                    .frame(height: 28)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .controlSize(.small)
+                    .fixedSize()
 
-                    // Centered Safari-style Liquid Glass URL capsule with inline reload
                     HStack(spacing: 6) {
                         TextField("Search or enter website name", text: $urlText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
+                            .font(.callout)
                             .onSubmit {
                                 navigateToTypedURL()
                             }
@@ -78,29 +69,32 @@ struct BrowserView: View {
                                     _ = page.reload()
                                 }
                             } label: {
-                                Image(systemName: page.isLoading ? "xmark" : "arrow.clockwise")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20, height: 20)
+                                Label(
+                                    page.isLoading ? "Stop" : "Reload",
+                                    systemImage: page.isLoading ? "xmark" : "arrow.clockwise"
+                                )
+                                .labelStyle(.iconOnly)
+                                .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.accessoryBarAction)
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
                             .help(page.isLoading ? "Stop Loading" : "Reload")
                         }
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: 28)
+                    .frame(height: 26)
                     .glassEffect(.regular.interactive(), in: .capsule)
 
                     if let url = activeURL {
                         Button {
                             NSWorkspace.shared.open(url)
                         } label: {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(width: 20, height: 20)
+                            Label("Open in Default Browser", systemImage: "arrow.up.right.square")
+                                .labelStyle(.iconOnly)
                         }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.circle)
+                        .controlSize(.small)
                         .help("Open in Default Browser")
                     }
                 }

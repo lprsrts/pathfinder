@@ -41,6 +41,7 @@ struct SourceViewerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.accessoryBarAction)
+                        .controlSize(.small)
                         .help("Reveal in Finder")
 
                         Button {
@@ -52,6 +53,7 @@ struct SourceViewerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.accessoryBarAction)
+                        .controlSize(.small)
                         .help("Open in Default App")
                     }
                     if let onToggleFileTree {
@@ -65,6 +67,7 @@ struct SourceViewerView: View {
                             .foregroundStyle(isFileTreeVisible == true ? Color.accentColor : Color.secondary)
                         }
                         .buttonStyle(.accessoryBarAction)
+                        .controlSize(.small)
                         .help(isFileTreeVisible == true ? "Hide Project Files" : "Show Project Files")
                     }
                 }

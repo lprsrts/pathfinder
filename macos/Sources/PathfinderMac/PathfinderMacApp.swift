@@ -91,6 +91,14 @@ struct PathfinderMacApp: App {
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
+                Button("Close Tab") {
+                    if let activeId = state.activeRightTabId {
+                        state.closeRightTab(activeId)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .disabled(state.activeRightTabId == nil)
+
                 Button("Browser") {
                     openMainWindowIfNeeded()
                     state.openRightTab(.browser(nil))
