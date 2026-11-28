@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::agent::ApiEngine;
 use crate::auth::Credentials;
 use crate::config::Config;
 use crate::decide::SystemDecider;
@@ -25,8 +25,7 @@ use crate::domain::{
     CandidateProposal, MapChange, MapProposal, Part, PartStatus, PendingCandidate,
     ProposedConcept, ProposedPart, Session, SessionMode, Undoable,
 };
-use crate::engine::cli::CliEngine;
-use crate::engine::router::RouterEngine;
+use crate::engine::{Engine, EngineRequest, StreamSink};
 use crate::ledger::{self, Entry, FileDiff};
 use crate::plugin_state::{self, PluginSession};
 use crate::runtime::Runtime;
@@ -37,6 +36,23 @@ use crate::understanding::{self, ConceptState, EventKind, NewEvent, PriorState};
 use crate::validate::{check_candidate, check_change, check_map, format_violations};
 use crate::web;
 
+/// Placeholder engine for the plugin tool server: Examiner and Judge run via
+/// fresh isolated host subagents (`host_subagent` mode), so the plugin never
+/// invokes external LLM agent engines or requires LLM API keys.
+struct PluginNoEngine;
+
+impl Engine for PluginNoEngine {
+    fn run_text<'a>(
+        &'a self,
+        _req: &'a EngineRequest,
+        _sink: StreamSink,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async {
+            bail!("host_subagent mode: Pathfinder plugin does not invoke external LLM engines")
+        })
+    }
+}
+
 /// Shared execution context for MCP and CLI tool calls.
 pub struct ToolContext {
     pub runtime: Arc<Runtime>,
@@ -45,18 +61,15 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
-    /// Opens the system Pathfinder SQLite store and runtime using user config.
+    /// Opens the system Pathfinder SQLite store and runtime using optional
+    /// decision-model credentials only (zero LLM API keys required).
     pub fn system(default_workspace: PathBuf) -> Result<Self> {
         let cfg = Config::load();
         let store = Arc::new(Store::open(&cfg.db_path)?);
         plugin_state::ensure_table(&store)?;
         let creds = Arc::new(Credentials::system());
-        let engine = Arc::new(RouterEngine::new(
-            CliEngine::new(cfg),
-            ApiEngine::with_credentials(creds.clone()),
-        ));
         let runtime = Arc::new(
-            Runtime::new(store.clone(), engine)
+            Runtime::new(store.clone(), Arc::new(PluginNoEngine))
                 .with_decider(Arc::new(SystemDecider::new(creds))),
         );
         Ok(Self {
@@ -122,7 +135,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "pathfinder_session_start",
-            "description": "Start or resume a Pathfinder session for a workspace (code, papers, study, analysis, or documents). Activates session-gated hooks and reports execution mode (isolated_core vs host_subagent) and honest §14 capability boundaries.",
+            "description": "Start or resume a Pathfinder session for a workspace (code, papers, study, analysis, or documents). Activates session-gated hooks and reports host_subagent mode (zero LLM keys needed), optional decision_model availability, and honest §14 capability boundaries.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -361,7 +374,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_start",
-            "description": "Start an understanding check (candidate judgment or exam question). Runs Pathfinder's isolated Examiner internally when configured, or stores a fresh host Examiner subagent's candidate+key in the secrets table when subagent=true. Never returns the answer key.",
+            "description": "Start an understanding check (candidate judgment or exam question) in host_subagent mode. Stores a fresh isolated host Examiner subagent's candidate+key in the secrets table (or returns part context + flaw coin flip to spawn the Examiner subagent). Never returns the answer key.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -370,12 +383,12 @@ pub fn tool_definitions() -> Vec<Value> {
                     "part_id": {"type": "string"},
                     "summary": {"type": "string", "description": "User's summary of the part in their own words."},
                     "exam": {"type": "boolean", "description": "Open exam question mode instead of right/flawed candidate."},
-                    "subagent": {"type": "boolean", "description": "True when called from a fresh isolated host Examiner subagent."},
-                    "candidate_text": {"type": "string", "description": "Required when subagent=true (alias: `candidate`): the candidate or exam question text."},
-                    "candidate": {"type": "string", "description": "Alias for `candidate_text` when subagent=true."},
-                    "key_correct": {"type": "boolean", "description": "Required when subagent=true (non-exam, unless `flawed` is provided): true if candidate is right, false if flawed."},
-                    "flawed": {"type": "boolean", "description": "Inverted alias for `key_correct` when subagent=true (non-exam): true if candidate is flawed, false if right."},
-                    "key_reason": {"type": "string", "description": "Required when subagent=true: hidden answer key stored only in secrets table."},
+                    "subagent": {"type": "boolean", "description": "Optional clarity flag (true when called from a fresh isolated host Examiner subagent)."},
+                    "candidate_text": {"type": "string", "description": "Candidate or exam question text submitted by the Examiner subagent (alias: `candidate`)."},
+                    "candidate": {"type": "string", "description": "Alias for `candidate_text`."},
+                    "key_correct": {"type": "boolean", "description": "Non-exam candidate verdict key (unless `flawed` is provided): true if candidate is right, false if flawed."},
+                    "flawed": {"type": "boolean", "description": "Inverted alias for `key_correct` (non-exam): true if candidate is flawed, false if right."},
+                    "key_reason": {"type": "string", "description": "Hidden answer key stored only in secrets table."},
                     "targets": {"type": "array", "items": {"type": "string"}},
                     "misconception_id": {"type": "string"}
                 }
@@ -396,7 +409,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_judge",
-            "description": "Judge the user's verdict on a pending candidate/exam. Runs Pathfinder's isolated Judge internally when configured, or accepts a fresh host Judge subagent's verdict when subagent=true. Atomically appends Pass/Fail/Misconception events and retires the secret.",
+            "description": "Judge the user's verdict on a pending candidate/exam in host_subagent mode. Accepts a fresh isolated host Judge subagent's verdict (or returns secret_id context to spawn the Judge subagent), atomically appends Pass/Fail/Misconception events, and retires the secret.",
             "inputSchema": {
                 "type": "object",
                 "required": ["user_judgment"],
@@ -516,20 +529,25 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
 }
 
 fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path) -> Value {
-    let isolated_model = ctx.runtime.has_configured_model(session);
     let decision_service = ctx.runtime.has_decision_service(session);
+    let decision_model = if decision_service {
+        "configured"
+    } else {
+        "deterministic_only"
+    };
     let is_git = ledger::repo_root(cwd).is_some();
     json!({
-        "mode": if isolated_model { "isolated_core" } else { "host_subagent" },
-        "isolated_examiner_judge": isolated_model,
+        "mode": "host_subagent",
+        "decision_model": decision_model,
         "decision_service_available": decision_service,
         "gate_mode": if decision_service { "decision_service" } else { "precheck_only" },
         "is_git_repo": is_git,
         "checked_review_default": "off",
         "section_14_boundaries": [
+            "Zero external LLM API keys are required: Examiner and Judge always run via fresh isolated host subagents using your host harness's own model, backed by Pathfinder's SQLite secret vault.",
+            "Optional decision-model keys (TypeSafe Jev, OpenAI Decisions, Gemini Decision 1, or shared gate) upgrade pathfinder_gate_check leak/info-gain scoring and pathfinder_work_finish hunk tagging; without one, deterministic precheck_hit and part-concept tagging run.",
             "Host harness streaming cannot be pre-display buffered during judgments; call pathfinder_gate_check before replying while a secret is active and never evaluate or hint at a waiting candidate.",
-            "Checked review (§13 planted flaws) defaults off when the host agent performs edits.",
-            "In host_subagent mode (no Pathfinder LLM route configured), Examiner and Judge MUST run in fresh isolated subagents so answer keys stay out of the main conversation context."
+            "Checked review (§13 planted flaws) defaults off when the host agent performs edits."
         ]
     })
 }
@@ -717,6 +735,8 @@ fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         "active": ps.active,
         "resumed": resumed,
         "goal": session.goal,
+        "mode": "host_subagent",
+        "decision_model": caps["decision_model"],
         "session_mode": session.mode,
         "active_part": session.active,
         "parts_count": session.map.parts.len(),
@@ -788,6 +808,8 @@ fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
         "session_id": session.id,
         "has_session": true,
         "goal": session.goal,
+        "mode": "host_subagent",
+        "decision_model": caps["decision_model"],
         "session_mode": session.mode,
         "active_part": active_part,
         "parts": parts_summary_json(&session),
@@ -1687,7 +1709,7 @@ fn why(ctx: &ToolContext, args: Value) -> Result<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Hybrid Examiner / Judge / Gate tools (G3, G4, G5)
+// 5. Host-subagent Examiner / Judge & Gate tools (G3, G4, G5)
 // ---------------------------------------------------------------------------
 
 async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
@@ -1721,47 +1743,32 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         .get("subagent")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let has_candidate_payload = args
+        .get("candidate_text")
+        .or_else(|| args.get("candidate"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || args
+            .get("key_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
 
-    // Path A: Isolated internal Examiner inside Pathfinder binary when configured.
-    if !subagent && ctx.runtime.has_configured_model(&session) {
-        let pending = ctx
-            .runtime
-            .api_write_candidate_isolated(&mut session, &part_id, exam)
-            .await?;
-        let secret_id = pending
-            .secret
-            .clone()
-            .ok_or_else(|| anyhow!("candidate secret was not created"))?;
-        ctx.runtime.api_retire_stale_secrets(&session);
-        ctx.store.save_session(&session)?;
-        // NEVER return key_correct or key_reason!
-        return Ok(json!({
-            "mode": "isolated_core",
-            "secret_id": secret_id,
-            "candidate_id": pending.id,
-            "part_id": pending.part_id,
-            "candidate_text": pending.candidate,
-            "exam": exam,
-            "targets": pending.targets,
-        }));
-    }
-
-    // Path B: Host Examiner subagent submitting a generated candidate + hidden key.
-    if subagent {
+    // Host Examiner subagent submitting a generated candidate + hidden key.
+    if subagent || has_candidate_payload {
         let candidate_text = args
             .get("candidate_text")
             .or_else(|| args.get("candidate"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("`candidate_text` is required when subagent=true"))?
+            .ok_or_else(|| anyhow!("`candidate_text` (or `candidate`) is required when submitting a check"))?
             .to_string();
         let key_reason = args
             .get("key_reason")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("`key_reason` is required when subagent=true"))?
+            .ok_or_else(|| anyhow!("`key_reason` is required when submitting a check"))?
             .to_string();
         let key_correct = if exam {
             true
@@ -1770,7 +1777,7 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
                 .and_then(Value::as_bool)
                 .or_else(|| args.get("flawed").and_then(Value::as_bool).map(|f| !f))
                 .ok_or_else(|| {
-                    anyhow!("`key_correct` or `flawed` (boolean) is required when subagent=true")
+                    anyhow!("`key_correct` or `flawed` (boolean) is required for non-exam checks")
                 })?
         };
         let proposal = CandidateProposal {
@@ -1841,8 +1848,8 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         }));
     }
 
-    // Path C: No Pathfinder LLM route configured and not called from a subagent ->
-    // instruct host to spawn an isolated Examiner subagent with Pathfinder's coin flip.
+    // Main thread preparation call -> instruct host to spawn an isolated
+    // Examiner subagent with Pathfinder's target selection and flaw coin flip.
     let picked = ctx.runtime.api_next_targets(&session, &part_id);
     let mut should_be_flawed = !exam && ctx.runtime.roll_flaw();
     let (targets, open_misconception) = match picked {
@@ -1871,7 +1878,7 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         "open_misconception": open_misconception,
         "should_be_flawed": should_be_flawed,
         "exam": exam,
-        "instructions": "No Pathfinder LLM route is configured. Spawn a fresh isolated Examiner subagent to generate a concrete candidate (or exam question) plus hidden key_reason, have THAT subagent call pathfinder_check_start with subagent=true, and return ONLY {secret_id, candidate_text} to the main thread."
+        "instructions": "Spawn a fresh isolated Examiner subagent using the host harness's model to generate a concrete candidate (or exam question) plus hidden key_reason, have THAT subagent call pathfinder_check_start with subagent=true, and return ONLY {secret_id, candidate_text} to the main thread."
     }))
 }
 
@@ -1940,36 +1947,10 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
         bail!("secret `{expected_secret_id}` is already retired");
     }
 
-    // Path A: Isolated internal Judge inside Pathfinder binary when configured.
-    if !subagent && ctx.runtime.has_configured_model(&session) {
-        let judged = ctx
-            .runtime
-            .api_judge_isolated(&mut session, pending, &user_judgment)
-            .await?;
-        if !judged.is_judgment {
-            return Ok(json!({
-                "judged_by": "isolated_core",
-                "is_judgment": false,
-                "secret_retired": false,
-                "part_id": judged.pending.part_id,
-                "note": "Message was not a verdict; candidate remains active.",
-            }));
-        }
-        return finalize_judgment(
-            ctx,
-            &mut session,
-            judged.pending,
-            &expected_secret_id,
-            &user_judgment,
-            judged.pass,
-            judged.feedback,
-            judged.misconception,
-            "isolated_core",
-        );
-    }
+    let has_verdict_payload = args.get("pass").is_some() || args.get("is_judgment").is_some();
 
-    // Path B: Host Judge subagent submitting verdict for open secret_id.
-    if subagent {
+    // Host Judge subagent submitting verdict for open secret_id.
+    if subagent || has_verdict_payload {
         let is_judgment = args
             .get("is_judgment")
             .and_then(Value::as_bool)
@@ -1986,13 +1967,13 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
         let pass = args
             .get("pass")
             .and_then(Value::as_bool)
-            .ok_or_else(|| anyhow!("`pass` (boolean) is required when subagent=true"))?;
+            .ok_or_else(|| anyhow!("`pass` (boolean) is required when submitting a judgment"))?;
         let feedback = args
             .get("feedback")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("`feedback` is required when subagent=true"))?
+            .ok_or_else(|| anyhow!("`feedback` is required when submitting a judgment"))?
             .to_string();
         let misconception = args
             .get("misconception")
@@ -2019,14 +2000,14 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
         );
     }
 
-    // Path C: No Pathfinder LLM route configured -> ask host to spawn isolated Judge subagent.
+    // Main thread preparation call -> instruct host to spawn isolated Judge subagent.
     Ok(json!({
         "mode": "host_subagent_required",
         "action_required": "spawn_judge_subagent",
         "secret_id": expected_secret_id,
         "part_id": pending.part_id,
         "user_judgment": user_judgment,
-        "instructions": "No Pathfinder LLM route is configured. Spawn a fresh isolated Judge subagent to read the secret via pathfinder_check_secret_for_judge(secret_id), grade user_judgment strictly against the key, and submit via pathfinder_check_judge(subagent=true, ...)."
+        "instructions": "Spawn a fresh isolated Judge subagent (no workspace read/edit tools) to read the secret via pathfinder_check_secret_for_judge(secret_id), grade user_judgment strictly against the key, and submit via pathfinder_check_judge(subagent=true, ...)."
     }))
 }
 
@@ -2966,76 +2947,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    struct ScriptedEngine {
-        replies: std::sync::Mutex<std::collections::VecDeque<String>>,
-    }
+    struct MockConfiguredDecider;
 
-    impl Engine for ScriptedEngine {
-        fn run_text<'a>(
+    impl crate::decide::Decide for MockConfiguredDecider {
+        fn decide<'a>(
             &'a self,
-            _req: &'a EngineRequest,
-            _sink: StreamSink,
-        ) -> BoxFuture<'a, Result<String>> {
-            let next = self.replies.lock().unwrap().pop_front();
-            Box::pin(async move { next.ok_or_else(|| anyhow!("no scripted reply left")) })
+            _input: &'a str,
+            _questions: &'a [crate::decide::Question],
+            _prefer: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Option<crate::decide::Decision>>> {
+            Box::pin(async { Ok(None) })
         }
-    }
 
-    fn configured_models() -> Config {
-        Config {
-            models: vec![
-                crate::config::ModelEntry {
-                    id: "fast".into(),
-                    label: "Fast".into(),
-                    route: crate::config::Route::Anthropic,
-                    model: "fast".into(),
-                    effort: None,
-                    endpoint: None,
-                },
-                crate::config::ModelEntry {
-                    id: "main".into(),
-                    label: "Main".into(),
-                    route: crate::config::Route::Anthropic,
-                    model: "main".into(),
-                    effort: None,
-                    endpoint: None,
-                },
-            ],
-            system1: Some("fast".into()),
-            system2: Some("main".into()),
-            discover: false,
-            ..Config::default()
+        fn available(&self) -> Vec<crate::decide::Provider> {
+            vec![crate::decide::Provider::Typesafe]
         }
     }
 
     #[tokio::test]
-    async fn isolated_core_examiner_and_judge_keep_secrets_internal() {
-        let dir = std::env::temp_dir().join(format!("pf-iso-{}", uuid::Uuid::new_v4().simple()));
+    async fn host_subagent_zero_key_and_optional_decision_model_reporting() {
+        let dir = std::env::temp_dir().join(format!("pf-sub-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Arc::new(Store::open_in_memory().unwrap());
-        let engine = Arc::new(ScriptedEngine {
-            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
-                json!({
-                    "candidate": "We sum probabilities without normalizing the denominator.",
-                    "key_reason": "Bayes rule requires dividing by the marginal likelihood P(B)."
-                })
-                .to_string(),
-                json!({
-                    "is_judgment": true,
-                    "pass": true,
-                    "feedback": "Correct: you identified the missing marginal likelihood normalization.",
-                    "misconception": null
-                })
-                .to_string(),
-            ])),
-        });
-        let rt = Arc::new(Runtime::new(store.clone(), engine).with_config(configured_models));
-        let ctx = ToolContext::with_runtime(rt, store, dir.clone()).unwrap();
 
+        // 1. Zero-key default: mode is host_subagent, decision_model is deterministic_only.
+        let ctx = test_ctx(&dir);
         let started = call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Learn Bayes"}))
             .await
             .unwrap();
-        assert_eq!(started["capabilities"]["mode"], "isolated_core");
+        assert_eq!(started["mode"], "host_subagent");
+        assert_eq!(started["decision_model"], "deterministic_only");
+        assert_eq!(started["capabilities"]["mode"], "host_subagent");
+        assert_eq!(started["capabilities"]["decision_model"], "deterministic_only");
+
+        let status = call_tool(&ctx, "pathfinder_session_status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status["mode"], "host_subagent");
+        assert_eq!(status["decision_model"], "deterministic_only");
+        assert_eq!(status["capabilities"]["mode"], "host_subagent");
+        assert_eq!(status["capabilities"]["decision_model"], "deterministic_only");
 
         call_tool(
             &ctx,
@@ -3049,27 +2999,62 @@ mod tests {
         .await
         .unwrap();
 
-        // Isolated Examiner runs inside Pathfinder without subagent=true and never leaks key.
-        let check = call_tool(&ctx, "pathfinder_check_start", json!({"part_id": "bayes"}))
+        // Calling check_start without candidate payload instructs host to spawn Examiner subagent.
+        let prep = call_tool(&ctx, "pathfinder_check_start", json!({"part_id": "bayes"}))
             .await
             .unwrap();
-        assert_eq!(check["mode"], "isolated_core");
+        assert_eq!(prep["mode"], "host_subagent_required");
+        assert_eq!(prep["action_required"], "spawn_examiner_subagent");
+
+        // Subagent submits candidate+key without leaking key_reason.
+        let check = call_tool(
+            &ctx,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "bayes",
+                "subagent": true,
+                "candidate": "We sum probabilities without normalizing the denominator.",
+                "flawed": true,
+                "key_reason": "Bayes rule requires dividing by the marginal likelihood P(B)."
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(check["mode"], "host_subagent");
         assert!(check.get("key_reason").is_none());
         assert!(check.get("key_correct").is_none());
-        assert!(check["secret_id"].as_str().is_some());
 
-        // Isolated Judge runs inside Pathfinder without subagent=true and records Pass.
-        let judged = call_tool(
+        // Calling check_judge without verdict payload instructs host to spawn Judge subagent.
+        let judge_prep = call_tool(
             &ctx,
             "pathfinder_check_judge",
             json!({"user_judgment": "Flawed: forgot to divide by P(B)."}),
         )
         .await
         .unwrap();
-        assert_eq!(judged["judged_by"], "isolated_core");
-        assert_eq!(judged["pass"], true);
-        assert_eq!(judged["understood"], true);
-        assert_eq!(judged["secret_retired"], true);
+        assert_eq!(judge_prep["mode"], "host_subagent_required");
+        assert_eq!(judge_prep["action_required"], "spawn_judge_subagent");
+
+        // 2. With optional decision model configured: still host_subagent, decision_model is configured.
+        let store2 = Arc::new(Store::open_in_memory().unwrap());
+        let rt2 = Arc::new(
+            Runtime::new(store2.clone(), Arc::new(PluginNoEngine))
+                .with_config(empty_config)
+                .with_decider(Arc::new(MockConfiguredDecider)),
+        );
+        let ctx2 = ToolContext::with_runtime(rt2, store2, dir.clone()).unwrap();
+        let started2 = call_tool(&ctx2, "pathfinder_session_start", json!({"goal": "Learn Bayes"}))
+            .await
+            .unwrap();
+        assert_eq!(started2["mode"], "host_subagent");
+        assert_eq!(started2["decision_model"], "configured");
+        assert_eq!(started2["capabilities"]["decision_model"], "configured");
+
+        let status2 = call_tool(&ctx2, "pathfinder_session_status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status2["mode"], "host_subagent");
+        assert_eq!(status2["decision_model"], "configured");
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -3340,15 +3325,11 @@ mod tests {
             "unexpected error: {bad_finish}"
         );
 
-        // 3. Repeat isolated_core check_start retires the earlier abandoned secret.
+        // 3. Repeat host_subagent check_start retires the earlier abandoned secret.
         let store2 = Arc::new(Store::open_in_memory().unwrap());
-        let engine = Arc::new(ScriptedEngine {
-            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
-                json!({"candidate": "First cand.", "key_reason": "First reason."}).to_string(),
-                json!({"candidate": "Second cand.", "key_reason": "Second reason."}).to_string(),
-            ])),
-        });
-        let rt2 = Arc::new(Runtime::new(store2.clone(), engine).with_config(configured_models));
+        let rt2 = Arc::new(
+            Runtime::new(store2.clone(), Arc::new(PluginNoEngine)).with_config(empty_config),
+        );
         let ctx2 = ToolContext::with_runtime(rt2, store2.clone(), dir.clone()).unwrap();
         let st2 = call_tool(&ctx2, "pathfinder_session_start", json!({"goal": "Test"}))
             .await
@@ -3366,13 +3347,33 @@ mod tests {
         .await
         .unwrap();
 
-        let first = call_tool(&ctx2, "pathfinder_check_start", json!({"part_id": "p1"}))
-            .await
-            .unwrap();
+        let first = call_tool(
+            &ctx2,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "p1",
+                "subagent": true,
+                "candidate": "First cand.",
+                "flawed": true,
+                "key_reason": "First reason."
+            }),
+        )
+        .await
+        .unwrap();
         let first_sid = first["secret_id"].as_str().unwrap().to_string();
-        let second = call_tool(&ctx2, "pathfinder_check_start", json!({"part_id": "p1"}))
-            .await
-            .unwrap();
+        let second = call_tool(
+            &ctx2,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "p1",
+                "subagent": true,
+                "candidate": "Second cand.",
+                "flawed": false,
+                "key_reason": "Second reason."
+            }),
+        )
+        .await
+        .unwrap();
         let second_sid = second["secret_id"].as_str().unwrap().to_string();
         assert_ne!(first_sid, second_sid);
         let active_ids = plugin_state::active_secret_ids(&store2, &sess2).unwrap();

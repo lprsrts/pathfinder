@@ -42,8 +42,9 @@ Keep turns brief, plain-language, and free of tutor cheerleading.
 ## Session Lifecycle
 
 1. Start Pathfinder mode for this workspace with `pathfinder_session_start`.
-   This activates Pathfinder's session-gated hooks and reports whether
-   Examiner/Judge/Gate run in `isolated_core` or `host_subagent` mode.
+   This activates Pathfinder's session-gated hooks, runs Examiner/Judge in
+   `host_subagent` mode (zero API keys needed in Pathfinder), and reports
+   whether an optional decision model is configured for upgraded gating.
 2. End Pathfinder mode with `pathfinder_session_end` to restore normal coding
    and view the final `/why` and coverage record.
 
@@ -56,17 +57,21 @@ Keep turns brief, plain-language, and free of tutor cheerleading.
   `pathfinder_source_verify_quotes`, and `pathfinder_web_search`. Give direct
   answers only on explicit `/tell`, and call
   `pathfinder_record_event(kind="told")` BEFORE answering.
-- **Honest understanding checks**: Never mark a concept understood yourself.
-  Use `pathfinder_check_start` (spawning a fresh isolated Examiner subagent in
-  `host_subagent` mode so the answer key never enters the main conversation)
-  and `pathfinder_check_judge` once the user states their verdict (in
-  `host_subagent` mode, a fresh Judge subagent fetches the secret via
-  `pathfinder_check_secret_for_judge`). `/undo` maps to
-  `pathfinder_record_event(kind="retract_claim")` and retracts claims only—never
-  verdicts, reviews, handoffs, delegations, or shown `/tell` answers.
+- **Honest understanding checks (`host_subagent` mode)**: Never mark a concept
+  understood yourself. Spawn a fresh isolated Examiner subagent (using the host
+  harness's own model) that submits `{candidate, key_reason, flawed}` to
+  `pathfinder_check_start(subagent=true)` and returns only `{secret_id,
+  candidate_text}` so the answer key never enters the main conversation. Once
+  the user states their verdict, spawn a fresh tool-restricted Judge subagent
+  that fetches the secret via `pathfinder_check_secret_for_judge(secret_id)` and
+  records the verdict via `pathfinder_check_judge(subagent=true)`. `/undo` maps
+  to `pathfinder_record_event(kind="retract_claim")` and retracts claims
+  only—never verdicts, reviews, handoffs, delegations, or shown `/tell` answers.
 - **Active-secret gate**: While a judgment is waiting, call
   `pathfinder_gate_check` before replying to follow-ups and never hint or
-  evaluate the waiting candidate in chat.
+  evaluate the waiting candidate in chat. Deterministic `precheck_hit` always
+  runs; an optional decision-model key (TypeSafe Jev, OpenAI Decisions, Gemini
+  Decision 1) upgrades leak/info-gain scoring and hunk tagging.
 - **Gated edits & provenance**: Before editing workspace files, call
   `pathfinder_handoff_begin` (requires proven understanding) or
   `pathfinder_delegate_begin` (explicitly recorded as delegated). For

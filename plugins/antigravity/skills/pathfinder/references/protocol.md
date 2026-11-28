@@ -8,9 +8,9 @@ All 20 tools share identical JSON input/output schemas across `pathfinder mcp` a
 
 | Group | Tool | Purpose & Invariant |
 |---|---|---|
-| **Session** | `pathfinder_session_start` | Opens or resumes the workspace session, activates `plugin_sessions` (enabling session-gated hooks), and reports `mode` (`isolated_core` \| `host_subagent`) plus §14 capability boundaries. |
+| **Session** | `pathfinder_session_start` | Opens or resumes the workspace session, activates `plugin_sessions` (enabling session-gated hooks), and reports `mode: "host_subagent"`, `decision_model` (`configured` \| `deterministic_only`), and §14 capability boundaries. |
 | | `pathfinder_session_end` | Deactivates `plugin_sessions` (hooks return to dormant no-op) and returns the session's `/why` and coverage summary. |
-| | `pathfinder_session_status` | Returns active state, session id, current map, active part, current edit grant (`handoff`/`delegate`/none), waiting secret status, and mode. |
+| | `pathfinder_session_status` | Returns active state, session id, current map, active part, current edit grant (`handoff`/`delegate`/none), waiting secret status, `mode: "host_subagent"`, and `decision_model`. |
 | **Map** | `pathfinder_map_set` | Sets or initializes the dependency map (`brief`, `concepts`, `parts`). Validated by Rust `validate::check_map` (no cycles, ≤12-char part slugs, 1–4 core concepts per part). |
 | | `pathfinder_map_change` | Applies an accepted map change (`brief`, optional `goal`, `parts`, `remove`, `concepts`) via `validate::check_change`. Confirm with the user before calling. |
 | | `pathfinder_part_focus` | Focuses a part by id and returns the next step recommendation plus concept states (including local vs cross-workspace `prior`). |
@@ -20,10 +20,10 @@ All 20 tools share identical JSON input/output schemas across `pathfinder mcp` a
 | | `pathfinder_web_search` | Searches OpenAlex, arXiv, and (when configured) Brave, returning verified pointers. |
 | **Record** | `pathfinder_record_event` | Appends non-verdict events to the append-only SQLite `events` table: `touched`, `read`, `searched`, `claim`, `told`, `revisit`, `retract_claim`, `log_entry`. **Refuses `pass`/`fail`/`understood`** (§9). |
 | | `pathfinder_why` | Computes the honest understanding record (`unknown`, `claimed`, `delegated`, `shaky`, `shown`, `solid`, plus cross-workspace `prior` and open misconceptions). |
-| **Checks** | `pathfinder_check_start` | Opens a candidate or exam check. In `isolated_core` mode, Pathfinder runs Examiner internally. In `host_subagent` mode, accepts `subagent: true` with `{candidate, key_reason}` from a fresh Examiner subagent. Stores the key in `secrets` and returns **only** `{secret_id, candidate_text, mode}`. |
-| | `pathfinder_check_secret_for_judge` | Returns the stored secret payload for an active `secret_id` strictly for a fresh Judge subagent in `host_subagent` mode. Refuses already-retired secrets. |
-| | `pathfinder_check_judge` | Grades the user's verdict. In `isolated_core` mode runs Judge internally; in `host_subagent` mode accepts the Judge subagent's verdict for an open `secret_id`. Atomically records `pass`/`fail`/`misconception`, notes `judged_by`, and retires the secret. |
-| | `pathfinder_gate_check` | Checks a draft reply against active secrets using deterministic `precheck_hit` plus (when a decision key is configured) leak probe and key-blind reader info-gain. Fail-closed on hit or error. |
+| **Checks** | `pathfinder_check_start` | Opens a candidate or exam check in `host_subagent` mode. Called without a candidate payload, returns part context, target concepts, and Pathfinder's `should_be_flawed` coin flip. Called by a fresh Examiner subagent (`subagent: true`) with `{candidate, key_reason, flawed}`, stores the key in `secrets` and returns **only** `{secret_id, candidate_text, mode}`. |
+| | `pathfinder_check_secret_for_judge` | Returns the stored secret payload for an active `secret_id` strictly for a fresh isolated Judge subagent. Refuses already-retired secrets. |
+| | `pathfinder_check_judge` | Grades the user's verdict in `host_subagent` mode. Called by a fresh Judge subagent (`subagent: true`) with `{secret_id, user_judgment, pass, feedback}`, atomically records `pass`/`fail`/`misconception`, notes `judged_by: "host_subagent"`, and retires the secret. |
+| | `pathfinder_gate_check` | Checks a draft reply against active secrets using deterministic `precheck_hit` plus (when an optional decision-model key is configured) leak probe and key-blind reader info-gain. Fail-closed on hit or error. |
 | **Work & Ledger** | `pathfinder_handoff_begin` | Enforces G6: refuses unless the target part is understood (all core concepts have local `shown`/`solid` evidence; cross-workspace `prior` does not vouch). Takes a git snapshot and opens `edit_grant_kind = "handoff"`. |
 | | `pathfinder_delegate_begin` | Records explicit delegation without understanding, takes a git snapshot, and opens `edit_grant_kind = "delegate"`. |
 | | `pathfinder_work_finish` | Diffs working tree against `edit_grant_base_tree`, tags hunks (via decision tagger or part concepts), appends SHA-256 hash-chained `ledger` entries, records review outcome (`approve`, `object`, `delegated`), and clears the edit grant. |
@@ -52,7 +52,7 @@ Everything works in plain language; typed commands map directly to tools:
 
 ## 3. Subagent Prompts (`host_subagent` Mode)
 
-Use these prompts **only** when `pathfinder_session_start` reports `mode: "host_subagent"` (i.e., Pathfinder has no configured LLM route of its own for isolated Examiner/Judge calls).
+Examiner and Judge always run via fresh isolated subagents on the host harness's own model—no external LLM API keys are needed in Pathfinder.
 
 ### Isolation Checklist
 1. Never run Examiner or Judge in the main conversation thread.

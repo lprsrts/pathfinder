@@ -10,9 +10,8 @@ The plugin keeps the model's job and the harness's job separate, backed by the s
 
 - **MCP server (`pathfinder mcp`)** and **CLI fallback (`pathfinder tool <name> --stdin`)** expose 20 deterministic tools for sessions, validated maps, verified file/PDF quoting, web paper search, append-only understanding records, checks/gating, handoff/delegate grants, and hash-chained provenance coverage.
 - **Session-gated hooks (`pathfinder hook <harness>`)** stay **completely dormant** during normal work. Only while a Pathfinder session is active in a workspace (`pathfinder_session_start` until `pathfinder_session_end`) do hooks block edits without an explicit `/handoff` or `/delegate` grant and protect Pathfinder's SQLite database and config directory.
-- **Hybrid isolated core:**
-  - **`isolated_core` mode (recommended):** When Pathfinder has its own model/decision credentials (`pathfinder auth login`), the Rust binary runs the Examiner, Judge, and anti-leakage Gate internally, keeping hidden answer keys out of the host agent's context window.
-  - **`host_subagent` mode (fallback):** Without Pathfinder credentials, the skill directs the host harness to spawn fresh, isolated Examiner and Judge subagents so answer keys stay out of the main thread.
+- **Zero API keys required (`host_subagent` mode):** You do not need to configure separate LLM API keys inside Pathfinder. Examiner and Judge always run as fresh, isolated subagents on your host harness's own model/subscription, backed by Pathfinder's SQLite secret vault.
+- **Optional decision model:** Adding a decision-model key (TypeSafe Jev, OpenAI Decisions, or Gemini Decision 1) upgrades `pathfinder_gate_check` leak/info-gain scoring and `pathfinder_work_finish` hunk tagging. Without one, Pathfinder works out of the box using deterministic `precheck_hit` and part-concept tagging.
 
 ## Prerequisites
 
@@ -22,11 +21,7 @@ Install the `pathfinder` binary:
 curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
 ```
 
-Optional (enables `isolated_core` mode and the decision-model gate):
-
-```sh
-pathfinder auth login
-```
+No API keys are required in Pathfinder to use the plugin. (If you want calibrated decision-model leak gating and hunk tagging, you can optionally configure a TypeSafe, OpenAI Decisions, or Gemini Decision 1 key.)
 
 ## Quick install
 
@@ -107,7 +102,7 @@ When Pathfinder runs inside another autonomous harness rather than as the standa
 
 1. **Unbuffered host streaming:** Host harnesses stream model tokens directly to the screen. Neither MCP tools nor `Stop` hooks can inspect and replace a leaking reply before it is displayed. `pathfinder_gate_check` runs the real Rust gate when called, but cannot hard-buffer the host's live stream.
 2. **Checked review defaults off:** Because the host edits your working tree directly with live diffs and tool output, Pathfinder cannot stealth-stage a planted conceptual flaw without the host stream contradicting it (§13).
-3. **Subagent isolation (`host_subagent` mode):** Without Pathfinder's own credentials, Examiner/Judge isolation depends on the host harness supporting fresh isolated subagents with separate transcripts. Configure `pathfinder auth login` for `isolated_core` mode whenever strict secret separation matters.
+3. **Subagent isolation (`host_subagent` mode):** Because the plugin uses your host harness's own model with zero separate LLM keys in Pathfinder, Examiner/Judge isolation depends on the host harness supporting fresh isolated subagents with separate transcripts. For strict OS-level process and model isolation, run standalone `pathfinder`.
 4. **Sandbox boundaries:** Session-gated hooks block unauthorized edits and Pathfinder DB reads best-effort, but cannot replace standalone Pathfinder's OS-level process confinement on arbitrary commands.
 5. **Shared database:** Both standalone `pathfinder` and the plugins share the same local SQLite store, so your understanding record and ledger carry seamlessly between them.
 

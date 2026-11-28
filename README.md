@@ -53,7 +53,7 @@ npx skills add lprsrts/pathfinder
 pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
 ```
 
-Hooks stay dormant during normal work and activate only during a Pathfinder session. See [docs/plugins.md](docs/plugins.md) for per-harness install flows, hybrid isolated-core mode, and §14 boundaries compared to the standalone app.
+Hooks stay dormant during normal work and activate only during a Pathfinder session. Zero external LLM API keys are needed in Pathfinder—Examiner and Judge run via fresh isolated subagents on your host harness's own model (with optional decision-model keys for upgraded gating and hunk tagging). See [docs/plugins.md](docs/plugins.md) for per-harness install flows and §14 boundaries compared to the standalone app.
 
 ## Your data
 

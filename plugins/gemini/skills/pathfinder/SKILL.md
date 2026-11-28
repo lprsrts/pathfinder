@@ -26,7 +26,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 ## 1. Session Lifecycle
 
-- **Start:** Call `pathfinder_session_start` when the user enters Pathfinder mode. Note the returned `mode` (`isolated_core` vs `host_subagent`) and surface any active §14 limits briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
+- **Start:** Call `pathfinder_session_start` when the user enters Pathfinder mode. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Surface any active §14 limits briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
 - **Status:** Call `pathfinder_session_status` when resuming or checking active part, edit grant, or waiting secret.
 - **End:** Call `pathfinder_session_end` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 
@@ -48,24 +48,24 @@ While working through a part, **do not answer questions in your own words, give 
 - **Explicit `/tell`:** Only give an answer or explanation outright when the user explicitly asks to be told (`/tell` or "just tell me"). Call `pathfinder_record_event` with `kind: "told"` **before** answering. Never record a told concept as understood.
 - **Claims ("I already know this") & `/undo`:** Show back what will be recorded, then call `pathfinder_record_event` with `kind: "claim"`. Claims stay distinct from evidence. `/undo` calls `pathfinder_record_event` with `kind: "retract_claim"` and only retracts a claim—never a judged verdict, review, handoff, delegation, or shown `/tell` answer.
 
-## 4. Understanding Checks (Hybrid Isolated Core / Subagent Fallback)
+## 4. Understanding Checks (`host_subagent` Mode)
 
-Only passing a judged check counts as evidence (`pathfinder_record_event` intentionally rejects `pass`/`fail`).
+Only passing a judged check counts as evidence (`pathfinder_record_event` intentionally rejects `pass`/`fail`). No external LLM API keys are needed in Pathfinder—Examiner and Judge run as fresh, isolated subagents on the host harness's own model, backed by Pathfinder's SQLite secret vault.
 
 ### Opening a check
 When the user summarizes a part or asks to be checked/examined:
-- **`isolated_core` mode:** Call `pathfinder_check_start` directly. Pathfinder runs its isolated Examiner internally, stores the hidden key in SQLite, and returns only `{secret_id, candidate_text, mode}`. Show `candidate_text` verbatim and ask for the user's verdict and reason.
-- **`host_subagent` mode** (no isolated Pathfinder LLM configured): Spawn a **fresh, isolated subagent** using the Examiner prompt in [references/protocol.md](references/protocol.md). That subagent generates `{candidate, key_reason}`, submits it to `pathfinder_check_start` with `subagent: true`, and returns **only** `{secret_id, candidate_text}` to the main thread—never the key or reasoning.
+1. Optionally call `pathfinder_check_start` (with `part_id` and `summary`) to get the target concepts, open misconceptions, and Pathfinder's `should_be_flawed` coin flip.
+2. Spawn a **fresh, isolated Examiner subagent** using the Examiner prompt in [references/protocol.md](references/protocol.md). That subagent generates `{candidate, key_reason, flawed}`, submits it directly to `pathfinder_check_start` with `subagent: true`, and returns **only** `{secret_id, candidate_text}` to the main thread—never the key or reasoning.
+3. Show `candidate_text` verbatim and ask for the user's verdict and reason.
 
 ### Active-secret discipline
 While a candidate/exam secret is waiting:
 - Never hint at, confirm, deny, or evaluate the candidate in chat.
-- Before sending any follow-up reply (including source pointers or `/tell`), call `pathfinder_gate_check` on your draft. If blocked—or if no gate is available for `/tell`—reply only: `That's what you're judging. Verdict first.`
+- Before sending any follow-up reply (including source pointers or `/tell`), call `pathfinder_gate_check` on your draft. Deterministic key-echo pre-checking always runs; an optional decision-model key upgrades leak/info-gain scoring. If blocked—or if `strict: true` blocks `/tell`—reply only: `That's what you're judging. Verdict first.`
 
 ### Judging a verdict
-Confirm plain-language verdicts in one line before judging (a judged verdict is permanent).
-- **`isolated_core` mode:** Call `pathfinder_check_judge` with the user's verdict. Relay the returned feedback verbatim.
-- **`host_subagent` mode:** Spawn a **fresh, tool-restricted Judge subagent** (prompt in [references/protocol.md](references/protocol.md)). It fetches the hidden key with `pathfinder_check_secret_for_judge(secret_id)`, grades the user's verdict, and records it via `pathfinder_check_judge` (retiring the secret atomically).
+Confirm plain-language verdicts in one line before judging (a judged verdict is permanent):
+- Spawn a **fresh, tool-restricted Judge subagent** (prompt in [references/protocol.md](references/protocol.md)). It fetches the hidden key with `pathfinder_check_secret_for_judge(secret_id)`, grades the user's verdict strictly against the key, records it via `pathfinder_check_judge(subagent=true, ...)` (retiring the secret atomically), and returns only `{is_judgment, pass, feedback}`. Relay `feedback` verbatim.
 
 ## 5. Handoff, Delegate, and Provenance
 

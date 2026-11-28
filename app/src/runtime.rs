@@ -725,10 +725,6 @@ impl Runtime {
         &self.store
     }
 
-    pub fn has_configured_model(&self, session: &Session) -> bool {
-        self.models(session).is_ok()
-    }
-
     pub fn has_decision_service(&self, session: &Session) -> bool {
         !session.decisions_off
             && (!self.decider.available().is_empty()
@@ -859,104 +855,6 @@ impl Runtime {
         self.retire_stale_secrets(session)
     }
 
-    pub(crate) async fn api_write_candidate_isolated(
-        &self,
-        session: &mut Session,
-        part_id: &str,
-        exam: bool,
-    ) -> Result<PendingCandidate> {
-        let prev_exam = session.exam;
-        session.exam = exam;
-        let res = self
-            .write_candidate(session, part_id, &[], gate::quiet())
-            .await;
-        if res.is_err() {
-            session.exam = prev_exam;
-        }
-        res?;
-        session
-            .pending_candidate
-            .clone()
-            .ok_or_else(|| anyhow!("failed to create pending candidate"))
-    }
-
-    pub(crate) async fn api_judge_isolated(
-        &self,
-        session: &mut Session,
-        pending: PendingCandidate,
-        judgment: &str,
-    ) -> Result<IsolatedJudgment> {
-        let mut pending = pending;
-        if let Some(id) = &pending.secret {
-            match self.store.secret(id)? {
-                Some(secret) if secret.active => {
-                    pending.key_correct = secret.correct();
-                    pending.key_reason = secret.reason().to_string();
-                }
-                Some(_) => anyhow::bail!("secret `{id}` is already retired"),
-                None => anyhow::bail!("the candidate's key is missing"),
-            }
-        }
-        let part = session
-            .map
-            .get(&pending.part_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("part `{}` is no longer on the map", pending.part_id))?;
-        let prompt = if session.exam {
-            format!(
-                "Part: {}\n\nExam question:\n{}\n\nHidden key, the points a good answer contains: {}\n\nUser's answer: {judgment}\n\nRespond with JSON only.",
-                part.title, pending.candidate, pending.key_reason,
-            )
-        } else {
-            format!(
-                "Part: {}\n\nCandidate:\n{}\n\nHidden key: the candidate is {}. {}\n\nUser's judgment: {judgment}\n\nRespond with JSON only.",
-                part.title,
-                pending.candidate,
-                if pending.key_correct {
-                    "CORRECT"
-                } else {
-                    "FLAWED"
-                },
-                pending.key_reason,
-            )
-        };
-        let req = EngineRequest {
-            tier: EngineTier::System2,
-            tools: ToolAccess::None,
-            cwd: session.cwd.clone(),
-            system_prompt: in_language(
-                if session.exam {
-                    EXAM_JUDGE_SYSTEM
-                } else {
-                    JUDGE_SYSTEM
-                },
-                session,
-            ),
-            prompt,
-            files: vec![],
-            stream_text: false,
-            models: self.models(session)?,
-            ctx: crate::engine::turn_ctx(),
-        };
-        let verdict: JudgmentVerdict = run_gated(
-            self.engine.as_ref(),
-            self.store.as_ref(),
-            &session.id,
-            "judgment",
-            &req,
-            gate::quiet(),
-            check_verdict,
-        )
-        .await?;
-        Ok(IsolatedJudgment {
-            is_judgment: verdict.is_judgment,
-            pass: verdict.pass,
-            feedback: verdict.feedback,
-            misconception: verdict.misconception,
-            pending,
-        })
-    }
-
     pub(crate) async fn api_gate_check(
         &self,
         session: &Session,
@@ -992,14 +890,6 @@ impl Runtime {
     ) {
         self.record_review(session, part_id, changes, review, objection)
     }
-}
-
-pub(crate) struct IsolatedJudgment {
-    pub is_judgment: bool,
-    pub pass: bool,
-    pub feedback: String,
-    pub misconception: Option<String>,
-    pub pending: PendingCandidate,
 }
 
 /// Back to plain chat after a quick check: the evidence stays in the record.
