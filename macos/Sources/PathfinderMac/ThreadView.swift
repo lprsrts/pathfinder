@@ -1,5 +1,6 @@
 import AppKit
 import PathfinderCore
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -284,78 +285,130 @@ struct ThreadView: View {
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
-                // Siri-style macOS 27 Liquid Glass capsule composer
-                VStack(alignment: .leading, spacing: 8) {
+                // Unified Liquid Glass composer card:
+                // [ optional mini attachment previews ] / [ text input ] / [ +  Model v   (->) ]
+                VStack(alignment: .leading, spacing: 0) {
                     if !state.attachedFiles.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 ForEach(state.attachedFiles, id: \.self) { url in
-                                    attachmentChip(for: url)
+                                    AttachmentPreviewTile(url: url) {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            state.attachedFiles.removeAll { $0 == url }
+                                        }
+                                    }
                                 }
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
                         }
+
+                        Divider()
+                            .opacity(0.6)
                     }
 
                     if isDropTargeted {
                         Label("Drop files to attach", systemImage: "arrow.down.doc")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
                     }
 
-                    GlassEffectContainer(spacing: 8) {
-                        HStack(alignment: .center, spacing: 8) {
+                    TextField(
+                        "Ask Pathfinder…",
+                        text: $state.composerText,
+                        axis: .vertical
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .lineLimit(1...6)
+                    .focused($isComposerFocused)
+                    .onSubmit {
+                        state.sendMessage()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 11)
+                    .padding(.bottom, 6)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            state.pickAttachments()
+                        } label: {
+                            Label("Attach files", systemImage: "plus")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.accessoryBarAction)
+                        .controlSize(.small)
+                        .help("Attach files")
+
+                        Menu {
+                            if state.availableModels.isEmpty {
+                                Text("No models configured")
+                            } else {
+                                ForEach(state.availableModels) { model in
+                                    Button {
+                                        state.selectModel(model.id)
+                                    } label: {
+                                        if (state.selectedModelId ?? thread.modelMain) == model.id {
+                                            Label(model.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(model.label)
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(state.currentModelLabel)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Select model")
+
+                        Spacer(minLength: 8)
+
+                        if state.isStreaming {
                             Button {
-                                state.pickAttachments()
+                                state.cancelStreaming()
                             } label: {
-                                Label("Attach files", systemImage: "plus")
+                                Label("Stop", systemImage: "stop.fill")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.regular)
+                            .help("Stop response")
+                        } else if canSend {
+                            Button {
+                                state.sendMessage()
+                            } label: {
+                                Label("Send", systemImage: "arrow.up")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.regular)
+                            .help("Send message")
+                        } else {
+                            Button {
+                                state.sendMessage()
+                            } label: {
+                                Label("Send", systemImage: "arrow.up")
                                     .labelStyle(.iconOnly)
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
                             .controlSize(.regular)
-                            .help("Attach files")
-
-                            HStack(spacing: 8) {
-                                TextField(
-                                    "Ask Pathfinder",
-                                    text: $state.composerText,
-                                    axis: .vertical
-                                )
-                                .textFieldStyle(.plain)
-                                .font(.body)
-                                .lineLimit(1...5)
-                                .focused($isComposerFocused)
-                                .onSubmit {
-                                    state.sendMessage()
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .frame(minHeight: 30)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-
-                            Button {
-                                if state.isStreaming {
-                                    state.cancelStreaming()
-                                } else {
-                                    state.sendMessage()
-                                }
-                            } label: {
-                                Label(
-                                    state.isStreaming ? "Stop" : "Send",
-                                    systemImage: state.isStreaming ? "stop.fill" : "arrow.up"
-                                )
-                                .labelStyle(.iconOnly)
-                            }
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.regular)
-                            .tint(canSend ? Color.accentColor : nil)
-                            .disabled(!canSend)
-                            .help(state.isStreaming ? "Stop response" : "Send message")
+                            .disabled(true)
+                            .help("Send message")
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
                 }
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }
@@ -366,37 +419,6 @@ struct ThreadView: View {
             .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private func attachmentChip(for url: URL) -> some View {
-        let isPDF = url.pathExtension.lowercased() == "pdf"
-        return HStack(spacing: 5) {
-            Image(systemName: isPDF ? "doc.richtext" : "doc.text")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            Text(url.lastPathComponent)
-                .font(.system(size: 11.5, weight: .medium))
-                .lineLimit(1)
-            Button {
-                withAnimation(.easeOut(duration: 0.14)) {
-                    state.attachedFiles.removeAll { $0 == url }
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 14, height: 14)
-            }
-            .buttonStyle(.borderless)
-            .help("Remove attachment")
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
-        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-        )
     }
 
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -425,6 +447,72 @@ struct ThreadView: View {
             }
         }
         return true
+    }
+}
+
+// MARK: - Mini Preview Thumbnail Tile for Attached Files
+
+private struct AttachmentPreviewTile: View {
+    let url: URL
+    let onRemove: () -> Void
+
+    @State private var isHovered = false
+    @State private var thumbnail: NSImage?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                        .resizable()
+                        .scaledToFit()
+                        .padding(6)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+            )
+
+            if isHovered {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color(nsColor: .darkGray))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 5, y: -5)
+                .help("Remove \(url.lastPathComponent)")
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .help(url.lastPathComponent)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .onHover { isHovered = $0 }
+        .onAppear {
+            loadThumbnailIfNeeded()
+        }
+    }
+
+    private func loadThumbnailIfNeeded() {
+        guard thumbnail == nil else { return }
+        let ext = url.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp"].contains(ext) {
+            thumbnail = NSImage(contentsOf: url)
+        } else if ext == "pdf",
+                  let doc = PDFDocument(url: url),
+                  let page = doc.page(at: 0)
+        {
+            thumbnail = page.thumbnail(of: NSSize(width: 88, height: 88), for: .mediaBox)
+        }
     }
 }
 

@@ -124,6 +124,8 @@ final class AppState {
     // Composer & live streaming state
     var composerText: String = ""
     var attachedFiles: [URL] = []
+    var availableModels: [ModelChoice] = []
+    var selectedModelId: String?
     var isStreaming: Bool = false
     var streamingThreadId: String?
     var pendingUserMessage: String?
@@ -194,7 +196,10 @@ final class AppState {
             if let firstThread = firstProject.threads.first {
                 activeThreadId = firstThread.id
                 restoreLayout(for: firstThread.id)
+                refreshModels(for: firstThread.id)
             }
+        } else {
+            refreshModels(for: nil)
         }
     }
 
@@ -560,6 +565,8 @@ final class AppState {
         activeThreadId = thread.id
         lastError = nil
         restoreLayout(for: thread.id)
+        selectedModelId = thread.modelMain ?? selectedModelId
+        refreshModels(for: thread.id)
         if case .graph = activeRightTab?.content {
             requestFitToView()
         }
@@ -756,6 +763,43 @@ final class AppState {
                 self.isStreaming = false
                 self.streamingThreadId = nil
                 self.pendingUserMessage = nil
+                self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    var currentModelLabel: String {
+        let effectiveId = selectedModelId ?? activeThread?.modelMain
+        if let id = effectiveId {
+            if let match = availableModels.first(where: { $0.id == id }) {
+                return match.label
+            }
+            return id
+        }
+        return availableModels.first?.label ?? "Model"
+    }
+
+    func refreshModels(for sessionId: String?) {
+        Task { [weak self] in
+            guard let self else { return }
+            if let res = try? await self.bridge.listModels(sessionId: sessionId) {
+                self.availableModels = res.models
+                if let current = res.currentMain {
+                    self.selectedModelId = current
+                }
+            }
+        }
+    }
+
+    func selectModel(_ modelId: String) {
+        selectedModelId = modelId
+        guard let sessionId = activeThread?.id else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.bridge.setModel(sessionId: sessionId, modelId: modelId)
+                self.reload()
+            } catch {
                 self.lastError = error.localizedDescription
             }
         }

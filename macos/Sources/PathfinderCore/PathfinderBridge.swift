@@ -10,6 +10,21 @@ public enum BridgeStreamEvent: Sendable {
     case failed(String)
 }
 
+public struct ModelChoice: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct ModelListResponse: Sendable {
+    public let models: [ModelChoice]
+    public let currentMain: String?
+}
+
 /// Manages a persistent `pathfinder serve` subprocess over stdio NDJSON.
 public actor PathfinderBridge {
     private var process: Process?
@@ -21,6 +36,7 @@ public actor PathfinderBridge {
 
     private var pendingSessions: [String: CheckedContinuation<String, Error>] = [:]
     private var pendingVoid: [String: CheckedContinuation<Void, Error>] = [:]
+    private var pendingModels: [String: CheckedContinuation<ModelListResponse, Error>] = [:]
     private var pendingTurnCallbacks: [String: @Sendable (BridgeStreamEvent) -> Void] = [:]
 
     public init() {}
@@ -179,6 +195,44 @@ public actor PathfinderBridge {
         }
     }
 
+    public func listModels(sessionId: String?) async throws -> ModelListResponse {
+        try ensureRunning()
+        let id = allocateId()
+        var payload: [String: Any] = ["op": "list_models", "id": id]
+        if let sessionId {
+            payload["session_id"] = sessionId
+        }
+        return try await withCheckedThrowingContinuation { cont in
+            pendingModels[id] = cont
+            do {
+                try sendJSON(payload)
+            } catch {
+                pendingModels.removeValue(forKey: id)
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
+    public func setModel(sessionId: String, modelId: String) async throws {
+        try ensureRunning()
+        let id = allocateId()
+        let payload: [String: Any] = [
+            "op": "set_model",
+            "id": id,
+            "session_id": sessionId,
+            "model_id": modelId,
+        ]
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pendingVoid[id] = cont
+            do {
+                try sendJSON(payload)
+            } catch {
+                pendingVoid.removeValue(forKey: id)
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
     public func sendTurn(
         sessionId: String,
         text: String,
@@ -238,6 +292,10 @@ public actor PathfinderBridge {
             cont.resume(throwing: err)
         }
         pendingVoid.removeAll()
+        for (_, cont) in pendingModels {
+            cont.resume(throwing: err)
+        }
+        pendingModels.removeAll()
         for (_, cb) in pendingTurnCallbacks {
             cb(.failed(message))
         }
@@ -315,6 +373,23 @@ public actor PathfinderBridge {
             } else {
                 let err = json["error"] as? String ?? "Request failed"
                 cont.resume(throwing: NSError(domain: "PathfinderBridge", code: 4, userInfo: [NSLocalizedDescriptionKey: err]))
+            }
+            return
+        }
+
+        if let cont = pendingModels.removeValue(forKey: reqId) {
+            if ok {
+                let rawList = json["models"] as? [[String: Any]] ?? []
+                let models = rawList.compactMap { item -> ModelChoice? in
+                    guard let mid = item["id"] as? String else { return nil }
+                    let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? mid
+                    return ModelChoice(id: mid, label: label)
+                }
+                let current = json["current_main"] as? String
+                cont.resume(returning: ModelListResponse(models: models, currentMain: current))
+            } else {
+                let err = json["error"] as? String ?? "Failed to list models"
+                cont.resume(throwing: NSError(domain: "PathfinderBridge", code: 6, userInfo: [NSLocalizedDescriptionKey: err]))
             }
             return
         }
