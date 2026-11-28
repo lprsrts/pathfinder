@@ -36,9 +36,9 @@ struct BrowserView: View {
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 26, height: 26)
+                                .frame(width: 22, height: 22)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.accessoryBarAction)
                         .disabled(!canGoBack)
                         .opacity(canGoBack ? 1 : 0.35)
                         .help("Back")
@@ -50,16 +50,16 @@ struct BrowserView: View {
                         } label: {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .frame(width: 26, height: 26)
+                                .frame(width: 22, height: 22)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.accessoryBarAction)
                         .disabled(!canGoForward)
                         .opacity(canGoForward ? 1 : 0.35)
                         .help("Forward")
                     }
                     .padding(.horizontal, 4)
                     .frame(height: 28)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.regular.interactive(), in: .capsule)
 
                     // Centered Safari-style Liquid Glass URL capsule with inline reload
                     HStack(spacing: 6) {
@@ -83,13 +83,13 @@ struct BrowserView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 20, height: 20)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.accessoryBarAction)
                             .help(page.isLoading ? "Stop Loading" : "Reload")
                         }
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 28)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.regular.interactive(), in: .capsule)
 
                     if let url = activeURL {
                         Button {
@@ -97,10 +97,10 @@ struct BrowserView: View {
                         } label: {
                             Image(systemName: "arrow.up.right.square")
                                 .font(.system(size: 12, weight: .medium))
-                                .frame(width: 28, height: 28)
+                                .frame(width: 20, height: 20)
                         }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular, in: .circle)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
                         .help("Open in Default Browser")
                     }
                 }

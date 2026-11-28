@@ -346,7 +346,7 @@ struct DAGCanvasView: View {
                     Image(systemName: "minus")
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .help("Zoom Out (⌘-)")
 
                 Text("\(Int(round(state.zoom * 100)))%")
@@ -359,7 +359,7 @@ struct DAGCanvasView: View {
                     Image(systemName: "plus")
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .help("Zoom In (⌘+)")
 
                 Divider().frame(height: 14)
@@ -370,12 +370,12 @@ struct DAGCanvasView: View {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .help("Fit Graph to Window (⌘0)")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .glassEffect(.regular, in: .capsule)
+            .glassEffect(.regular.interactive(), in: .capsule)
         }
     }
 }

@@ -73,7 +73,7 @@ struct SidebarView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.accessoryBarAction)
                         .help("New thread in \(project.name)")
                     }
                     .help(project.id)

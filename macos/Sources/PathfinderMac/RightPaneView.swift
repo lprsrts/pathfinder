@@ -88,23 +88,23 @@ private struct TabStartView: View {
                             Button(action: onPickBrowser) {
                                 Label("Browser", systemImage: "globe")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
 
                             Button(action: onPickFiles) {
                                 Label("Files", systemImage: "folder")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
                         }
                         HStack(spacing: 8) {
                             Button(action: onPickGraph) {
                                 Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
 
                             Button(action: onPickPlan) {
                                 Label("Plan", systemImage: "list.bullet.rectangle")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
                         }
                     }
                 }
@@ -112,7 +112,7 @@ private struct TabStartView: View {
                 Button(action: onOpenFile) {
                     Label("Open File…", systemImage: "doc.text")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .controlSize(.small)
                 .foregroundStyle(.secondary)
             }
@@ -124,22 +124,22 @@ private struct TabStartView: View {
         Button(action: onPickBrowser) {
             Label("Browser", systemImage: "globe")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.glass)
 
         Button(action: onPickFiles) {
             Label("Files", systemImage: "folder")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.glass)
 
         Button(action: onPickGraph) {
             Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.glass)
 
         Button(action: onPickPlan) {
             Label("Plan", systemImage: "list.bullet.rectangle")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.glass)
     }
 }
 
@@ -152,6 +152,8 @@ struct SafariTabBar: View {
     let onSelect: (String) -> Void
     let onClose: (String) -> Void
     let onSwitchContent: (String, RightTabContent) -> Void
+
+    @Namespace private var activeTabNamespace
 
     private var perTabWidth: CGFloat {
         let count = max(1, tabs.count)
@@ -173,8 +175,17 @@ struct SafariTabBar: View {
                                 tab: tab,
                                 isActive: isActive,
                                 width: perTabWidth,
-                                onSelect: { onSelect(tab.id) },
-                                onClose: { onClose(tab.id) },
+                                namespace: activeTabNamespace,
+                                onSelect: {
+                                    withAnimation(.interactiveSpring(duration: 0.24)) {
+                                        onSelect(tab.id)
+                                    }
+                                },
+                                onClose: {
+                                    withAnimation(.interactiveSpring(duration: 0.22)) {
+                                        onClose(tab.id)
+                                    }
+                                },
                                 onSwitchContent: { content in onSwitchContent(tab.id, content) }
                             )
                             .id(tab.id)
@@ -205,6 +216,7 @@ private struct SafariTabItemView: View {
     let tab: RightTabItem
     let isActive: Bool
     let width: CGFloat
+    let namespace: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
     let onSwitchContent: (RightTabContent) -> Void
@@ -240,13 +252,15 @@ private struct SafariTabItemView: View {
                         .frame(width: 16, height: 16)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .padding(.leading, 5)
                 .help("Close Tab")
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
         .frame(minHeight: 28, maxHeight: 28)
-        .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered))
+        .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered, namespace: namespace))
+        .animation(.easeOut(duration: 0.14), value: isHovered)
         .onHover { isHovered = $0 }
         .contextMenu {
             Button {
@@ -283,10 +297,13 @@ private struct SafariTabItemView: View {
 private struct SafariTabSurface: ViewModifier {
     let isActive: Bool
     let isHovered: Bool
+    let namespace: Namespace.ID
 
     func body(content: Content) -> some View {
         if isActive {
-            content.glassEffect(.regular, in: .capsule)
+            content
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffectID("activeTab", in: namespace)
         } else if isHovered {
             content.background(.quaternary, in: Capsule())
         } else {

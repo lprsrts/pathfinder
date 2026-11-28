@@ -199,7 +199,7 @@ struct ThreadView: View {
                 Button("Dismiss") {
                     state.lastError = nil
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .controlSize(.small)
                 .foregroundStyle(.secondary)
             }
@@ -286,10 +286,10 @@ struct ThreadView: View {
                             } label: {
                                 Image(systemName: "plus")
                                     .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(.plain)
-                            .glassEffect(.regular, in: .circle)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
                             .help("Attach files")
 
                             HStack(spacing: 8) {
@@ -309,18 +309,18 @@ struct ThreadView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
                             .frame(minHeight: 32)
-                            .glassEffect(.regular, in: .capsule)
+                            .glassEffect(.regular.interactive(), in: .capsule)
 
                             Button {
                                 state.sendMessage()
                             } label: {
                                 Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
                                     .font(.system(size: state.isStreaming ? 10 : 12.5, weight: .semibold))
-                                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(.plain)
-                            .glassEffect(.regular, in: .circle)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .tint(canSend ? Color.accentColor : nil)
                             .disabled(!canSend)
                             .help(state.isStreaming ? "Streaming response" : "Send message")
                         }
@@ -481,7 +481,7 @@ private struct TurnRowView: View {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .foregroundStyle(copied ? Color.green : Color.secondary)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.accessoryBarAction)
                 .controlSize(.small)
                 Spacer()
             }
@@ -508,7 +508,7 @@ private struct SourceCitationChip: View {
             Label(ref.display, systemImage: ref.isPDF ? "doc.richtext" : "doc.text")
                 .font(.system(size: 11.5, design: .monospaced))
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.glass)
         .controlSize(.small)
         .help(ref.fileURL?.path ?? "Open \(ref.rawPath)")
     }
