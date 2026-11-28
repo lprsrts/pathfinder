@@ -213,41 +213,110 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
     }
 }
 
+/// Thin 1px visual divider with a 6px hit target and native macOS resize cursor.
+private struct PaneSplitDivider: View {
+    let onDrag: (CGFloat) -> Void
+    @State private var isHovered = false
+    @State private var lastDragX: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(isHovered ? Color.accentColor.opacity(0.45) : Theme.hairline)
+                .frame(width: 1)
+        }
+        .frame(width: 1)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle().inset(by: -3))
+        .onHover { inside in
+            isHovered = inside
+            if inside {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if let last = lastDragX {
+                        onDrag(value.location.x - last)
+                    }
+                    lastDragX = value.location.x
+                }
+                .onEnded { _ in
+                    lastDragX = nil
+                }
+        )
+    }
+}
+
 private struct ContentView: View {
     @Bindable var state: AppState
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HSplitView {
-            if state.isSidebarVisible {
-                SidebarView(state: state)
-                    .frame(minWidth: 210, idealWidth: 240, maxWidth: 310, maxHeight: .infinity)
-            }
+        GeometryReader { geo in
+            let totalWidth = geo.size.width
+            let sidebarW: CGFloat = state.isSidebarVisible
+                ? min(max(200, state.sidebarWidth), min(340, totalWidth * 0.35))
+                : 0
+            let remainingW = max(320, totalWidth - sidebarW - (state.isSidebarVisible ? 1 : 0))
+            let rightW: CGFloat = state.isRightPaneVisible
+                ? min(max(300, remainingW * CGFloat(state.rightPaneRatio)), max(300, remainingW - 360))
+                : 0
+            let centerW = max(360, remainingW - rightW - (state.isRightPaneVisible ? 1 : 0))
 
-            // Center pane with unified 38px header bar
-            VStack(spacing: 0) {
-                centerTopBar
+            HStack(spacing: 0) {
+                if state.isSidebarVisible {
+                    SidebarView(state: state)
+                        .frame(width: sidebarW)
+                        .frame(maxHeight: .infinity)
 
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
-
-                Group {
-                    if let thread = state.activeThread {
-                        ThreadView(state: state, thread: thread)
-                    } else {
-                        EmptySessionView(state: state)
-                    }
+                    PaneSplitDivider(
+                        onDrag: { dx in
+                            state.sidebarWidth = min(340, max(200, state.sidebarWidth + dx))
+                        }
+                    )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.mainBackground(scheme: colorScheme))
 
-            if state.isRightPaneVisible {
-                RightPaneView(state: state)
-                    .frame(minWidth: 340, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                // Center pane with unified 38px header bar
+                VStack(spacing: 0) {
+                    centerTopBar
+
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(height: 1)
+
+                    Group {
+                        if let thread = state.activeThread {
+                            ThreadView(state: state, thread: thread)
+                        } else {
+                            EmptySessionView(state: state)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(width: centerW)
+                .frame(maxHeight: .infinity)
+                .background(Theme.mainBackground(scheme: colorScheme))
+
+                if state.isRightPaneVisible {
+                    PaneSplitDivider(
+                        onDrag: { dx in
+                            guard remainingW > 0 else { return }
+                            let newRightW = rightW - dx
+                            let newRatio = Double(newRightW / remainingW)
+                            state.rightPaneRatio = min(0.75, max(0.25, newRatio))
+                        }
+                    )
+
+                    RightPaneView(state: state)
+                        .frame(width: rightW)
+                        .frame(maxHeight: .infinity)
+                }
             }
+            .frame(width: totalWidth, height: geo.size.height, alignment: .leading)
         }
         .ignoresSafeArea(.all, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

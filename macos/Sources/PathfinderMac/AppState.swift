@@ -46,6 +46,13 @@ enum RightTabItem: Identifiable, Hashable {
     }
 }
 
+struct ThreadLayoutState: Codable, Equatable {
+    var isRightPaneVisible: Bool
+    var rightPaneRatio: Double
+    var openTabIds: [String]
+    var activeTabId: String?
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -54,12 +61,28 @@ final class AppState {
     // Active thread (nil = clean New Session landing screen)
     var activeThreadId: String?
 
-    // Pane visibility & dynamic right-pane tabs
+    // Sidebar visibility & width
     var isSidebarVisible: Bool = true
-    var isRightPaneVisible: Bool = true
-    var openRightTabs: [RightTabItem] = []
-    var activeRightTabId: String?
+    var sidebarWidth: CGFloat = 240
+
+    // Right pane: dynamic open tabs + 50/50 ratio of remaining width (saved per thread)
+    var isRightPaneVisible: Bool = false {
+        didSet { saveCurrentThreadLayout() }
+    }
+    var rightPaneRatio: Double = 0.5 {
+        didSet { saveCurrentThreadLayout() }
+    }
+    var openRightTabs: [RightTabItem] = [] {
+        didSet { saveCurrentThreadLayout() }
+    }
+    var activeRightTabId: String? {
+        didSet { saveCurrentThreadLayout() }
+    }
     var activeFileSource: SourceRef?
+
+    private var savedThreadLayouts: [String: ThreadLayoutState] = [:]
+    private var isRestoringLayout: Bool = false
+    private static let threadLayoutsKey = "pf.threadLayouts"
 
     // Sidebar organization (persisted in UserDefaults)
     var expandedProjects: Set<String> = []
@@ -106,6 +129,11 @@ final class AppState {
     init() {
         self.customProjects = UserDefaults.standard.stringArray(forKey: Self.customProjectsKey) ?? []
         self.hiddenProjects = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenProjectsKey) ?? [])
+        if let data = UserDefaults.standard.data(forKey: Self.threadLayoutsKey),
+           let decoded = try? JSONDecoder().decode([String: ThreadLayoutState].self, from: data)
+        {
+            self.savedThreadLayouts = decoded
+        }
 
         let args = CommandLine.arguments
         if args.contains("--demo") {
@@ -151,8 +179,90 @@ final class AppState {
             expandedProjects.insert(firstProject.id)
             if let firstThread = firstProject.threads.first {
                 activeThreadId = firstThread.id
+                restoreLayout(for: firstThread.id)
             }
         }
+    }
+
+    private func saveCurrentThreadLayout() {
+        guard !isRestoringLayout, let tid = activeThreadId else { return }
+        let encoded = ThreadLayoutState(
+            isRightPaneVisible: isRightPaneVisible,
+            rightPaneRatio: rightPaneRatio,
+            openTabIds: openRightTabs.map(encodeTab),
+            activeTabId: activeRightTabId
+        )
+        savedThreadLayouts[tid] = encoded
+        if let data = try? JSONEncoder().encode(savedThreadLayouts) {
+            UserDefaults.standard.set(data, forKey: Self.threadLayoutsKey)
+        }
+    }
+
+    private func restoreLayout(for threadId: String) {
+        isRestoringLayout = true
+        defer { isRestoringLayout = false }
+
+        if let saved = savedThreadLayouts[threadId] {
+            isRightPaneVisible = saved.isRightPaneVisible
+            rightPaneRatio = min(0.75, max(0.25, saved.rightPaneRatio))
+            openRightTabs = saved.openTabIds.compactMap(decodeTab)
+            if let active = saved.activeTabId, openRightTabs.contains(where: { $0.id == active }) {
+                activeRightTabId = active
+            } else {
+                activeRightTabId = openRightTabs.first?.id
+            }
+        } else {
+            isRightPaneVisible = false
+            rightPaneRatio = 0.5
+            openRightTabs = []
+            activeRightTabId = nil
+        }
+    }
+
+    private func encodeTab(_ tab: RightTabItem) -> String {
+        switch tab {
+        case .browser(let url):
+            return "browser:\(url?.absoluteString ?? "")"
+        case .files:
+            return "files"
+        case .graph:
+            return "graph"
+        case .plan:
+            return "plan"
+        case .source(let ref):
+            return "source:\(ref.rawPath)|\(ref.page.map(String.init) ?? "")|\(ref.startLine.map(String.init) ?? "")|\(ref.endLine.map(String.init) ?? "")"
+        }
+    }
+
+    private func decodeTab(_ raw: String) -> RightTabItem? {
+        if raw == "files" { return .files }
+        if raw == "graph" { return .graph }
+        if raw == "plan" { return .plan }
+        if raw.hasPrefix("browser:") {
+            let urlStr = String(raw.dropFirst("browser:".count))
+            return .browser(urlStr.isEmpty ? nil : URL(string: urlStr))
+        }
+        if raw.hasPrefix("source:") {
+            let rest = String(raw.dropFirst("source:".count))
+            let parts = rest.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard let path = parts.first, !path.isEmpty else { return nil }
+            let page = parts.count > 1 ? Int(parts[1]) : nil
+            let sLine = parts.count > 2 ? Int(parts[2]) : nil
+            let eLine = parts.count > 3 ? Int(parts[3]) : nil
+            let url = FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
+            return .source(
+                SourceRef(
+                    id: path,
+                    display: URL(fileURLWithPath: path).lastPathComponent,
+                    rawPath: path,
+                    fileURL: url,
+                    page: page,
+                    startLine: sLine,
+                    endLine: eLine
+                )
+            )
+        }
+        return nil
     }
 
     // MARK: - Right Pane Tab Management
@@ -285,6 +395,7 @@ final class AppState {
     func selectThread(_ thread: ThreadRecord) {
         activeThreadId = thread.id
         lastError = nil
+        restoreLayout(for: thread.id)
         if activeRightTabId == RightTabItem.graph.id {
             requestFitToView()
         }

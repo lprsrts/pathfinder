@@ -160,16 +160,25 @@ struct InlineMarkdownText: View {
             }
         }
 
-        // Auto-linkify bare http(s) URLs (including those inside backticks from `/web`)
+        // Auto-linkify bare http(s) URLs (including those inside backticks from `/web`,
+        // allowing apostrophes like Wikipedia's `Planck's_law` and balanced parens).
         let plain = String(attr.characters)
-        if let regex = try? NSRegularExpression(pattern: #"https?://[^\s\)\]>\"'`]+"#) {
+        if let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"`]+"#) {
             let nsPlain = plain as NSString
             let matches = regex.matches(in: plain, range: NSRange(location: 0, length: nsPlain.length))
             for m in matches {
                 var raw = nsPlain.substring(with: m.range)
-                // Trim trailing sentence punctuation
-                while let last = raw.last, ".,;:!?".contains(last) {
-                    raw.removeLast()
+                // Trim trailing sentence punctuation and unbalanced closing parens/brackets
+                while let last = raw.last {
+                    if ".,;:!?".contains(last) {
+                        raw.removeLast()
+                    } else if last == ")" && raw.filter({ $0 == "(" }).count < raw.filter({ $0 == ")" }).count {
+                        raw.removeLast()
+                    } else if last == "]" && raw.filter({ $0 == "[" }).count < raw.filter({ $0 == "]" }).count {
+                        raw.removeLast()
+                    } else {
+                        break
+                    }
                 }
                 guard let url = URL(string: raw),
                       let strRange = Range(NSRange(location: m.range.location, length: (raw as NSString).length), in: plain),
