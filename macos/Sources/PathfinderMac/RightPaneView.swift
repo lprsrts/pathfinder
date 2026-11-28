@@ -17,13 +17,14 @@ struct RightPaneView: View {
                     onClose: { state.closeRightTab($0) }
                 )
                 .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
 
                 Divider()
             }
 
             // Keep all open tabs alive in a ZStack so switching tabs never reloads
-            // WKWebView pages, PDFView documents/scroll positions, or code viewers.
+            // WebView pages, PDFView documents/scroll positions, or code viewers.
             ZStack {
                 if state.openRightTabs.isEmpty {
                     emptyLauncher
@@ -54,6 +55,16 @@ struct RightPaneView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+        )
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

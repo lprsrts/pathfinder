@@ -34,7 +34,7 @@ struct ThreadView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 24) {
+                        LazyVStack(alignment: .leading, spacing: 20) {
                             ForEach(thread.history) { turn in
                                 TurnRowView(
                                     turn: turn,
@@ -78,8 +78,8 @@ struct ThreadView: View {
                             }
                         }
                         .frame(maxWidth: readingMaxWidth, alignment: .leading)
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 24)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 18)
                         .frame(maxWidth: .infinity)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -109,14 +109,17 @@ struct ThreadView: View {
         })
     }
 
-    // MARK: - Empty State
+    // MARK: - Empty State (Siri-style calm centered mark)
 
     private var emptyStateView: some View {
-        ContentUnavailableView(
-            KnowledgeSnapshot.workspaceDisplayName(thread.cwd),
-            systemImage: "folder",
-            description: Text("Ask a question to get grounded sources, or describe what you want to understand.")
-        )
+        VStack(spacing: 10) {
+            Image(systemName: "safari")
+                .font(.system(size: 44, weight: .ultraLight))
+                .foregroundStyle(.quaternary)
+            Text(KnowledgeSnapshot.workspaceDisplayName(thread.cwd))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -282,7 +285,7 @@ struct ThreadView: View {
                             } label: {
                                 Image(systemName: "plus")
                                     .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                             }
                             .buttonStyle(.plain)
                             .glassEffect(.regular, in: .circle)
@@ -290,7 +293,7 @@ struct ThreadView: View {
 
                             HStack(spacing: 8) {
                                 TextField(
-                                    "Ask Pathfinder, drop files, or type /…",
+                                    "Ask Pathfinder",
                                     text: $state.composerText,
                                     axis: .vertical
                                 )
@@ -302,18 +305,18 @@ struct ThreadView: View {
                                     state.sendMessage()
                                 }
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .frame(minHeight: 34)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: 32)
                             .glassEffect(.regular, in: .capsule)
 
                             Button {
                                 state.sendMessage()
                             } label: {
                                 Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
-                                    .font(.system(size: state.isStreaming ? 10 : 13, weight: .semibold))
+                                    .font(.system(size: state.isStreaming ? 10 : 12.5, weight: .semibold))
                                     .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                             }
                             .buttonStyle(.plain)
                             .glassEffect(.regular, in: .circle)
@@ -325,49 +328,11 @@ struct ThreadView: View {
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }
-
-                // Whisper-quiet metadata strip
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 10.5))
-                        Text(KnowledgeSnapshot.workspaceDisplayName(thread.cwd))
-                            .font(.system(size: 11.5))
-                    }
-                    .foregroundStyle(.secondary)
-
-                    if let part = thread.activePart {
-                        Text("·")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.tertiary)
-                        Text("\(part.statusSymbol) \(part.title)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 12)
-
-                    if let main = thread.modelMain {
-                        Text(main)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    if thread.modelMain != nil {
-                        Text("·")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Text(thread.mode)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 6)
             }
             .frame(maxWidth: composerMaxWidth)
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity)
     }
@@ -459,20 +424,16 @@ private struct TurnRowView: View {
 
     private var userMessageCard: some View {
         HStack {
-            Spacer(minLength: 56)
+            Spacer(minLength: 64)
             Text(turn.content)
-                .font(.system(size: 14))
-                .lineSpacing(3.5)
+                .font(.system(size: 13.5))
+                .lineSpacing(3)
                 .textSelection(.enabled)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
                 .background(
                     Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
         }
     }

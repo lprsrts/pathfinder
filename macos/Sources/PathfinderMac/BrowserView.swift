@@ -23,72 +23,97 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    if let prev = page.backForwardList.backList.last {
-                        _ = page.load(prev)
-                    }
-                } label: {
-                    Label("Back", systemImage: "chevron.left")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!canGoBack)
-                .help("Back")
+            // Safari-style macOS 27 Liquid Glass navigation & URL pill bar
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    // Grouped Back / Forward glass capsule
+                    HStack(spacing: 2) {
+                        Button {
+                            if let prev = page.backForwardList.backList.last {
+                                _ = page.load(prev)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canGoBack)
+                        .opacity(canGoBack ? 1 : 0.35)
+                        .help("Back")
 
-                Button {
-                    if let next = page.backForwardList.forwardList.first {
-                        _ = page.load(next)
+                        Button {
+                            if let next = page.backForwardList.forwardList.first {
+                                _ = page.load(next)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canGoForward)
+                        .opacity(canGoForward ? 1 : 0.35)
+                        .help("Forward")
                     }
-                } label: {
-                    Label("Forward", systemImage: "chevron.right")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!canGoForward)
-                .help("Forward")
+                    .padding(.horizontal, 4)
+                    .frame(height: 28)
+                    .glassEffect(.regular, in: .capsule)
 
-                Button {
-                    if page.isLoading {
-                        page.stopLoading()
-                    } else {
-                        _ = page.reload()
-                    }
-                } label: {
-                    Label(page.isLoading ? "Stop" : "Reload", systemImage: page.isLoading ? "xmark" : "arrow.clockwise")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!hasRequestedLoad && page.url == nil)
-                .help(page.isLoading ? "Stop Loading" : "Reload")
+                    // Centered Safari-style Liquid Glass URL capsule with inline reload
+                    HStack(spacing: 6) {
+                        TextField("Search or enter website name", text: $urlText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .onSubmit {
+                                navigateToTypedURL()
+                            }
 
-                TextField("Type a URL", text: $urlText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout)
-                    .onSubmit {
-                        navigateToTypedURL()
+                        if hasRequestedLoad || page.url != nil {
+                            Button {
+                                if page.isLoading {
+                                    page.stopLoading()
+                                } else {
+                                    _ = page.reload()
+                                }
+                            } label: {
+                                Image(systemName: page.isLoading ? "xmark" : "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .help(page.isLoading ? "Stop Loading" : "Reload")
+                        }
                     }
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .glassEffect(.regular, in: .capsule)
 
-                if let url = activeURL {
-                    Button {
-                        NSWorkspace.shared.open(url)
-                    } label: {
-                        Label("Open in Default Browser", systemImage: "arrow.up.right.square")
-                            .labelStyle(.iconOnly)
+                    if let url = activeURL {
+                        Button {
+                            NSWorkspace.shared.open(url)
+                        } label: {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular, in: .circle)
+                        .help("Open in Default Browser")
                     }
-                    .buttonStyle(.borderless)
-                    .help("Open in Default Browser")
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-
-            if page.isLoading {
-                ProgressView(value: page.estimatedProgress)
-                    .progressViewStyle(.linear)
-                    .controlSize(.mini)
-            } else {
-                Divider()
+            .padding(.vertical, 7)
+            .overlay(alignment: .bottom) {
+                if page.isLoading {
+                    ProgressView(value: page.estimatedProgress)
+                        .progressViewStyle(.linear)
+                        .controlSize(.mini)
+                } else {
+                    Divider()
+                }
             }
 
             if !hasRequestedLoad && initialURL == nil && page.url == nil {

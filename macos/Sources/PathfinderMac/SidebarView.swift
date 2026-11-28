@@ -47,6 +47,7 @@ struct SidebarView: View {
                                         .frame(width: 6, height: 6)
                                 }
                             }
+                            .padding(.vertical, 2)
                             .tag(thread.id)
                             .contextMenu {
                                 Button("Rename…") {

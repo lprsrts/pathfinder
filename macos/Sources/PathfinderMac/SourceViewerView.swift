@@ -11,18 +11,22 @@ struct SourceViewerView: View {
     var body: some View {
         if let source {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                // Xcode-style compact single-line breadcrumb jump bar
+                HStack(spacing: 6) {
                     Image(systemName: source.isPDF ? "doc.richtext" : "doc.text")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(URL(fileURLWithPath: source.rawPath).lastPathComponent)
-                            .font(.callout.weight(.medium))
-                            .lineLimit(1)
-                        Text(subtitle(for: source))
-                            .font(.caption2.monospaced())
+                    Text(URL(fileURLWithPath: source.rawPath).lastPathComponent)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    if let loc = locationLabel(for: source) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        Text(loc)
+                            .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
                     }
                     Spacer()
                     if let url = source.fileURL {
@@ -31,6 +35,8 @@ struct SourceViewerView: View {
                         } label: {
                             Label("Reveal in Finder", systemImage: "folder")
                                 .labelStyle(.iconOnly)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.borderless)
                         .help("Reveal in Finder")
@@ -40,13 +46,15 @@ struct SourceViewerView: View {
                         } label: {
                             Label("Open in Default App", systemImage: "arrow.up.forward.square")
                                 .labelStyle(.iconOnly)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.borderless)
                         .help("Open in Default App")
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .frame(height: 30)
 
                 Divider()
 
@@ -77,7 +85,7 @@ struct SourceViewerView: View {
         }
     }
 
-    private func subtitle(for source: SourceRef) -> String {
+    private func locationLabel(for source: SourceRef) -> String? {
         var parts: [String] = []
         if let p = source.page { parts.append("page \(p)") }
         if let s = source.startLine {
@@ -87,7 +95,7 @@ struct SourceViewerView: View {
                 parts.append("line \(s)")
             }
         }
-        return parts.isEmpty ? source.rawPath : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private static func isImageFile(_ url: URL) -> Bool {

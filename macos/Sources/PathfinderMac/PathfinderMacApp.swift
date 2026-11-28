@@ -47,6 +47,7 @@ struct PathfinderMacApp: App {
                     wireDelegate()
                 }
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Thread") {
@@ -177,7 +178,7 @@ private struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(state: state)
-                .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 300)
         } detail: {
             // Native AppKit NSSplitViewController: maintains 50/50 split automatically
             // on window resize & sidebar toggle, and persists per-thread ratios on drag.
@@ -194,11 +195,21 @@ private struct ContentView: View {
                 RightPaneView(state: state)
             }
         }
-        .navigationTitle(state.activeThread?.displayTitle ?? "Pathfinder")
-        .navigationSubtitle(
-            state.activeThread.map { KnowledgeSnapshot.workspaceDisplayName($0.cwd) } ?? ""
-        )
+        .navigationTitle("")
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    if let folder = state.activeThread?.cwd ?? state.allProjects.first?.id {
+                        state.createNewThread(in: folder)
+                    } else {
+                        state.addProjectFolder()
+                    }
+                } label: {
+                    Label("New Thread", systemImage: "square.and.pencil")
+                }
+                .help("New Thread (⌘N)")
+            }
+
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
                     Button {
