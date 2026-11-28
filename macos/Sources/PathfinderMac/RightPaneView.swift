@@ -79,26 +79,34 @@ private struct TabStartView: View {
             Text("Choose a tool for this tab, or click any citation or link in the thread.")
         } actions: {
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Button(action: onPickBrowser) {
-                        Label("Browser", systemImage: "globe")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        startButtons
                     }
-                    .buttonStyle(.bordered)
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button(action: onPickBrowser) {
+                                Label("Browser", systemImage: "globe")
+                            }
+                            .buttonStyle(.bordered)
 
-                    Button(action: onPickFiles) {
-                        Label("Files", systemImage: "folder")
-                    }
-                    .buttonStyle(.bordered)
+                            Button(action: onPickFiles) {
+                                Label("Files", systemImage: "folder")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        HStack(spacing: 8) {
+                            Button(action: onPickGraph) {
+                                Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                            }
+                            .buttonStyle(.bordered)
 
-                    Button(action: onPickGraph) {
-                        Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                            Button(action: onPickPlan) {
+                                Label("Plan", systemImage: "list.bullet.rectangle")
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
-                    .buttonStyle(.bordered)
-
-                    Button(action: onPickPlan) {
-                        Label("Plan", systemImage: "list.bullet.rectangle")
-                    }
-                    .buttonStyle(.bordered)
                 }
 
                 Button(action: onOpenFile) {
@@ -110,6 +118,29 @@ private struct TabStartView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var startButtons: some View {
+        Button(action: onPickBrowser) {
+            Label("Browser", systemImage: "globe")
+        }
+        .buttonStyle(.bordered)
+
+        Button(action: onPickFiles) {
+            Label("Files", systemImage: "folder")
+        }
+        .buttonStyle(.bordered)
+
+        Button(action: onPickGraph) {
+            Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+        }
+        .buttonStyle(.bordered)
+
+        Button(action: onPickPlan) {
+            Label("Plan", systemImage: "list.bullet.rectangle")
+        }
+        .buttonStyle(.bordered)
+    }
 }
 
 // MARK: - Safari-style macOS 27 Liquid Glass Tab Bar (hosted directly in NSToolbar)
@@ -117,9 +148,17 @@ private struct TabStartView: View {
 struct SafariTabBar: View {
     let tabs: [RightTabItem]
     let activeTabId: String?
+    let availableWidth: CGFloat
     let onSelect: (String) -> Void
     let onClose: (String) -> Void
     let onSwitchContent: (String, RightTabContent) -> Void
+
+    private var perTabWidth: CGFloat {
+        let count = max(1, tabs.count)
+        let separators = CGFloat(max(0, count - 1)) * 5
+        let ideal = (availableWidth - 4 - separators) / CGFloat(count)
+        return max(108, ideal)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -133,6 +172,7 @@ struct SafariTabBar: View {
                             SafariTabItemView(
                                 tab: tab,
                                 isActive: isActive,
+                                width: perTabWidth,
                                 onSelect: { onSelect(tab.id) },
                                 onClose: { onClose(tab.id) },
                                 onSwitchContent: { content in onSwitchContent(tab.id, content) }
@@ -149,7 +189,7 @@ struct SafariTabBar: View {
                     .padding(.horizontal, 2)
                 }
             }
-            .frame(maxWidth: 440, minHeight: 28, maxHeight: 28)
+            .frame(width: availableWidth, height: 28)
             .onChange(of: activeTabId) { _, newId in
                 if let newId {
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -164,6 +204,7 @@ struct SafariTabBar: View {
 private struct SafariTabItemView: View {
     let tab: RightTabItem
     let isActive: Bool
+    let width: CGFloat
     let onSelect: () -> Void
     let onClose: () -> Void
     let onSwitchContent: (RightTabContent) -> Void
@@ -185,7 +226,7 @@ private struct SafariTabItemView: View {
                 }
                 .padding(.leading, 22)
                 .padding(.trailing, 12)
-                .frame(minWidth: 96, maxWidth: 156, minHeight: 28, maxHeight: 28)
+                .frame(width: width, height: 28)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
