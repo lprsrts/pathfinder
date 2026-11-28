@@ -29,7 +29,7 @@ struct ThreadView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if thread.history.isEmpty && !state.isStreaming {
                 emptyStateView
             } else {
@@ -96,11 +96,11 @@ struct ThreadView: View {
                     }
                 }
             }
-
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             composerBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.mainBackground(scheme: colorScheme))
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "http" || url.scheme == "https" {
                 state.openURLInBrowser(url)
@@ -360,7 +360,7 @@ struct ThreadView: View {
                     .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
                 }
 
-                // Rounded composer card (drag-and-drop enabled)
+                // Native Liquid Glass floating composer card
                 VStack(alignment: .leading, spacing: 8) {
                     if !state.attachedFiles.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -373,30 +373,18 @@ struct ThreadView: View {
                     }
 
                     if isDropTargeted {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down.doc")
-                                .font(.system(size: 12, weight: .medium))
-                            Text("Drop files to attach")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.vertical, 2)
+                        Label("Drop files to attach", systemImage: "arrow.down.doc")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
                     }
 
-                    HStack(alignment: .bottom, spacing: 10) {
+                    HStack(alignment: .bottom, spacing: 8) {
                         Button {
                             state.pickAttachments()
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05),
-                                    in: Circle()
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .help("Attach files")
 
                         TextField(
@@ -405,7 +393,7 @@ struct ThreadView: View {
                             axis: .vertical
                         )
                         .textFieldStyle(.plain)
-                        .font(.system(size: 14))
+                        .font(.body)
                         .lineLimit(1...6)
                         .focused($isComposerFocused)
                         .padding(.vertical, 3)
@@ -416,36 +404,19 @@ struct ThreadView: View {
                         Button {
                             state.sendMessage()
                         } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(canSend ? Color.accentColor : Color.secondary.opacity(0.22))
-                                    .frame(width: 28, height: 28)
-                                Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
-                                    .font(.system(size: state.isStreaming ? 10 : 12.5, weight: .semibold))
-                                    .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.7))
-                            }
+                            Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
+                                .font(.system(size: state.isStreaming ? 10 : 12, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.small)
                         .disabled(!canSend)
                         .help(state.isStreaming ? "Streaming response" : "Send message")
                     }
                 }
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(composerSurfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(composerBorderColor, lineWidth: isDropTargeted ? 1.5 : 1)
-                )
-                .shadow(
-                    color: isComposerFocused
-                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10)
-                        : Color.black.opacity(colorScheme == .dark ? 0.18 : 0.04),
-                    radius: isComposerFocused ? 8 : 4,
-                    y: isComposerFocused ? 0 : 1
-                )
-                .animation(.easeOut(duration: 0.15), value: isComposerFocused)
-                .animation(.easeOut(duration: 0.15), value: isDropTargeted)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }

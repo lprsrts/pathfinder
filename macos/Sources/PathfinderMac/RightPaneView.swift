@@ -3,28 +3,40 @@ import SwiftUI
 
 struct RightPaneView: View {
     @Bindable var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
-            // Clean native tab strip (window toolbar owns `+` and `sidebar.right`)
+            // Stock macOS segmented Picker for open right-pane tabs + native close button
             if !state.openRightTabs.isEmpty {
-                HStack(spacing: 4) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(state.openRightTabs) { tab in
-                                RightTabPill(
-                                    tab: tab,
-                                    isActive: state.activeRightTabId == tab.id,
-                                    onSelect: { state.activeRightTabId = tab.id },
-                                    onClose: { state.closeRightTab(tab.id) }
-                                )
-                            }
+                HStack(spacing: 8) {
+                    Picker(
+                        "Open Panels",
+                        selection: Binding(
+                            get: { state.activeRightTabId ?? state.openRightTabs.first?.id ?? "" },
+                            set: { state.activeRightTabId = $0 }
+                        )
+                    ) {
+                        ForEach(state.openRightTabs) { tab in
+                            Label(tab.title, systemImage: tab.systemImage)
+                                .tag(tab.id)
                         }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if let activeId = state.activeRightTabId {
+                        Button {
+                            state.closeRightTab(activeId)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Close Tab")
+                    }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
                 Divider()
             }
@@ -62,146 +74,44 @@ struct RightPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.paneBackground(scheme: colorScheme))
     }
 
     private var emptyLauncher: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            launcherRow(
-                icon: "globe",
-                title: "Browser",
-                shortcut: "⌘B"
-            ) {
-                state.openRightTab(.browser(nil))
-            }
-            launcherRow(
-                icon: "folder",
-                title: "Files",
-                shortcut: "⌘⇧F"
-            ) {
-                state.openRightTab(.files)
-            }
-            launcherRow(
-                icon: "point.3.connected.trianglepath.dotted",
-                title: "Knowledge Graph",
-                shortcut: "⌘G"
-            ) {
-                state.openRightTab(.graph)
-            }
-            launcherRow(
-                icon: "list.bullet.rectangle",
-                title: "Plan & Map",
-                shortcut: "⌘P"
-            ) {
-                state.openRightTab(.plan)
-            }
-        }
-        .frame(maxWidth: 240)
-    }
-
-    private func launcherRow(
-        icon: String,
-        title: String,
-        shortcut: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        LauncherButtonRow(icon: icon, title: title, shortcut: shortcut, action: action)
-    }
-}
-
-private struct RightTabPill: View {
-    let tab: RightTabItem
-    let isActive: Bool
-    let onSelect: () -> Void
-    let onClose: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Button(action: onSelect) {
-                HStack(spacing: 5) {
-                    Image(systemName: tab.systemImage)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                    Text(tab.title)
-                        .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
-                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                        .lineLimit(1)
+        ContentUnavailableView {
+            Label("Side Panel", systemImage: "sidebar.right")
+        } description: {
+            Text("Open a tool here or click any citation or link in the thread.")
+        } actions: {
+            HStack(spacing: 8) {
+                Button {
+                    state.openRightTab(.browser(nil))
+                } label: {
+                    Label("Browser", systemImage: "globe")
                 }
+                .buttonStyle(.bordered)
+
+                Button {
+                    state.openRightTab(.files)
+                } label: {
+                    Label("Files", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    state.openRightTab(.graph)
+                } label: {
+                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    state.openRightTab(.plan)
+                } label: {
+                    Label("Plan", systemImage: "list.bullet.rectangle")
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.plain)
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 14, height: 14)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .opacity(isHovered || isActive ? 0.85 : 0.0)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 5)
-        .padding(.vertical, 4)
-        .background(
-            pillBackground,
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isActive ? Theme.hairline : Color.clear)
-        )
-        .onHover { isHovered = $0 }
-    }
-
-    private var pillBackground: Color {
-        if isActive {
-            return Theme.cardSurface(scheme: colorScheme)
-        }
-        if isHovered {
-            return Color.primary.opacity(0.06)
-        }
-        return .clear
-    }
-}
-
-private struct LauncherButtonRow: View {
-    let icon: String
-    let title: String
-    let shortcut: String
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                Text(title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary.opacity(0.9))
-                Spacer()
-                Text(shortcut)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                isHovered ? Color.primary.opacity(0.06) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
     }
 }
 
@@ -233,18 +143,16 @@ private struct FilesTabContainer: View {
 
 // MARK: - Knowledge Graph Tab
 
-/// Interactive DAG with compact scope toggle & inline floating concept inspector (no separate Inspector tab).
 private struct GraphTabContainer: View {
     @Bindable var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             DAGCanvasView(state: state)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Compact top-left scope & domain filter bar
-            HStack(spacing: 6) {
+            // Native Liquid Glass scope & domain filter bar
+            HStack(spacing: 8) {
                 Picker("Scope", selection: $state.graphAllWorkspaces) {
                     Text("This Project").tag(false)
                     Text("All (\(state.snapshot.concepts.count))").tag(true)
@@ -276,12 +184,11 @@ private struct GraphTabContainer: View {
                     .controlSize(.small)
                 }
             }
-            .padding(7)
-            .background(Theme.cardSurface(scheme: colorScheme).opacity(0.92), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline))
+            .padding(8)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .padding(12)
 
-            // Floating concept inspector card when a node is selected
+            // Native Liquid Glass floating concept inspector
             if state.selectedConcept != nil {
                 VStack(spacing: 0) {
                     HStack {
@@ -293,10 +200,9 @@ private struct GraphTabContainer: View {
                             state.selectedConceptId = nil
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .font(.caption2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
@@ -305,9 +211,7 @@ private struct GraphTabContainer: View {
                     ConceptInspectorView(state: state)
                 }
                 .frame(width: 280, height: 320)
-                .background(Theme.cardSurface(scheme: colorScheme), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
-                .shadow(color: .black.opacity(0.24), radius: 14, y: 5)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .padding(14)
             }
@@ -319,29 +223,18 @@ private struct GraphTabContainer: View {
 
 private struct PlanPaneView: View {
     @Bindable var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if let thread = state.activeThread, !thread.parts.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let goal = thread.goal, !goal.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Goal")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(goal)
-                                .font(.callout)
-                        }
-                        Rectangle()
-                            .fill(Theme.hairline)
-                            .frame(height: 1)
+            List {
+                if let goal = thread.goal, !goal.isEmpty {
+                    Section("Goal") {
+                        Text(goal)
+                            .font(.callout)
                     }
+                }
 
-                    Text("Parts (\(thread.parts.count))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
+                Section("Parts (\(thread.parts.count))") {
                     ForEach(Array(thread.parts.enumerated()), id: \.element.id) { idx, part in
                         let isActive = thread.activePartId == part.id
                         VStack(alignment: .leading, spacing: 6) {
@@ -350,7 +243,7 @@ private struct PlanPaneView: View {
                                     .font(.callout.monospaced())
                                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                                 Text("\(idx + 1). \(part.title)")
-                                    .font(.callout.weight(isActive ? .semibold : .medium))
+                                    .font(.callout.weight(isActive ? .semibold : .regular))
                                 Spacer()
                             }
                             if !part.note.isEmpty {
@@ -370,20 +263,11 @@ private struct PlanPaneView: View {
                                 }
                             }
                         }
-                        .padding(10)
-                        .background(
-                            isActive ? Color.accentColor.opacity(0.08) : Theme.cardSurface(scheme: colorScheme),
-                            in: RoundedRectangle(cornerRadius: 10)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(isActive ? Color.accentColor.opacity(0.35) : Theme.hairline)
-                        )
+                        .padding(.vertical, 2)
                     }
                 }
-                .padding(14)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .listStyle(.inset)
         } else {
             ContentUnavailableView(
                 "No Plan Yet",
