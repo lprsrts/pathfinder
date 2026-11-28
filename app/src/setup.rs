@@ -3,8 +3,8 @@
 //! Cleanly and idempotently wires Pathfinder's MCP server (`pathfinder mcp`),
 //! session-gated lifecycle hooks (`pathfinder hook <harness>`), and canonical
 //! Agent Skill (`skills/pathfinder/SKILL.md`) across:
-//! Claude Code, Antigravity, OpenAI Codex CLI, Cursor, Gemini CLI, OpenCode,
-//! and Pi.
+//! Claude Code, Claude Desktop (Cowork / Code), Antigravity IDE, OpenAI Codex
+//! CLI & Desktop app, Cursor, Gemini CLI, OpenCode (CLI & Desktop), and Pi.
 //!
 //! Existing unrelated keys and formatting in user/project configuration files
 //! are preserved; `--dry-run` previews changes without modifying disk, and
@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::paths;
 
 const SETUP_USAGE: &str = "Usage:
-  pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all> \\
+  pathfinder setup <claude|claude-desktop|antigravity|codex|gemini|cursor|opencode|pi|all> \\
                    [--scope user|project] [--uninstall] [--dry-run]";
 
 /// Minimal self-contained fallback `SKILL.md` used when `pathfinder setup` runs
@@ -97,6 +97,7 @@ pathfinder tool --list
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Claude,
+    ClaudeDesktop,
     Antigravity,
     Codex,
     Gemini,
@@ -110,6 +111,7 @@ impl Target {
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Ok(Self::Claude),
+            "claude-desktop" | "claudedesktop" => Ok(Self::ClaudeDesktop),
             "antigravity" | "agy" => Ok(Self::Antigravity),
             "codex" => Ok(Self::Codex),
             "gemini" | "gemini-cli" => Ok(Self::Gemini),
@@ -125,6 +127,7 @@ impl Target {
         match self {
             Self::All => vec![
                 Self::Claude,
+                Self::ClaudeDesktop,
                 Self::Antigravity,
                 Self::Codex,
                 Self::Gemini,
@@ -139,6 +142,7 @@ impl Target {
     pub fn label(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
+            Self::ClaudeDesktop => "Claude Desktop",
             Self::Antigravity => "Antigravity",
             Self::Codex => "OpenAI Codex CLI",
             Self::Gemini => "Gemini CLI",
@@ -179,6 +183,7 @@ pub struct SetupEnv {
     pub home: PathBuf,
     pub cwd: PathBuf,
     pub binary: String,
+    pub gui_binary: String,
     pub skill_source: Option<PathBuf>,
     pub logo_source: Option<PathBuf>,
     pub claude_config_dir: Option<PathBuf>,
@@ -186,6 +191,7 @@ pub struct SetupEnv {
     pub pi_agent_dir: Option<PathBuf>,
     pub xdg_config_home: Option<PathBuf>,
     pub gemini_cli_home: Option<PathBuf>,
+    pub appdata: Option<PathBuf>,
 }
 
 impl SetupEnv {
@@ -193,12 +199,14 @@ impl SetupEnv {
         let home = paths::home().context("cannot determine home directory (set HOME)")?;
         let cwd = env::current_dir().context("cannot determine current directory")?;
         let binary = resolve_binary();
+        let gui_binary = resolve_gui_binary(&home);
         let skill_source = find_skill_source(&cwd);
         let logo_source = find_logo_source(&cwd);
         Ok(Self {
             home,
             cwd,
             binary,
+            gui_binary,
             skill_source,
             logo_source,
             claude_config_dir: non_empty_env_path("CLAUDE_CONFIG_DIR"),
@@ -206,6 +214,7 @@ impl SetupEnv {
             pi_agent_dir: non_empty_env_path("PI_CODING_AGENT_DIR"),
             xdg_config_home: non_empty_env_path("XDG_CONFIG_HOME"),
             gemini_cli_home: non_empty_env_path("GEMINI_CLI_HOME"),
+            appdata: non_empty_env_path("APPDATA"),
         })
     }
 }
@@ -294,6 +303,7 @@ pub fn execute(env: &SetupEnv, opts: &SetupOptions) -> Result<Vec<TargetReport>>
     for target in opts.target.expand() {
         let report = match target {
             Target::Claude => setup_claude(env, opts)?,
+            Target::ClaudeDesktop => setup_claude_desktop(env, opts)?,
             Target::Antigravity => setup_antigravity(env, opts)?,
             Target::Codex => setup_codex(env, opts)?,
             Target::Gemini => setup_gemini(env, opts)?,
@@ -431,6 +441,69 @@ fn setup_claude(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     })
 }
 
+fn claude_desktop_config_path(env: &SetupEnv) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        env.home
+            .join("Library")
+            .join("Application Support")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        env.appdata
+            .clone()
+            .unwrap_or_else(|| env.home.join("AppData").join("Roaming"))
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        env.xdg_config_home
+            .clone()
+            .unwrap_or_else(|| env.home.join(".config"))
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+}
+
+fn setup_claude_desktop(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
+    if opts.scope == Scope::Project {
+        return Ok(TargetReport {
+            target: Target::ClaudeDesktop,
+            actions: Vec::new(),
+            next_steps: vec![
+                "Claude Desktop only supports user-scoped configuration (`--scope user`); skipped for project scope."
+                    .into(),
+            ],
+        });
+    }
+
+    let cfg_path = claude_desktop_config_path(env);
+    let actions = vec![update_json_file(&cfg_path, opts.dry_run, |root| {
+        if opts.uninstall {
+            remove_mcp_server(root, "mcpServers", "pathfinder");
+        } else {
+            upsert_mcp_server(root, "mcpServers", "pathfinder", &env.gui_binary);
+        }
+    })?];
+
+    let next_steps = if opts.uninstall {
+        vec!["Quit and reopen Claude Desktop to unload the Pathfinder MCP server.".into()]
+    } else {
+        vec![
+            "Quit and reopen Claude Desktop (Cowork / Code) to activate the Pathfinder MCP server."
+                .into(),
+        ]
+    };
+    Ok(TargetReport {
+        target: Target::ClaudeDesktop,
+        actions,
+        next_steps,
+    })
+}
+
 fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     // NEVER touch `~/.gemini/config/config.json`: Antigravity discovers plugin
     // bundles automatically under `~/.gemini/config/plugins/<name>/` (user) or
@@ -483,10 +556,15 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
         obj.insert("logo".into(), json!("assets/logo.png"));
     }
 
+    let binary = match opts.scope {
+        Scope::User => &env.gui_binary,
+        Scope::Project => &env.binary,
+    };
+
     let mcp_config = json!({
         "mcpServers": {
             "pathfinder": {
-                "command": env.binary,
+                "command": binary,
                 "args": ["mcp"]
             }
         }
@@ -500,7 +578,7 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
                     "hooks": [
                         {
                             "type": "command",
-                            "command": hook_command(&env.binary, "antigravity", "PreToolUse")
+                            "command": hook_command(binary, "antigravity", "PreToolUse")
                         }
                     ]
                 }
@@ -511,7 +589,7 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
                     "hooks": [
                         {
                             "type": "command",
-                            "command": hook_command(&env.binary, "antigravity", "PostToolUse")
+                            "command": hook_command(binary, "antigravity", "PostToolUse")
                         }
                     ]
                 }
@@ -519,7 +597,7 @@ fn setup_antigravity(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport
             "PreInvocation": [
                 {
                     "type": "command",
-                    "command": hook_command(&env.binary, "antigravity", "PreInvocation")
+                    "command": hook_command(binary, "antigravity", "PreInvocation")
                 }
             ]
         }
@@ -650,20 +728,25 @@ fn setup_cursor(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     let hooks_path = base.join("hooks.json");
     let skill_dir = base.join("skills").join("pathfinder");
 
+    let binary = match opts.scope {
+        Scope::User => &env.gui_binary,
+        Scope::Project => &env.binary,
+    };
+
     let mut actions = Vec::new();
     actions.push(update_json_file(&mcp_path, opts.dry_run, |root| {
         if opts.uninstall {
             remove_mcp_server(root, "mcpServers", "pathfinder");
         } else {
-            upsert_mcp_server(root, "mcpServers", "pathfinder", &env.binary);
+            upsert_mcp_server(root, "mcpServers", "pathfinder", binary);
         }
     })?);
 
-    let pre_tool = hook_command(&env.binary, "cursor", "preToolUse");
-    let pre_shell = hook_command(&env.binary, "cursor", "beforeShellExecution");
-    let pre_read = hook_command(&env.binary, "cursor", "beforeReadFile");
-    let post_edit = hook_command(&env.binary, "cursor", "afterFileEdit");
-    let pre_prompt = hook_command(&env.binary, "cursor", "beforeSubmitPrompt");
+    let pre_tool = hook_command(binary, "cursor", "preToolUse");
+    let pre_shell = hook_command(binary, "cursor", "beforeShellExecution");
+    let pre_read = hook_command(binary, "cursor", "beforeReadFile");
+    let post_edit = hook_command(binary, "cursor", "afterFileEdit");
+    let pre_prompt = hook_command(binary, "cursor", "beforeSubmitPrompt");
 
     actions.push(update_json_file(&hooks_path, opts.dry_run, |root| {
         let events = [
@@ -1337,6 +1420,39 @@ fn resolve_binary() -> String {
         .unwrap_or_else(|| "pathfinder".into())
 }
 
+/// Resolves an absolute path to the `pathfinder` executable for GUI desktop apps
+/// (such as Claude Desktop, Antigravity IDE, and Cursor on macOS) that do not
+/// inherit interactive shell `PATH` entries like `~/.local/bin`.
+fn resolve_gui_binary(home: &Path) -> String {
+    let bin_name = if cfg!(windows) {
+        "pathfinder.exe"
+    } else {
+        "pathfinder"
+    };
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                let abs = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    env::current_dir()
+                        .map(|cwd| cwd.join(&candidate))
+                        .unwrap_or(candidate)
+                };
+                return dunce::simplified(&abs).to_string_lossy().to_string();
+            }
+        }
+    }
+    let local_bin = home.join(".local").join("bin").join(bin_name);
+    if local_bin.is_file() {
+        return dunce::simplified(&local_bin).to_string_lossy().to_string();
+    }
+    env::current_exe()
+        .map(|p| dunce::simplified(&p).to_string_lossy().to_string())
+        .unwrap_or_else(|_| "pathfinder".into())
+}
+
 fn find_skill_source(cwd: &Path) -> Option<PathBuf> {
     let mut candidates = vec![cwd.join("skills").join("pathfinder")];
     if let Ok(exe) = env::current_exe() {
@@ -1410,6 +1526,7 @@ mod tests {
                     home,
                     cwd,
                     binary: "pathfinder".into(),
+                    gui_binary: "/usr/local/bin/pathfinder".into(),
                     skill_source: Some(skill_src),
                     logo_source: None,
                     claude_config_dir: None,
@@ -1417,6 +1534,7 @@ mod tests {
                     pi_agent_dir: None,
                     xdg_config_home: None,
                     gemini_cli_home: None,
+                    appdata: None,
                 },
             }
         }
@@ -1438,7 +1556,7 @@ mod tests {
             dry_run: true,
         };
         let reports = execute(&fx.env, &opts).unwrap();
-        assert_eq!(reports.len(), 7);
+        assert_eq!(reports.len(), 8);
         let rendered = render_reports(&reports, &opts);
         assert!(rendered.contains("[dry-run]"));
         assert!(rendered.contains("would write"));
@@ -1643,7 +1761,18 @@ mod tests {
             dry_run: false,
         };
         let reports = execute(&fx.env, &install).unwrap();
-        assert_eq!(reports.len(), 7);
+        assert_eq!(reports.len(), 8);
+        let cd_report = reports
+            .iter()
+            .find(|r| r.target == Target::ClaudeDesktop)
+            .unwrap();
+        assert!(cd_report.actions.is_empty());
+        assert!(
+            cd_report
+                .next_steps
+                .iter()
+                .any(|s| s.contains("user-scoped"))
+        );
 
         // Spot-check OpenCode's distinct `mcp` local command-array schema.
         let oc: Value =
@@ -1979,5 +2108,200 @@ mod tests {
         )
         .unwrap();
         assert!(!bundle.exists());
+    }
+
+    #[test]
+    fn claude_desktop_install_preserves_keys_uses_gui_binary_is_idempotent_and_uninstalls() {
+        let fx = SetupFixture::new();
+        let cfg_path = claude_desktop_config_path(&fx.env);
+        fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        let initial = serde_json::to_string_pretty(&json!({
+            "coworkUserFilesPath": "/Users/test/Documents/Cowork",
+            "preferences": {
+                "quickEntryShortcut": "off"
+            },
+            "mcpServers": {
+                "other": {
+                    "command": "/opt/homebrew/bin/other-mcp",
+                    "args": ["serve"]
+                }
+            }
+        }))
+        .unwrap();
+        fs::write(&cfg_path, format!("{initial}\n")).unwrap();
+
+        // Dry-run previews write without touching the existing config file.
+        let dry_run = SetupOptions {
+            target: Target::ClaudeDesktop,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: true,
+        };
+        let dry_reports = execute(&fx.env, &dry_run).unwrap();
+        assert_eq!(dry_reports.len(), 1);
+        assert_eq!(dry_reports[0].actions[0].kind, ActionKind::Write);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), format!("{initial}\n"));
+
+        // Install merges only mcpServers.pathfinder with the absolute gui_binary.
+        let install = SetupOptions {
+            dry_run: false,
+            ..dry_run
+        };
+        execute(&fx.env, &install).unwrap();
+
+        let v: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(v["coworkUserFilesPath"], "/Users/test/Documents/Cowork");
+        assert_eq!(v["preferences"]["quickEntryShortcut"], "off");
+        assert_eq!(
+            v["mcpServers"]["other"]["command"],
+            "/opt/homebrew/bin/other-mcp"
+        );
+        assert_eq!(
+            v["mcpServers"]["pathfinder"]["command"],
+            "/usr/local/bin/pathfinder"
+        );
+        assert_eq!(v["mcpServers"]["pathfinder"]["args"], json!(["mcp"]));
+
+        // Second install is idempotent.
+        let second = execute(&fx.env, &install).unwrap();
+        assert!(
+            second[0]
+                .actions
+                .iter()
+                .all(|a| a.kind == ActionKind::Unchanged)
+        );
+
+        // Uninstall removes only mcpServers.pathfinder and preserves all other keys.
+        let uninstall = SetupOptions {
+            uninstall: true,
+            ..install
+        };
+        execute(&fx.env, &uninstall).unwrap();
+
+        let v_after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            v_after["coworkUserFilesPath"],
+            "/Users/test/Documents/Cowork"
+        );
+        assert_eq!(v_after["preferences"]["quickEntryShortcut"], "off");
+        assert!(v_after["mcpServers"]["other"].is_object());
+        assert!(v_after["mcpServers"].get("pathfinder").is_none());
+    }
+
+    #[test]
+    fn claude_desktop_project_scope_is_clean_noop() {
+        let fx = SetupFixture::new();
+        for uninstall in [false, true] {
+            let opts = SetupOptions {
+                target: Target::ClaudeDesktop,
+                scope: Scope::Project,
+                uninstall,
+                dry_run: false,
+            };
+            let reports = execute(&fx.env, &opts).unwrap();
+            assert_eq!(reports.len(), 1);
+            assert!(reports[0].actions.is_empty());
+            assert!(
+                reports[0]
+                    .next_steps
+                    .iter()
+                    .any(|s| s.contains("user-scoped"))
+            );
+        }
+        assert_eq!(fs::read_dir(&fx.env.home).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&fx.env.cwd).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn gui_desktop_targets_use_absolute_gui_binary_in_user_scope_and_portable_binary_in_project_scope() {
+        let fx = SetupFixture::new();
+
+        // Antigravity user scope uses gui_binary; project scope uses binary.
+        execute(
+            &fx.env,
+            &SetupOptions {
+                target: Target::Antigravity,
+                scope: Scope::User,
+                uninstall: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        let agy_user_mcp: Value = serde_json::from_str(
+            &fs::read_to_string(
+                fx.env
+                    .home
+                    .join(".gemini/config/plugins/pathfinder/mcp_config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_user_mcp["mcpServers"]["pathfinder"]["command"],
+            "/usr/local/bin/pathfinder"
+        );
+
+        execute(
+            &fx.env,
+            &SetupOptions {
+                target: Target::Antigravity,
+                scope: Scope::Project,
+                uninstall: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        let agy_proj_mcp: Value = serde_json::from_str(
+            &fs::read_to_string(
+                fx.env
+                    .cwd
+                    .join(".agents/plugins/pathfinder/mcp_config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_proj_mcp["mcpServers"]["pathfinder"]["command"],
+            "pathfinder"
+        );
+
+        // Cursor user scope uses gui_binary; project scope uses binary.
+        execute(
+            &fx.env,
+            &SetupOptions {
+                target: Target::Cursor,
+                scope: Scope::User,
+                uninstall: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        let cursor_user_mcp: Value = serde_json::from_str(
+            &fs::read_to_string(fx.env.home.join(".cursor/mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cursor_user_mcp["mcpServers"]["pathfinder"]["command"],
+            "/usr/local/bin/pathfinder"
+        );
+
+        execute(
+            &fx.env,
+            &SetupOptions {
+                target: Target::Cursor,
+                scope: Scope::Project,
+                uninstall: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        let cursor_proj_mcp: Value = serde_json::from_str(
+            &fs::read_to_string(fx.env.cwd.join(".cursor/mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cursor_proj_mcp["mcpServers"]["pathfinder"]["command"],
+            "pathfinder"
+        );
     }
 }

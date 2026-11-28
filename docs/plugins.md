@@ -1,6 +1,6 @@
 # Using Pathfinder in Other Agent Harnesses
 
-Pathfinder runs standalone in your terminal (`pathfinder`), and it also ships as a cross-harness **Agent Skill** and **plugin bundle** so you can use it inside Claude Code, Antigravity, OpenAI Codex CLI, Cursor, Gemini CLI, OpenCode, and Pi.
+Pathfinder runs standalone in your terminal (`pathfinder`), and it also ships as a cross-harness **Agent Skill** and **plugin bundle** so you can use it inside Claude Code, Claude Desktop (Cowork / Code), Antigravity IDE, OpenAI Codex (CLI & Desktop app), Cursor, Gemini CLI, OpenCode (CLI & Desktop), and Pi.
 
 Pathfinder is for general work — code, papers, documents, study, analysis, and plans — not only coding.
 
@@ -34,15 +34,15 @@ npx skills add lprsrts/pathfinder
 Wire MCP, session-gated hooks, and skills automatically for one or all harnesses:
 
 ```sh
-pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
+pathfinder setup <claude|claude-desktop|antigravity|codex|gemini|cursor|opencode|pi|all>
 # Optional flags: --scope user|project, --dry-run, --uninstall
 ```
 
-User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, and `GEMINI_CLI_HOME` when set.
+User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, and `APPDATA` (Windows) when set. For GUI desktop apps that do not inherit interactive shell `PATH` entries like `~/.local/bin` (Claude Desktop, Antigravity IDE, and Cursor), user-scope setup writes the resolved absolute path to the `pathfinder` binary.
 
 ## Per-harness installation
 
-Each harness also has an isolated, self-contained bundle under `plugins/<harness>/` generated from the single canonical skill at `skills/pathfinder/`:
+Each CLI harness also has an isolated, self-contained bundle under `plugins/<harness>/` generated from the single canonical skill at `skills/pathfinder/`:
 
 ### Claude Code
 - **Marketplace:**
@@ -53,21 +53,29 @@ Each harness also has an isolated, self-contained bundle under `plugins/<harness
 - **Local dev:** `claude --plugin-dir ./plugins/claude`
 - **Automated setup:** `pathfinder setup claude`
 
-### Antigravity
-- **Automated setup:** `pathfinder setup antigravity` (installs into `~/.gemini/config/plugins/pathfinder/` without editing `config.json`).
+### Claude Desktop (Cowork / Code)
+- **Automated setup:** `pathfinder setup claude-desktop` (user-scoped only; included in `pathfinder setup all` and skipped cleanly for `--scope project`).
+- **Config location:**
+  - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+  - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+  - Linux: `$XDG_CONFIG_HOME/Claude/claude_desktop_config.json` (fallback `~/.config/Claude/claude_desktop_config.json`)
+- Merges only `mcpServers.pathfinder` using the resolved absolute `pathfinder` binary path while preserving existing keys (such as `coworkUserFilesPath`, `preferences`, and other MCP servers).
+
+### Antigravity (IDE & CLI)
+- **Automated setup:** `pathfinder setup antigravity` (installs into `~/.gemini/config/plugins/pathfinder/` without editing `config.json`, covering both Antigravity IDE and CLI).
 - **Manual:** Copy or link `plugins/antigravity/` into `~/.gemini/config/plugins/pathfinder/`, or point `.agents/plugins.json` at `plugins/antigravity/`.
 
-### OpenAI Codex CLI
+### OpenAI Codex (CLI & Desktop app)
 - **Marketplace:**
   ```sh
   codex plugin marketplace add https://github.com/lprsrts/pathfinder
   ```
   Then enable `pathfinder` in `/plugins` and approve its hooks in `/hooks`.
-- **Automated setup:** `pathfinder setup codex`
+- **Automated setup:** `pathfinder setup codex` (the Codex Desktop app shares `$CODEX_HOME/config.toml`, `$CODEX_HOME/hooks.json`, and `~/.agents/skills/pathfinder` with Codex CLI, so this covers both).
 
 ### Cursor
 - **Marketplace / repo:** Point Cursor at `.cursor-plugin/marketplace.json` (which indexes `./plugins/cursor`), or copy `plugins/cursor/{mcp.json,hooks/hooks.json}` and `skills/pathfinder/`.
-- **Automated setup:** `pathfinder setup cursor`
+- **Automated setup:** `pathfinder setup cursor` (installs into `~/.cursor/{mcp.json,hooks.json,skills/pathfinder}` for the Cursor desktop app).
 
 ### Gemini CLI
 - **Extension install (from local checkout):**
@@ -76,8 +84,8 @@ Each harness also has an isolated, self-contained bundle under `plugins/<harness
   ```
 - **Automated setup:** `pathfinder setup gemini`
 
-### OpenCode
-- **Automated setup:** `pathfinder setup opencode`
+### OpenCode (CLI & Desktop)
+- **Automated setup:** `pathfinder setup opencode` (OpenCode Desktop shares `$XDG_CONFIG_HOME/opencode/opencode.json` — fallback `~/.config/opencode/opencode.json` — and skills with OpenCode CLI/TUI, so this covers both).
 - **Manual:** Merge `plugins/opencode/opencode.json` into your `opencode.json`, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` (or `~/.config/opencode/plugins/`), and install the skill (`npx skills add lprsrts/pathfinder`).
 
 ### Pi (`pi-coding-agent`)
