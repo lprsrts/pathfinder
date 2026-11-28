@@ -7,86 +7,27 @@ struct RightPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Unified 38px top bar: inline tab strip + `+` menu + single right-pane toggle on far right
-            HStack(spacing: 4) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 3) {
-                        ForEach(state.openRightTabs) { tab in
-                            RightTabPill(
-                                tab: tab,
-                                isActive: state.activeRightTabId == tab.id,
-                                onSelect: { state.activeRightTabId = tab.id },
-                                onClose: { state.closeRightTab(tab.id) }
-                            )
+            // Clean native tab strip (window toolbar owns `+` and `sidebar.right`)
+            if !state.openRightTabs.isEmpty {
+                HStack(spacing: 4) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(state.openRightTabs) { tab in
+                                RightTabPill(
+                                    tab: tab,
+                                    isActive: state.activeRightTabId == tab.id,
+                                    onSelect: { state.activeRightTabId = tab.id },
+                                    onClose: { state.closeRightTab(tab.id) }
+                                )
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
 
-                Spacer(minLength: 4)
-
-                Menu {
-                    Button {
-                        state.openRightTab(.browser(nil))
-                    } label: {
-                        Label("Browser", systemImage: "globe")
-                    }
-                    Button {
-                        state.openRightTab(.files)
-                    } label: {
-                        Label("Files", systemImage: "folder")
-                    }
-                    Button {
-                        state.openRightTab(.graph)
-                    } label: {
-                        Label("Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                    }
-                    Button {
-                        state.openRightTab(.plan)
-                    } label: {
-                        Label("Plan & Map", systemImage: "list.bullet.rectangle")
-                    }
-                    Divider()
-                    Button {
-                        state.openFilePickerForSource()
-                    } label: {
-                        Label("Open File…", systemImage: "doc.text")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Open panel")
-
-                Button {
-                    state.isRightPaneVisible = false
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Hide Side Pane (⌘\\)")
+                Divider()
             }
-            .padding(.horizontal, 10)
-            .frame(height: Theme.topBarHeight)
-            .background(
-                ZStack {
-                    Theme.paneBackground(scheme: colorScheme)
-                    WindowDragArea()
-                }
-            )
-
-            Rectangle()
-                .fill(Theme.hairline)
-                .frame(height: 1)
 
             // Keep all open tabs alive in a ZStack so switching tabs never reloads
             // WKWebView pages, PDFView documents/scroll positions, or code viewers.
@@ -221,7 +162,7 @@ private struct RightTabPill: View {
             return Theme.cardSurface(scheme: colorScheme)
         }
         if isHovered {
-            return Theme.hoverRowBackground(scheme: colorScheme)
+            return Color.primary.opacity(0.06)
         }
         return .clear
     }
@@ -254,7 +195,7 @@ private struct LauncherButtonRow: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
-                isHovered ? Theme.hoverRowBackground(scheme: colorScheme) : Color.clear,
+                isHovered ? Color.primary.opacity(0.06) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 7)
             )
             .contentShape(Rectangle())

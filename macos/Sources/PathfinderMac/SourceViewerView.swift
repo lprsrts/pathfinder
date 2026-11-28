@@ -244,83 +244,110 @@ private struct ImageSourceView: View {
     }
 }
 
-// MARK: - Line-Numbered Native Code/Text Viewer
+// MARK: - Native AppKit NSTextView Code/Text Viewer (with native ⌘F Find Bar & selection)
 
-private struct CodeSourceView: View {
+private struct CodeSourceView: NSViewRepresentable {
     let url: URL
     let startLine: Int?
     let endLine: Int?
 
-    @State private var lines: [String] = []
-    @State private var loadError: String?
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
-    var body: some View {
-        Group {
-            if let loadError {
-                ContentUnavailableView("Cannot Read File", systemImage: "exclamationmark.triangle", description: Text(loadError))
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView([.vertical, .horizontal]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                                let lineNo = idx + 1
-                                let highlighted = isHighlighted(lineNo)
-                                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    Text("\(lineNo)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(highlighted ? Color.accentColor : Color.secondary.opacity(0.45))
-                                        .frame(width: 40, alignment: .trailing)
-                                    Text(line.isEmpty ? " " : line)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .textSelection(.enabled)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 1.5)
-                                .background(highlighted ? Color.accentColor.opacity(0.14) : Color.clear)
-                                .id(lineNo)
-                            }
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = NSColor.textBackgroundColor
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+        textView.isHorizontallyResizable = true
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.backgroundColor = NSColor.textBackgroundColor
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+
+        scrollView.documentView = textView
+        loadContent(into: textView, coordinator: context.coordinator)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if context.coordinator.lastURL != url
+            || context.coordinator.lastStartLine != startLine
+            || context.coordinator.lastEndLine != endLine
+        {
+            loadContent(into: textView, coordinator: context.coordinator)
+        }
+    }
+
+    private func loadContent(into textView: NSTextView, coordinator: Coordinator) {
+        coordinator.lastURL = url
+        coordinator.lastStartLine = startLine
+        coordinator.lastEndLine = endLine
+
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let gutterAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let codeAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.labelColor,
+        ]
+        let highlightBg = NSColor.controlAccentColor.withAlphaComponent(0.16)
+
+        let attributed = NSMutableAttributedString()
+        var targetRange: NSRange?
+
+        do {
+            let lines = try SourceContentCache.shared.lines(for: url)
+            let digits = max(3, String(lines.count).count)
+            for (idx, line) in lines.enumerated() {
+                let lineNo = idx + 1
+                let lineStartOffset = attributed.length
+                let numStr = String(format: "%\(digits)d  ", lineNo)
+                attributed.append(NSAttributedString(string: numStr, attributes: gutterAttrs))
+                attributed.append(NSAttributedString(string: line + (idx + 1 < lines.count ? "\n" : ""), attributes: codeAttrs))
+                let lineRange = NSRange(location: lineStartOffset, length: attributed.length - lineStartOffset)
+
+                if let s = startLine {
+                    let e = endLine ?? s
+                    if lineNo >= s && lineNo <= e {
+                        attributed.addAttribute(.backgroundColor, value: highlightBg, range: lineRange)
+                        if lineNo == s {
+                            targetRange = lineRange
                         }
-                        .padding(.vertical, 10)
-                    }
-                    .onAppear {
-                        loadFile()
-                        scrollToTarget(proxy)
-                    }
-                    .onChange(of: url) { _, _ in
-                        loadFile()
-                        scrollToTarget(proxy)
-                    }
-                    .onChange(of: startLine) { _, _ in
-                        scrollToTarget(proxy)
                     }
                 }
             }
-        }
-    }
-
-    private func isHighlighted(_ lineNo: Int) -> Bool {
-        guard let s = startLine else { return false }
-        let e = endLine ?? s
-        return lineNo >= s && lineNo <= e
-    }
-
-    private func loadFile() {
-        do {
-            lines = try SourceContentCache.shared.lines(for: url)
-            loadError = nil
         } catch {
-            lines = []
-            loadError = error.localizedDescription
+            attributed.append(NSAttributedString(string: "Cannot read file: \(error.localizedDescription)", attributes: codeAttrs))
         }
-    }
 
-    private func scrollToTarget(_ proxy: ScrollViewProxy) {
-        guard let s = startLine else { return }
-        DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(max(1, s), anchor: .center)
+        textView.textStorage?.setAttributedString(attributed)
+        if let targetRange {
+            DispatchQueue.main.async {
+                textView.scrollRangeToVisible(targetRange)
             }
         }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var lastURL: URL?
+        var lastStartLine: Int?
+        var lastEndLine: Int?
     }
 }

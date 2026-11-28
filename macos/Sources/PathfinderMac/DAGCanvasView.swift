@@ -338,44 +338,45 @@ struct DAGCanvasView: View {
     // MARK: - Floating HUD
 
     private func hudOverlay(viewport: CGSize, layout: DAGLayout) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                state.zoomOut()
-            } label: {
-                Image(systemName: "minus")
-                    .frame(width: 22, height: 22)
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    state.zoomOut()
+                } label: {
+                    Image(systemName: "minus")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .help("Zoom Out (⌘-)")
+
+                Text("\(Int(round(state.zoom * 100)))%")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .frame(width: 40)
+
+                Button {
+                    state.zoomIn()
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .help("Zoom In (⌘+)")
+
+                Divider().frame(height: 14)
+
+                Button {
+                    fitToView(in: viewport, layout: layout)
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .help("Fit Graph to Window (⌘0)")
             }
-            .buttonStyle(.borderless)
-            .help("Zoom Out (⌘-)")
-
-            Text("\(Int(round(state.zoom * 100)))%")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .frame(width: 40)
-
-            Button {
-                state.zoomIn()
-            } label: {
-                Image(systemName: "plus")
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .help("Zoom In (⌘+)")
-
-            Divider().frame(height: 14)
-
-            Button {
-                fitToView(in: viewport, layout: layout)
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .help("Fit Graph to Window (⌘0)")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .glassEffect(.regular, in: .capsule)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
     }
 }
 

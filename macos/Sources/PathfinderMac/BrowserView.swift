@@ -50,18 +50,8 @@ struct BrowserView: View {
                 .foregroundStyle(.secondary)
 
                 TextField("Type a URL", text: $urlText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Theme.elevatedSurface(scheme: colorScheme),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Theme.hairline, lineWidth: 1)
-                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
                     .onSubmit {
                         navigateToTypedURL()
                     }
