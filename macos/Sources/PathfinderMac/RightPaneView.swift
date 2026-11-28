@@ -6,20 +6,28 @@ struct RightPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Safari-style macOS 27 Liquid Glass tab strip:
-            // equal-width tabs, vertical hairlines between inactive tabs,
-            // Liquid Glass capsule on the active tab, hover-revealed leading close button.
-            if !state.openRightTabs.isEmpty {
-                SafariTabBar(
-                    tabs: state.openRightTabs,
-                    activeTabId: state.activeRightTabId,
-                    onSelect: { state.activeRightTabId = $0 },
-                    onClose: { state.closeRightTab($0) }
-                )
-                .padding(.horizontal, 8)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+            // Safari-style macOS 27 Liquid Glass tab strip aligned on the same row
+            // as the floating + and sidebar.right toolbar buttons (52pt toolbar height).
+            HStack(spacing: 0) {
+                if !state.openRightTabs.isEmpty {
+                    SafariTabBar(
+                        tabs: state.openRightTabs,
+                        activeTabId: state.activeRightTabId,
+                        onSelect: { state.activeRightTabId = $0 },
+                        onClose: { state.closeRightTab($0) },
+                        onSwitchContent: { tabId, content in
+                            state.setTabContent(id: tabId, content)
+                        }
+                    )
+                } else {
+                    Spacer()
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 92)
+            .frame(height: 52)
 
+            if !state.openRightTabs.isEmpty {
                 Divider()
             }
 
@@ -27,21 +35,38 @@ struct RightPaneView: View {
             // WebView pages, PDFView documents/scroll positions, or code viewers.
             ZStack {
                 if state.openRightTabs.isEmpty {
-                    emptyLauncher
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    TabStartView(
+                        onPickBrowser: { state.openRightTab(.browser(nil)) },
+                        onPickFiles: { state.openRightTab(.file(nil, showTree: true)) },
+                        onPickGraph: { state.openRightTab(.graph) },
+                        onPickPlan: { state.openRightTab(.plan) },
+                        onOpenFile: { state.openFilePickerForSource() }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ForEach(state.openRightTabs) { tab in
                         let isActive = state.activeRightTabId == tab.id
                         Group {
-                            switch tab {
-                            case .browser(let id, let url):
+                            switch tab.content {
+                            case .newTab:
+                                TabStartView(
+                                    onPickBrowser: { state.setTabContent(id: tab.id, .browser(nil)) },
+                                    onPickFiles: { state.setTabContent(id: tab.id, .file(nil, showTree: true)) },
+                                    onPickGraph: { state.setTabContent(id: tab.id, .graph) },
+                                    onPickPlan: { state.setTabContent(id: tab.id, .plan) },
+                                    onOpenFile: { state.openFilePickerForSource() }
+                                )
+                            case .browser(let url):
                                 BrowserView(initialURL: url) { newURL in
-                                    state.updateBrowserTabURL(id: id, url: newURL)
+                                    state.updateBrowserTabURL(id: tab.id, url: newURL)
                                 }
-                            case .files:
-                                FilesTabContainer(state: state)
-                            case .source(let ref):
-                                SourceViewerView(source: ref)
+                            case .file(let ref, let showTree):
+                                FileTabContainer(
+                                    state: state,
+                                    tabId: tab.id,
+                                    source: ref,
+                                    showTree: showTree
+                                )
                             case .graph:
                                 GraphTabContainer(state: state)
                             case .plan:
@@ -60,41 +85,50 @@ struct RightPaneView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private var emptyLauncher: some View {
+private struct TabStartView: View {
+    let onPickBrowser: () -> Void
+    let onPickFiles: () -> Void
+    let onPickGraph: () -> Void
+    let onPickPlan: () -> Void
+    let onOpenFile: () -> Void
+
+    var body: some View {
         ContentUnavailableView {
-            Label("Side Panel", systemImage: "sidebar.right")
+            Label("New Tab", systemImage: "square.grid.2x2")
         } description: {
-            Text("Open a tool here or click any citation or link in the thread.")
+            Text("Choose a tool for this tab, or click any citation or link in the thread.")
         } actions: {
-            HStack(spacing: 8) {
-                Button {
-                    state.openRightTab(.browser(url: nil))
-                } label: {
-                    Label("Browser", systemImage: "globe")
-                }
-                .buttonStyle(.bordered)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button(action: onPickBrowser) {
+                        Label("Browser", systemImage: "globe")
+                    }
+                    .buttonStyle(.bordered)
 
-                Button {
-                    state.openRightTab(.files)
-                } label: {
-                    Label("Files", systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
+                    Button(action: onPickFiles) {
+                        Label("Files", systemImage: "folder")
+                    }
+                    .buttonStyle(.bordered)
 
-                Button {
-                    state.openRightTab(.graph)
-                } label: {
-                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                }
-                .buttonStyle(.bordered)
+                    Button(action: onPickGraph) {
+                        Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                    .buttonStyle(.bordered)
 
-                Button {
-                    state.openRightTab(.plan)
-                } label: {
-                    Label("Plan", systemImage: "list.bullet.rectangle")
+                    Button(action: onPickPlan) {
+                        Label("Plan", systemImage: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
+
+                Button(action: onOpenFile) {
+                    Label("Open File…", systemImage: "doc.text")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -107,6 +141,7 @@ private struct SafariTabBar: View {
     let activeTabId: String?
     let onSelect: (String) -> Void
     let onClose: (String) -> Void
+    let onSwitchContent: (String, RightTabContent) -> Void
 
     var body: some View {
         GlassEffectContainer(spacing: 4) {
@@ -119,7 +154,8 @@ private struct SafariTabBar: View {
                         tab: tab,
                         isActive: isActive,
                         onSelect: { onSelect(tab.id) },
-                        onClose: { onClose(tab.id) }
+                        onClose: { onClose(tab.id) },
+                        onSwitchContent: { content in onSwitchContent(tab.id, content) }
                     )
 
                     if idx + 1 < tabs.count && !isActive && !nextIsActive {
@@ -139,6 +175,7 @@ private struct SafariTabItemView: View {
     let isActive: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
+    let onSwitchContent: (RightTabContent) -> Void
 
     @State private var isHovered = false
 
@@ -178,6 +215,35 @@ private struct SafariTabItemView: View {
         .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
         .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered))
         .onHover { isHovered = $0 }
+        .contextMenu {
+            Button {
+                onSwitchContent(.browser(nil))
+            } label: {
+                Label("Switch to Browser", systemImage: "globe")
+            }
+            Button {
+                onSwitchContent(.file(nil, showTree: true))
+            } label: {
+                Label("Switch to Files", systemImage: "folder")
+            }
+            Button {
+                onSwitchContent(.graph)
+            } label: {
+                Label("Switch to Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            Button {
+                onSwitchContent(.plan)
+            } label: {
+                Label("Switch to Plan", systemImage: "list.bullet.rectangle")
+            }
+            Button {
+                onSwitchContent(.newTab)
+            } label: {
+                Label("Reset to Start Page", systemImage: "square.grid.2x2")
+            }
+            Divider()
+            Button("Close Tab", role: .destructive, action: onClose)
+        }
     }
 }
 
@@ -196,28 +262,42 @@ private struct SafariTabSurface: ViewModifier {
     }
 }
 
-// MARK: - Files Tab (Split Open File Viewer + Live Project File Tree)
+// MARK: - Unified File / Source Tab (Viewer + Toggleable Project File Tree)
 
-private struct FilesTabContainer: View {
+private struct FileTabContainer: View {
     @Bindable var state: AppState
+    let tabId: String
+    let source: SourceRef?
+    let showTree: Bool
 
     var body: some View {
-        HSplitView {
-            SourceViewerView(
-                source: state.activeFileSource,
-                emptyTitle: "Open files appear here",
-                emptySubtitle: "Pick a file in the tree"
-            )
-            .frame(minWidth: 120, maxWidth: .infinity, maxHeight: .infinity)
+        if showTree {
+            HSplitView {
+                SourceViewerView(
+                    source: source,
+                    emptyTitle: "Open files appear here",
+                    emptySubtitle: "Pick a file in the tree",
+                    isFileTreeVisible: true,
+                    onToggleFileTree: { state.toggleFileTree(forTab: tabId) }
+                )
+                .frame(minWidth: 120, maxWidth: .infinity, maxHeight: .infinity)
 
-            FileTreeView(
-                rootPath: state.activeProjectRootPath,
-                selectedPath: state.activeFileSource?.fileURL?.path ?? state.activeFileSource?.rawPath,
-                onSelectFile: { url in
-                    state.openFileInFilesTab(url)
-                }
+                FileTreeView(
+                    rootPath: state.activeProjectRootPath,
+                    selectedPath: source?.fileURL?.path ?? source?.rawPath,
+                    onSelectFile: { url in
+                        state.openFileInTab(url, tabId: tabId)
+                    }
+                )
+                .frame(minWidth: 120, idealWidth: 200, maxWidth: 300, maxHeight: .infinity)
+            }
+        } else {
+            SourceViewerView(
+                source: source,
+                isFileTreeVisible: false,
+                onToggleFileTree: { state.toggleFileTree(forTab: tabId) }
             )
-            .frame(minWidth: 120, idealWidth: 200, maxWidth: 300, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

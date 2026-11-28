@@ -4,44 +4,56 @@ import Observation
 import PathfinderCore
 import SwiftUI
 
-enum RightTabItem: Identifiable, Hashable {
-    case browser(id: String = UUID().uuidString, url: URL?)
-    case files
+enum RightTabContent: Hashable {
+    case newTab
+    case browser(URL?)
+    case file(SourceRef?, showTree: Bool = false)
     case graph
     case plan
-    case source(SourceRef)
+}
 
-    var id: String {
-        switch self {
-        case .browser(let id, _): "tab-browser-\(id)"
-        case .files: "tab-files"
-        case .graph: "tab-graph"
-        case .plan: "tab-plan"
-        case .source(let ref): "tab-source-\(ref.rawPath)"
-        }
+struct RightTabItem: Identifiable, Hashable {
+    let id: String
+    var content: RightTabContent
+
+    init(id: String = UUID().uuidString, content: RightTabContent) {
+        self.id = id
+        self.content = content
     }
 
     var title: String {
-        switch self {
-        case .browser(_, let url):
+        switch content {
+        case .newTab:
+            return "New Tab"
+        case .browser(let url):
             if let host = url?.host, !host.isEmpty {
                 return host.replacingOccurrences(of: "www.", with: "")
             }
             return "Browser"
-        case .files: return "Files"
-        case .graph: return "Knowledge Graph"
-        case .plan: return "Plan"
-        case .source(let ref): return URL(fileURLWithPath: ref.rawPath).lastPathComponent
+        case .file(let ref, _):
+            if let ref {
+                return URL(fileURLWithPath: ref.rawPath).lastPathComponent
+            }
+            return "Files"
+        case .graph:
+            return "Knowledge Graph"
+        case .plan:
+            return "Plan"
         }
     }
 
     var systemImage: String {
-        switch self {
+        switch content {
+        case .newTab: "square.grid.2x2"
         case .browser: "globe"
-        case .files: "folder"
+        case .file(let ref, _):
+            if let ref {
+                ref.isPDF ? "doc.richtext" : "doc.text"
+            } else {
+                "folder"
+            }
         case .graph: "point.3.connected.trianglepath.dotted"
         case .plan: "list.bullet.rectangle"
-        case .source(let ref): ref.isPDF ? "doc.richtext" : "doc.text"
         }
     }
 }
@@ -224,36 +236,67 @@ final class AppState {
     }
 
     private func encodeTab(_ tab: RightTabItem) -> String {
-        switch tab {
-        case .browser(let id, let url):
-            return "browser:\(id)|\(url?.absoluteString ?? "")"
-        case .files:
-            return "files"
+        switch tab.content {
+        case .newTab:
+            return "newtab:\(tab.id)"
+        case .browser(let url):
+            return "browser:\(tab.id)|\(url?.absoluteString ?? "")"
         case .graph:
-            return "graph"
+            return "graph:\(tab.id)"
         case .plan:
-            return "plan"
-        case .source(let ref):
-            let storedPath = ref.fileURL?.path ?? ref.rawPath
-            return "source:\(storedPath)|\(ref.page.map(String.init) ?? "")|\(ref.startLine.map(String.init) ?? "")|\(ref.endLine.map(String.init) ?? "")"
+            return "plan:\(tab.id)"
+        case .file(let ref, let showTree):
+            let treeFlag = showTree ? "1" : "0"
+            if let ref {
+                let storedPath = ref.fileURL?.path ?? ref.rawPath
+                return "file:\(tab.id)|\(treeFlag)|\(storedPath)|\(ref.page.map(String.init) ?? "")|\(ref.startLine.map(String.init) ?? "")|\(ref.endLine.map(String.init) ?? "")"
+            }
+            return "file:\(tab.id)|\(treeFlag)|"
         }
     }
 
     private func decodeTab(_ raw: String, cwd: String) -> RightTabItem? {
-        if raw == "files" { return .files }
-        if raw == "graph" { return .graph }
-        if raw == "plan" { return .plan }
+        if raw == "files" { return RightTabItem(content: .file(nil, showTree: true)) }
+        if raw == "graph" { return RightTabItem(content: .graph) }
+        if raw == "plan" { return RightTabItem(content: .plan) }
+        if raw.hasPrefix("newtab:") {
+            let id = String(raw.dropFirst("newtab:".count))
+            return RightTabItem(id: id.isEmpty ? UUID().uuidString : id, content: .newTab)
+        }
+        if raw.hasPrefix("graph:") {
+            let id = String(raw.dropFirst("graph:".count))
+            return RightTabItem(id: id.isEmpty ? UUID().uuidString : id, content: .graph)
+        }
+        if raw.hasPrefix("plan:") {
+            let id = String(raw.dropFirst("plan:".count))
+            return RightTabItem(id: id.isEmpty ? UUID().uuidString : id, content: .plan)
+        }
         if raw.hasPrefix("browser:") {
             let rest = String(raw.dropFirst("browser:".count))
             if let bar = rest.firstIndex(of: "|") {
                 let id = String(rest[..<bar])
                 let urlStr = String(rest[rest.index(after: bar)...])
-                return .browser(
+                return RightTabItem(
                     id: id.isEmpty ? UUID().uuidString : id,
-                    url: urlStr.isEmpty ? nil : URL(string: urlStr)
+                    content: .browser(urlStr.isEmpty ? nil : URL(string: urlStr))
                 )
             }
-            return .browser(url: rest.isEmpty ? nil : URL(string: rest))
+            return RightTabItem(content: .browser(rest.isEmpty ? nil : URL(string: rest)))
+        }
+        if raw.hasPrefix("file:") {
+            let rest = String(raw.dropFirst("file:".count))
+            let parts = rest.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let id = parts.first.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+            let showTree = parts.count > 1 ? (parts[1] == "1") : false
+            let path = parts.count > 2 ? parts[2] : ""
+            if path.isEmpty {
+                return RightTabItem(id: id, content: .file(nil, showTree: showTree))
+            }
+            let page = parts.count > 3 ? Int(parts[3]) : nil
+            let sLine = parts.count > 4 ? Int(parts[4]) : nil
+            let eLine = parts.count > 5 ? Int(parts[5]) : nil
+            let ref = resolveSourceRef(path: path, cwd: cwd, page: page, startLine: sLine, endLine: eLine)
+            return RightTabItem(id: id, content: .file(ref, showTree: showTree))
         }
         if raw.hasPrefix("source:") {
             let rest = String(raw.dropFirst("source:".count))
@@ -262,26 +305,29 @@ final class AppState {
             let page = parts.count > 1 ? Int(parts[1]) : nil
             let sLine = parts.count > 2 ? Int(parts[2]) : nil
             let eLine = parts.count > 3 ? Int(parts[3]) : nil
-            let url: URL? = if FileManager.default.fileExists(atPath: path) {
-                URL(fileURLWithPath: path)
-            } else if !cwd.isEmpty {
-                CitationParser.resolveFile(rawPath: path, cwd: cwd)
-            } else {
-                nil
-            }
-            return .source(
-                SourceRef(
-                    id: path,
-                    display: URL(fileURLWithPath: path).lastPathComponent,
-                    rawPath: path,
-                    fileURL: url,
-                    page: page,
-                    startLine: sLine,
-                    endLine: eLine
-                )
-            )
+            let ref = resolveSourceRef(path: path, cwd: cwd, page: page, startLine: sLine, endLine: eLine)
+            return RightTabItem(content: .file(ref, showTree: false))
         }
         return nil
+    }
+
+    private func resolveSourceRef(path: String, cwd: String, page: Int?, startLine: Int?, endLine: Int?) -> SourceRef {
+        let url: URL? = if FileManager.default.fileExists(atPath: path) {
+            URL(fileURLWithPath: path)
+        } else if !cwd.isEmpty {
+            CitationParser.resolveFile(rawPath: path, cwd: cwd)
+        } else {
+            nil
+        }
+        return SourceRef(
+            id: path,
+            display: URL(fileURLWithPath: path).lastPathComponent,
+            rawPath: path,
+            fileURL: url,
+            page: page,
+            startLine: startLine,
+            endLine: endLine
+        )
     }
 
     // MARK: - Right Pane Tab Management
@@ -291,16 +337,98 @@ final class AppState {
         return openRightTabs.first { $0.id == id }
     }
 
-    func openRightTab(_ tab: RightTabItem) {
-        if let existingIdx = openRightTabs.firstIndex(where: { $0.id == tab.id }) {
-            // Update source ref (e.g. new page/line in same PDF)
-            openRightTabs[existingIdx] = tab
-        } else {
-            openRightTabs.append(tab)
-        }
+    func newRightTab() {
+        let tab = RightTabItem(content: .newTab)
+        openRightTabs.append(tab)
         activeRightTabId = tab.id
         isRightPaneVisible = true
-        if case .graph = tab {
+    }
+
+    func setTabContent(id: String, _ content: RightTabContent) {
+        guard let idx = openRightTabs.firstIndex(where: { $0.id == id }) else { return }
+        openRightTabs[idx].content = content
+        if case .graph = content {
+            requestFitToView()
+        }
+    }
+
+    func toggleFileTree(forTab id: String) {
+        guard let idx = openRightTabs.firstIndex(where: { $0.id == id }) else { return }
+        if case .file(let ref, let showTree) = openRightTabs[idx].content {
+            openRightTabs[idx].content = .file(ref, showTree: !showTree)
+        }
+    }
+
+    func openRightTab(_ content: RightTabContent) {
+        // If the currently active tab is a blank New Tab, convert it in-place
+        if let activeId = activeRightTabId,
+           let idx = openRightTabs.firstIndex(where: { $0.id == activeId }),
+           case .newTab = openRightTabs[idx].content
+        {
+            openRightTabs[idx].content = content
+            isRightPaneVisible = true
+            if case .graph = content {
+                requestFitToView()
+            }
+            return
+        }
+
+        // Reuse existing tab if it already shows the exact same source file, graph, or plan
+        switch content {
+        case .file(let ref?, _):
+            if let idx = openRightTabs.firstIndex(where: {
+                if case .file(let existing?, _) = $0.content {
+                    return existing.rawPath == ref.rawPath
+                }
+                return false
+            }) {
+                let keepTree: Bool = if case .file(_, let showTree) = openRightTabs[idx].content {
+                    showTree
+                } else {
+                    false
+                }
+                openRightTabs[idx].content = .file(ref, showTree: keepTree)
+                activeRightTabId = openRightTabs[idx].id
+                isRightPaneVisible = true
+                return
+            }
+        case .graph:
+            if let existing = openRightTabs.first(where: {
+                if case .graph = $0.content { return true }
+                return false
+            }) {
+                activeRightTabId = existing.id
+                isRightPaneVisible = true
+                requestFitToView()
+                return
+            }
+        case .plan:
+            if let existing = openRightTabs.first(where: {
+                if case .plan = $0.content { return true }
+                return false
+            }) {
+                activeRightTabId = existing.id
+                isRightPaneVisible = true
+                return
+            }
+        case .browser(let url?):
+            if let existing = openRightTabs.first(where: {
+                if case .browser(let existingURL) = $0.content { return existingURL == url }
+                return false
+            }) {
+                activeRightTabId = existing.id
+                isRightPaneVisible = true
+                return
+            }
+        case .newTab, .browser(nil), .file(nil, _):
+            break
+        }
+
+        let tab = RightTabItem(content: content)
+        openRightTabs.append(tab)
+        activeRightTabId = tab.id
+        isRightPaneVisible = true
+        if case .graph = content {
             requestFitToView()
         }
     }
@@ -318,34 +446,23 @@ final class AppState {
     }
 
     func openURLInBrowser(_ url: URL) {
-        if let existing = openRightTabs.first(where: {
-            if case .browser(_, let existingURL) = $0 { return existingURL == url }
-            return false
-        }) {
-            activeRightTabId = existing.id
-            isRightPaneVisible = true
-            return
-        }
-        openRightTab(.browser(url: url))
+        openRightTab(.browser(url))
     }
 
     func updateBrowserTabURL(id: String, url: URL) {
-        guard let idx = openRightTabs.firstIndex(where: {
-            if case .browser(let tabId, _) = $0 { return tabId == id }
-            return false
-        }) else { return }
-        if case .browser(_, let current) = openRightTabs[idx], current == url {
+        guard let idx = openRightTabs.firstIndex(where: { $0.id == id }) else { return }
+        if case .browser(let current) = openRightTabs[idx].content, current == url {
             return
         }
-        openRightTabs[idx] = .browser(id: id, url: url)
+        openRightTabs[idx].content = .browser(url)
     }
 
     func openSourceRef(_ ref: SourceRef) {
         activeFileSource = ref
-        openRightTab(.source(ref))
+        openRightTab(.file(ref, showTree: false))
     }
 
-    func openFileInFilesTab(_ url: URL) {
+    func openFileInTab(_ url: URL, tabId: String) {
         let ref = SourceRef(
             id: url.path,
             display: url.lastPathComponent,
@@ -356,7 +473,14 @@ final class AppState {
             endLine: nil
         )
         activeFileSource = ref
-        openRightTab(.files)
+        if let idx = openRightTabs.firstIndex(where: { $0.id == tabId }) {
+            let keepTree: Bool = if case .file(_, let showTree) = openRightTabs[idx].content {
+                showTree
+            } else {
+                true
+            }
+            openRightTabs[idx].content = .file(ref, showTree: keepTree)
+        }
     }
 
     var activeProjectRootPath: String? {
@@ -434,7 +558,7 @@ final class AppState {
         activeThreadId = thread.id
         lastError = nil
         restoreLayout(for: thread.id)
-        if activeRightTabId == RightTabItem.graph.id {
+        if case .graph = activeRightTab?.content {
             requestFitToView()
         }
     }

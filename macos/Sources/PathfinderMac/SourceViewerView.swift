@@ -6,7 +6,9 @@ import SwiftUI
 struct SourceViewerView: View {
     let source: SourceRef?
     var emptyTitle: String = "No Source Open"
-    var emptySubtitle: String = "Click any citation in a thread (like `FUB_Folien1.pdf p.19` or `src/runtime.rs:42`) to open it here."
+    var emptySubtitle: String = "Pick a file or click any citation in a thread to open it here."
+    var isFileTreeVisible: Bool? = nil
+    var onToggleFileTree: (() -> Void)? = nil
 
     var body: some View {
         if let source {
@@ -51,6 +53,19 @@ struct SourceViewerView: View {
                         }
                         .buttonStyle(.borderless)
                         .help("Open in Default App")
+                    }
+                    if let onToggleFileTree {
+                        Button(action: onToggleFileTree) {
+                            Label(
+                                isFileTreeVisible == true ? "Hide Project Files" : "Show Project Files",
+                                systemImage: "list.bullet.indent"
+                            )
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(isFileTreeVisible == true ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(isFileTreeVisible == true ? "Hide Project Files" : "Show Project Files")
                     }
                 }
                 .padding(.horizontal, 12)

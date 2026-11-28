@@ -85,15 +85,21 @@ struct PathfinderMacApp: App {
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
+                Button("New Tab") {
+                    openMainWindowIfNeeded()
+                    state.newRightTab()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+
                 Button("Browser") {
                     openMainWindowIfNeeded()
-                    state.openRightTab(.browser(url: nil))
+                    state.openRightTab(.browser(nil))
                 }
                 .keyboardShortcut("b", modifiers: .command)
 
                 Button("Files") {
                     openMainWindowIfNeeded()
-                    state.openRightTab(.files)
+                    state.openRightTab(.file(nil, showTree: true))
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
 
@@ -204,37 +210,12 @@ private struct ContentView: View {
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Menu {
-                        Button {
-                            state.openRightTab(.browser(url: nil))
-                        } label: {
-                            Label("Browser", systemImage: "globe")
-                        }
-                        Button {
-                            state.openRightTab(.files)
-                        } label: {
-                            Label("Files", systemImage: "folder")
-                        }
-                        Button {
-                            state.openRightTab(.graph)
-                        } label: {
-                            Label("Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                        }
-                        Button {
-                            state.openRightTab(.plan)
-                        } label: {
-                            Label("Plan & Map", systemImage: "list.bullet.rectangle")
-                        }
-                        Divider()
-                        Button {
-                            state.openFilePickerForSource()
-                        } label: {
-                            Label("Open File…", systemImage: "doc.text")
-                        }
+                    Button {
+                        state.newRightTab()
                     } label: {
-                        Label("Open Panel", systemImage: "plus")
+                        Label("New Tab", systemImage: "plus")
                     }
-                    .help("Open Side Panel")
+                    .help("New Tab (⌘T)")
 
                     Button {
                         state.isRightPaneVisible.toggle()
@@ -249,6 +230,7 @@ private struct ContentView: View {
             RightPaneView(state: state)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .inspectorColumnWidth(min: 300, ideal: 520, max: 900)
+                .ignoresSafeArea(.container, edges: .top)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
