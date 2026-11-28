@@ -237,11 +237,14 @@ struct ThreadView: View {
     // MARK: - Bottom Composer
 
     private var matchingSlashCommands: [(cmd: String, desc: String)] {
-        let trimmed = state.composerText.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("/"), !trimmed.contains("\n"), !trimmed.contains(" ") else {
+        guard state.composerText.hasPrefix("/"),
+              !state.composerText.contains("\n"),
+              !state.composerText.contains(" ")
+        else {
             return []
         }
-        return slashCommands.filter { $0.cmd.hasPrefix(trimmed.lowercased()) }
+        let lower = state.composerText.lowercased()
+        return slashCommands.filter { $0.cmd.hasPrefix(lower) }
     }
 
     private var canSend: Bool {
@@ -395,7 +398,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.circle)
-                            .controlSize(.small)
+                            .controlSize(.regular)
                             .help("Stop response")
                         } else if canSend {
                             Button {
@@ -406,7 +409,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.circle)
-                            .controlSize(.small)
+                            .controlSize(.regular)
                             .help("Send message")
                         } else {
                             Button {
@@ -417,7 +420,7 @@ struct ThreadView: View {
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
-                            .controlSize(.small)
+                            .controlSize(.regular)
                             .disabled(true)
                             .help("Send message")
                         }
@@ -425,7 +428,7 @@ struct ThreadView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 8)
                 }
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }
