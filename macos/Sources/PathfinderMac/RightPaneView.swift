@@ -88,29 +88,37 @@ struct RightPaneView: View {
                 .fill(Theme.hairline)
                 .frame(height: 1)
 
-            // Active tab content (or restrained centered launcher)
-            if let tab = state.activeRightTab {
-                switch tab {
-                case .browser(let url):
-                    BrowserView(initialURL: url)
+            // Keep all open tabs alive in a ZStack so switching tabs never reloads
+            // WKWebView pages, PDFView documents/scroll positions, or code viewers.
+            ZStack {
+                if state.openRightTabs.isEmpty {
+                    emptyLauncher
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .files:
-                    FilesTabContainer(state: state)
+                } else {
+                    ForEach(state.openRightTabs) { tab in
+                        let isActive = state.activeRightTabId == tab.id
+                        Group {
+                            switch tab {
+                            case .browser(let url):
+                                BrowserView(initialURL: url)
+                            case .files:
+                                FilesTabContainer(state: state)
+                            case .source(let ref):
+                                SourceViewerView(source: ref)
+                            case .graph:
+                                GraphTabContainer(state: state)
+                            case .plan:
+                                PlanPaneView(state: state)
+                            }
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .source(let ref):
-                    SourceViewerView(source: ref)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .graph:
-                    GraphTabContainer(state: state)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .plan:
-                    PlanPaneView(state: state)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isActive ? 1 : 0)
+                        .allowsHitTesting(isActive)
+                        .zIndex(isActive ? 1 : 0)
+                    }
                 }
-            } else {
-                emptyLauncher
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.paneBackground(scheme: colorScheme))

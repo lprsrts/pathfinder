@@ -125,6 +125,46 @@ struct SourceViewerView: View {
     }
 }
 
+// MARK: - In-Memory Cache for PDFs and Text Files
+
+@MainActor
+private final class SourceContentCache {
+    static let shared = SourceContentCache()
+    private var pdfs: [URL: PDFDocument] = [:]
+    private var textFiles: [URL: (mtime: Date?, lines: [String])] = [:]
+
+    func pdfDocument(for url: URL) -> PDFDocument? {
+        if let cached = pdfs[url] {
+            return cached
+        }
+        guard let doc = PDFDocument(url: url) else { return nil }
+        if pdfs.count > 24 {
+            pdfs.removeAll()
+        }
+        pdfs[url] = doc
+        return doc
+    }
+
+    func lines(for url: URL) throws -> [String] {
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        if let cached = textFiles[url], cached.mtime == mtime {
+            return cached.lines
+        }
+        let text: String
+        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
+            text = utf8
+        } else {
+            text = try String(contentsOf: url, encoding: .isoLatin1)
+        }
+        let split = text.components(separatedBy: .newlines)
+        if textFiles.count > 48 {
+            textFiles.removeAll()
+        }
+        textFiles[url] = (mtime: mtime, lines: split)
+        return split
+    }
+}
+
 // MARK: - Native Apple PDFKit Viewer
 
 private struct NativePDFView: NSViewRepresentable {
@@ -132,27 +172,34 @@ private struct NativePDFView: NSViewRepresentable {
     let targetPage: Int?
     let colorScheme: ColorScheme
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> PDFView {
         let pdfView = PDFView()
         pdfView.autoScales = true
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = Theme.nsMainBackground(scheme: colorScheme)
-        load(into: pdfView)
+        load(into: pdfView, coordinator: context.coordinator)
         return pdfView
     }
 
     func updateNSView(_ pdfView: PDFView, context: Context) {
         pdfView.backgroundColor = Theme.nsMainBackground(scheme: colorScheme)
-        if pdfView.document?.documentURL != url {
-            load(into: pdfView)
-        } else {
+        if context.coordinator.lastURL != url {
+            load(into: pdfView, coordinator: context.coordinator)
+        } else if context.coordinator.lastTargetPage != targetPage {
+            context.coordinator.lastTargetPage = targetPage
             goToPage(in: pdfView)
         }
     }
 
-    private func load(into pdfView: PDFView) {
-        pdfView.document = PDFDocument(url: url)
+    private func load(into pdfView: PDFView, coordinator: Coordinator) {
+        coordinator.lastURL = url
+        coordinator.lastTargetPage = targetPage
+        pdfView.document = SourceContentCache.shared.pdfDocument(for: url)
         DispatchQueue.main.async {
             goToPage(in: pdfView)
         }
@@ -164,6 +211,12 @@ private struct NativePDFView: NSViewRepresentable {
         if let page = doc.page(at: idx) {
             pdfView.go(to: page)
         }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var lastURL: URL?
+        var lastTargetPage: Int?
     }
 }
 
@@ -254,13 +307,7 @@ private struct CodeSourceView: View {
 
     private func loadFile() {
         do {
-            let text: String
-            if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
-                text = utf8
-            } else {
-                text = try String(contentsOf: url, encoding: .isoLatin1)
-            }
-            lines = text.components(separatedBy: .newlines)
+            lines = try SourceContentCache.shared.lines(for: url)
             loadError = nil
         } catch {
             lines = []
