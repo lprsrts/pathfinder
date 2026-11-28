@@ -20,6 +20,23 @@ final class PathfinderAppDelegate: NSObject, NSApplicationDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.toolbar = nil
+        alignTrafficLights(in: window)
+    }
+
+    static func alignTrafficLights(in window: NSWindow) {
+        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let leftInset: CGFloat = 14
+        let spacing: CGFloat = 20
+        for (idx, kind) in buttons.enumerated() {
+            guard let btn = window.standardWindowButton(kind),
+                  let container = btn.superview
+            else { continue }
+            var frame = btn.frame
+            let targetCenterFromTop = Theme.topBarHeight / 2
+            frame.origin.y = container.bounds.height - targetCenterFromTop - (frame.height / 2)
+            frame.origin.x = leftInset + CGFloat(idx) * spacing
+            btn.setFrameOrigin(frame.origin)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -194,13 +211,17 @@ private final class DraggableHeaderNSView: NSView {
     }
 }
 
-/// Configures the hosting NSWindow so traffic lights sit inside our single 38px bar.
+/// Configures the hosting NSWindow so traffic lights sit centered inside our 38px bar.
 private struct WindowChromeConfigurator: NSViewRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
             if let window = view.window {
-                PathfinderAppDelegate.configureChrome(window)
+                context.coordinator.attach(to: window)
             }
         }
         return view
@@ -208,7 +229,53 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         if let window = nsView.window {
+            context.coordinator.attach(to: window)
+            PathfinderAppDelegate.alignTrafficLights(in: window)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator {
+        private weak var attachedWindow: NSWindow?
+        private var observers: [NSObjectProtocol] = []
+
+        func attach(to window: NSWindow) {
             PathfinderAppDelegate.configureChrome(window)
+            guard attachedWindow !== window else { return }
+            detach()
+            attachedWindow = window
+
+            let names: [Notification.Name] = [
+                NSWindow.didResizeNotification,
+                NSWindow.didEndLiveResizeNotification,
+                NSWindow.didBecomeKeyNotification,
+                NSWindow.didExitFullScreenNotification,
+            ]
+            for name in names {
+                let obs = NotificationCenter.default.addObserver(
+                    forName: name,
+                    object: window,
+                    queue: .main
+                ) { [weak window] _ in
+                    Task { @MainActor in
+                        if let window {
+                            PathfinderAppDelegate.alignTrafficLights(in: window)
+                        }
+                    }
+                }
+                observers.append(obs)
+            }
+        }
+
+        func detach() {
+            for obs in observers {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            observers.removeAll()
         }
     }
 }
