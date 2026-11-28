@@ -100,7 +100,7 @@ struct ThreadView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             composerBar
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "http" || url.scheme == "https" {
                 state.openURLInBrowser(url)

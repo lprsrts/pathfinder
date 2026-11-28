@@ -56,7 +56,7 @@ struct RightPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyLauncher: some View {
@@ -206,7 +206,7 @@ private struct FilesTabContainer: View {
                 emptyTitle: "Open files appear here",
                 emptySubtitle: "Pick a file in the tree"
             )
-            .frame(minWidth: 200, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 120, maxWidth: .infinity, maxHeight: .infinity)
 
             FileTreeView(
                 rootPath: state.activeProjectRootPath,
@@ -215,7 +215,7 @@ private struct FilesTabContainer: View {
                     state.openFileInFilesTab(url)
                 }
             )
-            .frame(minWidth: 180, idealWidth: 230, maxWidth: 320, maxHeight: .infinity)
+            .frame(minWidth: 120, idealWidth: 200, maxWidth: 300, maxHeight: .infinity)
         }
     }
 }

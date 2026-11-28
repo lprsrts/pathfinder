@@ -177,6 +177,7 @@ private struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(state: state)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 300)
         } detail: {
             Group {
@@ -186,7 +187,7 @@ private struct ContentView: View {
                     EmptySessionView(state: state)
                 }
             }
-            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("")
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -246,7 +247,8 @@ private struct ContentView: View {
         }
         .inspector(isPresented: $state.isRightPaneVisible) {
             RightPaneView(state: state)
-                .inspectorColumnWidth(min: 340, ideal: 560, max: 1400)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .inspectorColumnWidth(min: 300, ideal: 520, max: 900)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
