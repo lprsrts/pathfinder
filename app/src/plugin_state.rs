@@ -294,7 +294,11 @@ mod tests {
         let a = normalize_workspace_root(Path::new("/nonexistent/pf-trail///"));
         let b = normalize_workspace_root(Path::new("/nonexistent/pf-trail"));
         assert_eq!(a, b);
-        assert!(!a.ends_with('/'));
-        assert_eq!(normalize_workspace_root(Path::new("/")), "/");
+        assert!(!a.ends_with(['/', '\\']));
+
+        let cwd = std::env::current_dir().unwrap();
+        let root = cwd.ancestors().last().unwrap();
+        let normalized = normalize_workspace_root(root);
+        assert_eq!(Path::new(&normalized), root);
     }
 }
