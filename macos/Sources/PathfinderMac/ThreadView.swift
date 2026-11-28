@@ -83,6 +83,7 @@ struct ThreadView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
                     .onChange(of: thread.history.count) { _, _ in
                         if let last = thread.history.last {
                             withAnimation(.easeOut(duration: 0.16)) {

@@ -248,6 +248,7 @@ private struct ContentView: View {
             RightPaneView(state: state)
                 .inspectorColumnWidth(min: 340, ideal: 560, max: 1400)
         }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 }
 
