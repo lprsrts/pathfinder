@@ -477,6 +477,14 @@ private struct ModelPickerPopover: View {
         case system1 = "System 1"
         case decision = "Decision"
         var id: String { rawValue }
+
+        var subtitle: String {
+            switch self {
+            case .system2: "Deep reasoning, explanations, and synthesis"
+            case .system1: "Fast framing, quick turns, and lookups"
+            case .decision: "Independent gate and verification model"
+            }
+        }
     }
 
     @State private var selectedTier: Tier = .system2
@@ -501,15 +509,27 @@ private struct ModelPickerPopover: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .frame(maxWidth: .infinity)
 
-            if selectedTier == .decision {
-                decisionSection
-            } else {
-                modelListSection(isSystem2: selectedTier == .system2)
+            Text(selectedTier.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+
+            Group {
+                if selectedTier == .decision {
+                    decisionSection
+                } else {
+                    modelListSection(isSystem2: selectedTier == .system2)
+                }
             }
+            .frame(height: 256, alignment: .top)
         }
-        .padding(12)
-        .frame(width: 310)
+        .padding(14)
+        .frame(width: 320)
+        .onChange(of: selectedTier) { _, _ in
+            filterText = ""
+        }
     }
 
     @ViewBuilder
@@ -519,127 +539,182 @@ private struct ModelPickerPopover: View {
         let effortKey = isSystem2 ? "effort" : "fast_effort"
         let currentEffort = isSystem2 ? state.modelSettings.effort : state.modelSettings.fastEffort
 
-        TextField("Filter models…", text: $filterText)
-            .textFieldStyle(.roundedBorder)
-            .controlSize(.small)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                TextField("Filter models…", text: $filterText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !filterText.isEmpty {
+                    Button {
+                        filterText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+            )
 
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                if filteredModels.isEmpty {
-                    Text("No matching models")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(8)
-                } else {
-                    ForEach(filteredModels) { model in
-                        let isSelected = model.id == activeId
-                        Button {
-                            state.setModelOption(optionKey, value: model.id)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(model.label)
-                                    .font(.callout)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if filteredModels.isEmpty {
+                            Text("No matching models")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 24)
+                        } else {
+                            ForEach(filteredModels) { model in
+                                ModelOptionRow(
+                                    label: model.label,
+                                    isSelected: model.id == activeId
+                                ) {
+                                    state.setModelOption(optionKey, value: model.id)
                                 }
+                                .id(model.id)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected
-                                    ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
-                                    : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: .infinity)
+                .onAppear {
+                    if let activeId {
+                        proxy.scrollTo(activeId, anchor: .center)
+                    }
+                }
+                .onChange(of: selectedTier) { _, _ in
+                    if let activeId {
+                        proxy.scrollTo(activeId, anchor: .center)
                     }
                 }
             }
-        }
-        .frame(height: 210)
 
-        Divider()
+            Divider()
 
-        HStack(spacing: 8) {
-            Text("Effort")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Picker(
-                "Effort",
-                selection: Binding(
-                    get: { currentEffort },
-                    set: { state.setModelOption(effortKey, value: $0) }
-                )
-            ) {
-                ForEach(effortLevels, id: \.self) { level in
-                    Text(level.capitalized).tag(level)
+            HStack(spacing: 10) {
+                Text("Effort")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Picker(
+                    "Effort",
+                    selection: Binding(
+                        get: { currentEffort },
+                        set: { state.setModelOption(effortKey, value: $0) }
+                    )
+                ) {
+                    ForEach(effortLevels, id: \.self) { level in
+                        Text(level.capitalized).tag(level)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
             }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .labelsHidden()
         }
     }
 
     private var decisionSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(
-                "Enable Decision Model",
-                isOn: Binding(
-                    get: { state.modelSettings.decisionsOn },
-                    set: { state.setDecisionsEnabled($0) }
+            HStack {
+                Text("Enable Decision Model")
+                    .font(.callout)
+                Spacer()
+                Toggle(
+                    "Enable Decision Model",
+                    isOn: Binding(
+                        get: { state.modelSettings.decisionsOn },
+                        set: { state.setDecisionsEnabled($0) }
+                    )
                 )
-            )
-            .toggleStyle(.switch)
-            .controlSize(.small)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+            }
+            .padding(.horizontal, 4)
+
+            Divider()
 
             if state.modelSettings.decisionAvailable.isEmpty {
-                Text("No decision model providers are configured.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                ContentUnavailableView(
+                    "No Providers",
+                    systemImage: "cpu",
+                    description: Text("No decision model providers are configured.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(state.modelSettings.decisionAvailable, id: \.self) { provider in
-                        let isSelected = state.modelSettings.decisionModel == provider
-                        Button {
+                        ModelOptionRow(
+                            label: provider.capitalized,
+                            isSelected: state.modelSettings.decisionModel == provider
+                        ) {
                             state.setModelOption("decision_model", value: provider)
-                        } label: {
-                            HStack {
-                                Text(provider.capitalized)
-                                    .font(.callout)
-                                Spacer()
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected
-                                    ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
-                                    : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .disabled(!state.modelSettings.decisionsOn)
                         .opacity(state.modelSettings.decisionsOn ? 1 : 0.45)
                     }
                 }
+                Spacer(minLength: 0)
             }
         }
-        .padding(.vertical, 4)
+    }
+}
+
+private struct ModelOptionRow: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                rowBackground,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+        }
+        if isHovered {
+            return Color(nsColor: .quaternaryLabelColor).opacity(0.45)
+        }
+        return .clear
     }
 }
 
