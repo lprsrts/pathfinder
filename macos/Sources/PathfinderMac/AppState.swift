@@ -203,9 +203,13 @@ final class AppState {
         defer { isRestoringLayout = false }
 
         if let saved = savedThreadLayouts[threadId] {
+            let threadCwd = snapshot.projects
+                .flatMap(\.threads)
+                .first(where: { $0.id == threadId })?
+                .cwd ?? ""
             isRightPaneVisible = saved.isRightPaneVisible
             rightPaneRatio = min(0.75, max(0.25, saved.rightPaneRatio))
-            openRightTabs = saved.openTabIds.compactMap(decodeTab)
+            openRightTabs = saved.openTabIds.compactMap { decodeTab($0, cwd: threadCwd) }
             if let active = saved.activeTabId, openRightTabs.contains(where: { $0.id == active }) {
                 activeRightTabId = active
             } else {
@@ -230,11 +234,12 @@ final class AppState {
         case .plan:
             return "plan"
         case .source(let ref):
-            return "source:\(ref.rawPath)|\(ref.page.map(String.init) ?? "")|\(ref.startLine.map(String.init) ?? "")|\(ref.endLine.map(String.init) ?? "")"
+            let storedPath = ref.fileURL?.path ?? ref.rawPath
+            return "source:\(storedPath)|\(ref.page.map(String.init) ?? "")|\(ref.startLine.map(String.init) ?? "")|\(ref.endLine.map(String.init) ?? "")"
         }
     }
 
-    private func decodeTab(_ raw: String) -> RightTabItem? {
+    private func decodeTab(_ raw: String, cwd: String) -> RightTabItem? {
         if raw == "files" { return .files }
         if raw == "graph" { return .graph }
         if raw == "plan" { return .plan }
@@ -249,7 +254,13 @@ final class AppState {
             let page = parts.count > 1 ? Int(parts[1]) : nil
             let sLine = parts.count > 2 ? Int(parts[2]) : nil
             let eLine = parts.count > 3 ? Int(parts[3]) : nil
-            let url = FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
+            let url: URL? = if FileManager.default.fileExists(atPath: path) {
+                URL(fileURLWithPath: path)
+            } else if !cwd.isEmpty {
+                CitationParser.resolveFile(rawPath: path, cwd: cwd)
+            } else {
+                nil
+            }
             return .source(
                 SourceRef(
                     id: path,
