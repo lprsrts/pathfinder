@@ -47,6 +47,7 @@ struct PathfinderMacApp: App {
                     wireDelegate()
                 }
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Thread") {
@@ -84,6 +85,12 @@ struct PathfinderMacApp: App {
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
+                Button("Files") {
+                    openMainWindowIfNeeded()
+                    state.openRightTab(.files)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
                 Button("Knowledge Graph") {
                     openMainWindowIfNeeded()
                     state.openRightTab(.graph)
@@ -95,6 +102,11 @@ struct PathfinderMacApp: App {
                     state.openRightTab(.plan)
                 }
                 .keyboardShortcut("p", modifiers: .command)
+
+                Button("Toggle Sidebar") {
+                    state.isSidebarVisible.toggle()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
 
                 Button("Toggle Side Pane") {
                     state.isRightPaneVisible.toggle()
@@ -151,15 +163,40 @@ struct PathfinderMacApp: App {
     }
 }
 
+/// Allows dragging the window from custom hidden-titlebar header regions.
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        DraggableHeaderNSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private final class DraggableHeaderNSView: NSView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
 private struct ContentView: View {
     @Bindable var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(state: state)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 245, max: 310)
-        } detail: {
-            HSplitView {
+        HSplitView {
+            if state.isSidebarVisible {
+                SidebarView(state: state)
+                    .frame(minWidth: 210, idealWidth: 240, maxWidth: 310, maxHeight: .infinity)
+            }
+
+            // Center pane with unified 38px header bar
+            VStack(spacing: 0) {
+                centerTopBar
+
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 1)
+
                 Group {
                     if let thread = state.activeThread {
                         ThreadView(state: state, thread: thread)
@@ -167,89 +204,128 @@ private struct ContentView: View {
                         EmptySessionView(state: state)
                     }
                 }
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-
-                if state.isRightPaneVisible {
-                    RightPaneView(state: state)
-                        .frame(minWidth: 320, idealWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle(state.activeThread?.displayTitle ?? "Pathfinder")
-        .navigationSubtitle(
-            state.activeThread.map { KnowledgeSnapshot.workspaceDisplayName($0.cwd) } ?? ""
-        )
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if state.snapshot.isDemo {
-                    Text("Demo")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
-                }
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.mainBackground(scheme: colorScheme))
 
-                // Single right-pane toggle button (no duplicates)
+            if state.isRightPaneVisible {
+                RightPaneView(state: state)
+                    .frame(minWidth: 340, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .ignoresSafeArea(.all, edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.mainBackground(scheme: colorScheme))
+    }
+
+    private var centerTopBar: some View {
+        HStack(spacing: 8) {
+            if !state.isSidebarVisible {
                 Button {
-                    state.isRightPaneVisible.toggle()
+                    state.isSidebarVisible = true
                 } label: {
-                    Label("Side Pane", systemImage: "sidebar.right")
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
                 }
-                .help("Toggle Side Pane (⌘\\)")
+                .buttonStyle(.plain)
+                .help("Show Sidebar (⌘⇧S)")
+            }
+
+            HStack(spacing: 6) {
+                Text(state.activeThread?.displayTitle ?? "Pathfinder")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
+
+                if let cwd = state.activeThread?.cwd {
+                    Text(KnowledgeSnapshot.workspaceDisplayName(cwd))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if state.snapshot.isDemo {
+                Text("Demo")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+
+            if !state.isRightPaneVisible {
+                Button {
+                    state.isRightPaneVisible = true
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Show Side Pane (⌘\\)")
             }
         }
+        .padding(.leading, state.isSidebarVisible ? 14 : 76)
+        .padding(.trailing, 10)
+        .frame(height: Theme.topBarHeight)
+        .background(
+            ZStack {
+                Theme.mainBackground(scheme: colorScheme)
+                WindowDragArea()
+            }
+        )
     }
 }
 
 private struct EmptySessionView: View {
     @Bindable var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 14) {
             Spacer()
             if !state.allProjects.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(state.allProjects.prefix(5)) { project in
-                        Button {
+                        EmptyProjectRow(name: project.name) {
                             state.createNewThread(in: project.id)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder")
-                                    .foregroundStyle(.secondary)
-                                Text(project.name)
-                                Spacer()
-                                Image(systemName: "plus")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
-                    Divider()
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 4)
                     Button {
                         state.addProjectFolder()
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                             Text("Choose another folder…")
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                             Spacer()
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
                 .frame(width: 280)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.20)))
+                .padding(6)
+                .background(Theme.cardSurface(scheme: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
             } else {
                 Button("Add Project Folder…") {
                     state.addProjectFolder()
@@ -259,6 +335,40 @@ private struct EmptySessionView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Theme.mainBackground(scheme: colorScheme))
+    }
+}
+
+private struct EmptyProjectRow: View {
+    let name: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                Text(name)
+                    .font(.system(size: 13))
+                Spacer()
+                Image(systemName: "plus")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .opacity(isHovered ? 1.0 : 0.45)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                isHovered ? Theme.hoverRowBackground(scheme: colorScheme) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

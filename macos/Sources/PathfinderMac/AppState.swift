@@ -5,12 +5,14 @@ import PathfinderCore
 import SwiftUI
 
 enum RightTabItem: Identifiable, Hashable {
+    case files
     case graph
     case plan
     case source(SourceRef)
 
     var id: String {
         switch self {
+        case .files: "tab-files"
         case .graph: "tab-graph"
         case .plan: "tab-plan"
         case .source(let ref): "tab-source-\(ref.rawPath)"
@@ -19,6 +21,7 @@ enum RightTabItem: Identifiable, Hashable {
 
     var title: String {
         switch self {
+        case .files: "Files"
         case .graph: "Knowledge Graph"
         case .plan: "Plan"
         case .source(let ref): URL(fileURLWithPath: ref.rawPath).lastPathComponent
@@ -27,6 +30,7 @@ enum RightTabItem: Identifiable, Hashable {
 
     var systemImage: String {
         switch self {
+        case .files: "folder"
         case .graph: "point.3.connected.trianglepath.dotted"
         case .plan: "list.bullet.rectangle"
         case .source(let ref): ref.isPDF ? "doc.richtext" : "doc.text"
@@ -42,10 +46,12 @@ final class AppState {
     // Active thread (nil = clean New Session landing screen)
     var activeThreadId: String?
 
-    // Right pane: dynamic open tabs (like Claude's right pane)
+    // Pane visibility & dynamic right-pane tabs
+    var isSidebarVisible: Bool = true
     var isRightPaneVisible: Bool = true
     var openRightTabs: [RightTabItem] = []
     var activeRightTabId: String?
+    var activeFileSource: SourceRef?
 
     // Sidebar organization (persisted in UserDefaults)
     var expandedProjects: Set<String> = []
@@ -175,7 +181,26 @@ final class AppState {
     }
 
     func openSourceRef(_ ref: SourceRef) {
+        activeFileSource = ref
         openRightTab(.source(ref))
+    }
+
+    func openFileInFilesTab(_ url: URL) {
+        let ref = SourceRef(
+            id: url.path,
+            display: url.lastPathComponent,
+            rawPath: url.path,
+            fileURL: url,
+            page: nil,
+            startLine: nil,
+            endLine: nil
+        )
+        activeFileSource = ref
+        openRightTab(.files)
+    }
+
+    var activeProjectRootPath: String? {
+        activeThread?.cwd ?? allProjects.first?.id
     }
 
     func openFilePickerForSource() {

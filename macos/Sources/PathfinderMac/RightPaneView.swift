@@ -3,50 +3,33 @@ import SwiftUI
 
 struct RightPaneView: View {
     @Bindable var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
-            // Minimal dynamic tab strip (only open tabs + `+` menu, no duplicate sidebar toggle)
+            // Unified 38px top bar: inline tab strip + `+` menu + single right-pane toggle on far right
             HStack(spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         ForEach(state.openRightTabs) { tab in
-                            let isActive = state.activeRightTabId == tab.id
-                            HStack(spacing: 5) {
-                                Button {
-                                    state.activeRightTabId = tab.id
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: tab.systemImage)
-                                            .font(.caption2)
-                                        Text(tab.title)
-                                            .font(.caption.weight(isActive ? .semibold : .regular))
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    state.closeRightTab(tab.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 7)
+                            RightTabPill(
+                                tab: tab,
+                                isActive: state.activeRightTabId == tab.id,
+                                onSelect: { state.activeRightTabId = tab.id },
+                                onClose: { state.closeRightTab(tab.id) }
                             )
-                            .foregroundStyle(isActive ? Color.accentColor : Color.primary)
                         }
                     }
                 }
 
+                Spacer(minLength: 4)
+
                 Menu {
+                    Button {
+                        state.openRightTab(.files)
+                    } label: {
+                        Label("Files", systemImage: "folder")
+                    }
                     Button {
                         state.openRightTab(.graph)
                     } label: {
@@ -57,6 +40,7 @@ struct RightPaneView: View {
                     } label: {
                         Label("Plan & Map", systemImage: "list.bullet.rectangle")
                     }
+                    Divider()
                     Button {
                         state.openFilePickerForSource()
                     } label: {
@@ -64,23 +48,47 @@ struct RightPaneView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Open panel")
+
+                Button {
+                    state.isRightPaneVisible = false
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Hide Side Pane (⌘\\)")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .frame(height: Theme.topBarHeight)
+            .background(
+                ZStack {
+                    Theme.paneBackground(scheme: colorScheme)
+                    WindowDragArea()
+                }
+            )
 
-            Divider()
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 1)
 
-            // Active tab content (or Claude-style centered launcher)
+            // Active tab content (or restrained centered launcher)
             if let tab = state.activeRightTab {
                 switch tab {
+                case .files:
+                    FilesTabContainer(state: state)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .source(let ref):
                     SourceViewerView(source: ref)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -97,11 +105,18 @@ struct RightPaneView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.paneBackground(scheme: colorScheme))
     }
 
     private var emptyLauncher: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 6) {
+            launcherRow(
+                icon: "folder",
+                title: "Files",
+                shortcut: "⌘⇧F"
+            ) {
+                state.openRightTab(.files)
+            }
             launcherRow(
                 icon: "point.3.connected.trianglepath.dotted",
                 title: "Knowledge Graph",
@@ -124,7 +139,7 @@ struct RightPaneView: View {
                 state.openFilePickerForSource()
             }
         }
-        .frame(maxWidth: 230)
+        .frame(maxWidth: 240)
     }
 
     private func launcherRow(
@@ -133,28 +148,138 @@ struct RightPaneView: View {
         shortcut: String,
         action: @escaping () -> Void
     ) -> some View {
+        LauncherButtonRow(icon: icon, title: title, shortcut: shortcut, action: action)
+    }
+}
+
+private struct RightTabPill: View {
+    let tab: RightTabItem
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onSelect) {
+                HStack(spacing: 5) {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    Text(tab.title)
+                        .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14, height: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovered || isActive ? 0.85 : 0.0)
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .padding(.vertical, 4)
+        .background(
+            pillBackground,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(isActive ? Theme.hairline : Color.clear)
+        )
+        .onHover { isHovered = $0 }
+    }
+
+    private var pillBackground: Color {
+        if isActive {
+            return Theme.cardSurface(scheme: colorScheme)
+        }
+        if isHovered {
+            return Theme.hoverRowBackground(scheme: colorScheme)
+        }
+        return .clear
+    }
+}
+
+private struct LauncherButtonRow: View {
+    let icon: String
+    let title: String
+    let shortcut: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.callout)
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .frame(width: 18)
                 Text(title)
-                    .font(.callout)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary.opacity(0.9))
                 Spacer()
                 Text(shortcut)
-                    .font(.caption.monospaced())
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                isHovered ? Theme.hoverRowBackground(scheme: colorScheme) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
+
+// MARK: - Files Tab (Split Open File Viewer + Live Project File Tree)
+
+private struct FilesTabContainer: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        HSplitView {
+            SourceViewerView(
+                source: state.activeFileSource,
+                emptyTitle: "Open files appear here",
+                emptySubtitle: "Pick a file in the tree"
+            )
+            .frame(minWidth: 200, maxWidth: .infinity, maxHeight: .infinity)
+
+            FileTreeView(
+                rootPath: state.activeProjectRootPath,
+                selectedPath: state.activeFileSource?.fileURL?.path ?? state.activeFileSource?.rawPath,
+                onSelectFile: { url in
+                    state.openFileInFilesTab(url)
+                }
+            )
+            .frame(minWidth: 180, idealWidth: 230, maxWidth: 320, maxHeight: .infinity)
+        }
+    }
+}
+
+// MARK: - Knowledge Graph Tab
 
 /// Interactive DAG with compact scope toggle & inline floating concept inspector (no separate Inspector tab).
 private struct GraphTabContainer: View {
     @Bindable var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -194,8 +319,9 @@ private struct GraphTabContainer: View {
                     .controlSize(.small)
                 }
             }
-            .padding(8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .padding(7)
+            .background(Theme.cardSurface(scheme: colorScheme).opacity(0.92), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline))
             .padding(12)
 
             // Floating concept inspector card when a node is selected
@@ -222,9 +348,9 @@ private struct GraphTabContainer: View {
                     ConceptInspectorView(state: state)
                 }
                 .frame(width: 280, height: 320)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12)))
-                .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+                .background(Theme.cardSurface(scheme: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
+                .shadow(color: .black.opacity(0.24), radius: 14, y: 5)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .padding(14)
             }
@@ -232,8 +358,11 @@ private struct GraphTabContainer: View {
     }
 }
 
+// MARK: - Plan Tab
+
 private struct PlanPaneView: View {
     @Bindable var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if let thread = state.activeThread, !thread.parts.isEmpty {
@@ -247,7 +376,9 @@ private struct PlanPaneView: View {
                             Text(goal)
                                 .font(.callout)
                         }
-                        Divider()
+                        Rectangle()
+                            .fill(Theme.hairline)
+                            .frame(height: 1)
                     }
 
                     Text("Parts (\(thread.parts.count))")
@@ -284,12 +415,12 @@ private struct PlanPaneView: View {
                         }
                         .padding(10)
                         .background(
-                            isActive ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05),
+                            isActive ? Color.accentColor.opacity(0.08) : Theme.cardSurface(scheme: colorScheme),
                             in: RoundedRectangle(cornerRadius: 10)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(isActive ? Color.accentColor.opacity(0.35) : Color.clear)
+                                .strokeBorder(isActive ? Color.accentColor.opacity(0.35) : Theme.hairline)
                         )
                     }
                 }
