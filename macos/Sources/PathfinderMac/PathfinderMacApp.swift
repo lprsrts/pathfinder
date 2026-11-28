@@ -10,6 +10,16 @@ final class PathfinderAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        for window in NSApp.windows {
+            Self.configureChrome(window)
+        }
+    }
+
+    static func configureChrome(_ window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.toolbar = nil
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -79,11 +89,17 @@ struct PathfinderMacApp: App {
                     state.openDatabasePanel()
                 }
             }
-            CommandMenu("View") {
+            CommandGroup(after: .sidebar) {
                 Button("Show Main Window") {
                     openMainWindowIfNeeded()
                 }
                 .keyboardShortcut("1", modifiers: .command)
+
+                Button("Browser") {
+                    openMainWindowIfNeeded()
+                    state.openRightTab(.browser(nil))
+                }
+                .keyboardShortcut("b", modifiers: .command)
 
                 Button("Files") {
                     openMainWindowIfNeeded()
@@ -178,6 +194,25 @@ private final class DraggableHeaderNSView: NSView {
     }
 }
 
+/// Configures the hosting NSWindow so traffic lights sit inside our single 38px bar.
+private struct WindowChromeConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                PathfinderAppDelegate.configureChrome(window)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window {
+            PathfinderAppDelegate.configureChrome(window)
+        }
+    }
+}
+
 private struct ContentView: View {
     @Bindable var state: AppState
     @Environment(\.colorScheme) private var colorScheme
@@ -217,6 +252,7 @@ private struct ContentView: View {
         .ignoresSafeArea(.all, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.mainBackground(scheme: colorScheme))
+        .background(WindowChromeConfigurator())
     }
 
     private var centerTopBar: some View {

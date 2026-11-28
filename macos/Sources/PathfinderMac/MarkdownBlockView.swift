@@ -145,11 +145,42 @@ struct InlineMarkdownText: View {
             ? Color.white.opacity(0.09)
             : Color.black.opacity(0.055)
         let codeFont = Font.system(size: max(11.5, fontSize - 1.5), design: .monospaced)
+        let linkColor = colorScheme == .dark
+            ? Color(red: 0.42, green: 0.68, blue: 0.98)
+            : Color(red: 0.08, green: 0.42, blue: 0.84)
 
         for run in attr.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 attr[run.range].font = codeFont
                 attr[run.range].backgroundColor = codeBg
+            }
+            if run.link != nil {
+                attr[run.range].foregroundColor = linkColor
+                attr[run.range].underlineStyle = .single
+            }
+        }
+
+        // Auto-linkify bare http(s) URLs (including those inside backticks from `/web`)
+        let plain = String(attr.characters)
+        if let regex = try? NSRegularExpression(pattern: #"https?://[^\s\)\]>\"'`]+"#) {
+            let nsPlain = plain as NSString
+            let matches = regex.matches(in: plain, range: NSRange(location: 0, length: nsPlain.length))
+            for m in matches {
+                var raw = nsPlain.substring(with: m.range)
+                // Trim trailing sentence punctuation
+                while let last = raw.last, ".,;:!?".contains(last) {
+                    raw.removeLast()
+                }
+                guard let url = URL(string: raw),
+                      let strRange = Range(NSRange(location: m.range.location, length: (raw as NSString).length), in: plain),
+                      let attrStart = AttributedString.Index(strRange.lowerBound, within: attr),
+                      let attrEnd = AttributedString.Index(strRange.upperBound, within: attr)
+                else { continue }
+                let range = attrStart..<attrEnd
+                attr[range].link = url
+                attr[range].foregroundColor = linkColor
+                attr[range].underlineStyle = .single
+                attr[range].backgroundColor = nil
             }
         }
         return attr

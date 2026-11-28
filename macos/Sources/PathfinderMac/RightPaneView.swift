@@ -26,6 +26,11 @@ struct RightPaneView: View {
 
                 Menu {
                     Button {
+                        state.openRightTab(.browser(nil))
+                    } label: {
+                        Label("Browser", systemImage: "globe")
+                    }
+                    Button {
                         state.openRightTab(.files)
                     } label: {
                         Label("Files", systemImage: "folder")
@@ -86,6 +91,9 @@ struct RightPaneView: View {
             // Active tab content (or restrained centered launcher)
             if let tab = state.activeRightTab {
                 switch tab {
+                case .browser(let url):
+                    BrowserView(initialURL: url)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .files:
                     FilesTabContainer(state: state)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,6 +119,13 @@ struct RightPaneView: View {
     private var emptyLauncher: some View {
         VStack(alignment: .leading, spacing: 6) {
             launcherRow(
+                icon: "globe",
+                title: "Browser",
+                shortcut: "⌘B"
+            ) {
+                state.openRightTab(.browser(nil))
+            }
+            launcherRow(
                 icon: "folder",
                 title: "Files",
                 shortcut: "⌘⇧F"
@@ -130,13 +145,6 @@ struct RightPaneView: View {
                 shortcut: "⌘P"
             ) {
                 state.openRightTab(.plan)
-            }
-            launcherRow(
-                icon: "doc.text",
-                title: "Open File",
-                shortcut: "⌘O"
-            ) {
-                state.openFilePickerForSource()
             }
         }
         .frame(maxWidth: 240)

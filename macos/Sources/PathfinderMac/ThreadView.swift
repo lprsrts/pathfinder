@@ -101,6 +101,13 @@ struct ThreadView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.mainBackground(scheme: colorScheme))
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "http" || url.scheme == "https" {
+                state.openURLInBrowser(url)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     // MARK: - Empty State
@@ -792,35 +799,26 @@ private struct ToolGroupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                withAnimation(.easeInOut(duration: 0.16)) {
                     expanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    statusLeadingIcon
+                HStack(spacing: 5) {
+                    if isLive {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                    }
                     Text(summary)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(isPillHovered ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    isPillHovered
-                        ? (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                        : (colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.035)),
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08),
-                            lineWidth: 1
-                        )
-                )
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { isPillHovered = $0 }

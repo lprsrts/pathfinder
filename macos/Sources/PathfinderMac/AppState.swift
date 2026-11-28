@@ -5,6 +5,7 @@ import PathfinderCore
 import SwiftUI
 
 enum RightTabItem: Identifiable, Hashable {
+    case browser(URL?)
     case files
     case graph
     case plan
@@ -12,6 +13,7 @@ enum RightTabItem: Identifiable, Hashable {
 
     var id: String {
         switch self {
+        case .browser: "tab-browser"
         case .files: "tab-files"
         case .graph: "tab-graph"
         case .plan: "tab-plan"
@@ -21,15 +23,21 @@ enum RightTabItem: Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .files: "Files"
-        case .graph: "Knowledge Graph"
-        case .plan: "Plan"
-        case .source(let ref): URL(fileURLWithPath: ref.rawPath).lastPathComponent
+        case .browser(let url):
+            if let host = url?.host, !host.isEmpty {
+                return host.replacingOccurrences(of: "www.", with: "")
+            }
+            return "Browser"
+        case .files: return "Files"
+        case .graph: return "Knowledge Graph"
+        case .plan: return "Plan"
+        case .source(let ref): return URL(fileURLWithPath: ref.rawPath).lastPathComponent
         }
     }
 
     var systemImage: String {
         switch self {
+        case .browser: "globe"
         case .files: "folder"
         case .graph: "point.3.connected.trianglepath.dotted"
         case .plan: "list.bullet.rectangle"
@@ -178,6 +186,10 @@ final class AppState {
                 activeRightTabId = openRightTabs[min(idx, openRightTabs.count - 1)].id
             }
         }
+    }
+
+    func openURLInBrowser(_ url: URL) {
+        openRightTab(.browser(url))
     }
 
     func openSourceRef(_ ref: SourceRef) {
