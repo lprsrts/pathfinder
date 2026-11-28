@@ -34,8 +34,10 @@ struct RightPaneView: View {
                         let isActive = state.activeRightTabId == tab.id
                         Group {
                             switch tab {
-                            case .browser(let url):
-                                BrowserView(initialURL: url)
+                            case .browser(let id, let url):
+                                BrowserView(initialURL: url) { newURL in
+                                    state.updateBrowserTabURL(id: id, url: newURL)
+                                }
                             case .files:
                                 FilesTabContainer(state: state)
                             case .source(let ref):
@@ -67,7 +69,7 @@ struct RightPaneView: View {
         } actions: {
             HStack(spacing: 8) {
                 Button {
-                    state.openRightTab(.browser(nil))
+                    state.openRightTab(.browser(url: nil))
                 } label: {
                     Label("Browser", systemImage: "globe")
                 }

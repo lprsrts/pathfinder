@@ -87,7 +87,7 @@ struct PathfinderMacApp: App {
 
                 Button("Browser") {
                     openMainWindowIfNeeded()
-                    state.openRightTab(.browser(nil))
+                    state.openRightTab(.browser(url: nil))
                 }
                 .keyboardShortcut("b", modifiers: .command)
 
@@ -206,7 +206,7 @@ private struct ContentView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Menu {
                         Button {
-                            state.openRightTab(.browser(nil))
+                            state.openRightTab(.browser(url: nil))
                         } label: {
                             Label("Browser", systemImage: "globe")
                         }

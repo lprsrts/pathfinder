@@ -5,7 +5,7 @@ import PathfinderCore
 import SwiftUI
 
 enum RightTabItem: Identifiable, Hashable {
-    case browser(URL?)
+    case browser(id: String = UUID().uuidString, url: URL?)
     case files
     case graph
     case plan
@@ -13,7 +13,7 @@ enum RightTabItem: Identifiable, Hashable {
 
     var id: String {
         switch self {
-        case .browser: "tab-browser"
+        case .browser(let id, _): "tab-browser-\(id)"
         case .files: "tab-files"
         case .graph: "tab-graph"
         case .plan: "tab-plan"
@@ -23,7 +23,7 @@ enum RightTabItem: Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .browser(let url):
+        case .browser(_, let url):
             if let host = url?.host, !host.isEmpty {
                 return host.replacingOccurrences(of: "www.", with: "")
             }
@@ -225,8 +225,8 @@ final class AppState {
 
     private func encodeTab(_ tab: RightTabItem) -> String {
         switch tab {
-        case .browser(let url):
-            return "browser:\(url?.absoluteString ?? "")"
+        case .browser(let id, let url):
+            return "browser:\(id)|\(url?.absoluteString ?? "")"
         case .files:
             return "files"
         case .graph:
@@ -244,8 +244,16 @@ final class AppState {
         if raw == "graph" { return .graph }
         if raw == "plan" { return .plan }
         if raw.hasPrefix("browser:") {
-            let urlStr = String(raw.dropFirst("browser:".count))
-            return .browser(urlStr.isEmpty ? nil : URL(string: urlStr))
+            let rest = String(raw.dropFirst("browser:".count))
+            if let bar = rest.firstIndex(of: "|") {
+                let id = String(rest[..<bar])
+                let urlStr = String(rest[rest.index(after: bar)...])
+                return .browser(
+                    id: id.isEmpty ? UUID().uuidString : id,
+                    url: urlStr.isEmpty ? nil : URL(string: urlStr)
+                )
+            }
+            return .browser(url: rest.isEmpty ? nil : URL(string: rest))
         }
         if raw.hasPrefix("source:") {
             let rest = String(raw.dropFirst("source:".count))
@@ -310,7 +318,26 @@ final class AppState {
     }
 
     func openURLInBrowser(_ url: URL) {
-        openRightTab(.browser(url))
+        if let existing = openRightTabs.first(where: {
+            if case .browser(_, let existingURL) = $0 { return existingURL == url }
+            return false
+        }) {
+            activeRightTabId = existing.id
+            isRightPaneVisible = true
+            return
+        }
+        openRightTab(.browser(url: url))
+    }
+
+    func updateBrowserTabURL(id: String, url: URL) {
+        guard let idx = openRightTabs.firstIndex(where: {
+            if case .browser(let tabId, _) = $0 { return tabId == id }
+            return false
+        }) else { return }
+        if case .browser(_, let current) = openRightTabs[idx], current == url {
+            return
+        }
+        openRightTabs[idx] = .browser(id: id, url: url)
     }
 
     func openSourceRef(_ ref: SourceRef) {

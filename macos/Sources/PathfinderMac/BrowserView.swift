@@ -4,6 +4,7 @@ import WebKit
 
 struct BrowserView: View {
     let initialURL: URL?
+    var onURLChange: ((URL) -> Void)? = nil
 
     @State private var page = WebPage()
     @State private var urlText: String = ""
@@ -135,13 +136,14 @@ struct BrowserView: View {
             }
         }
         .onChange(of: initialURL) { _, newURL in
-            if let newURL {
+            if let newURL, newURL != page.url {
                 loadURL(newURL)
             }
         }
         .onChange(of: page.url) { _, newURL in
             if let newURL {
                 urlText = newURL.absoluteString
+                onURLChange?(newURL)
             }
         }
     }
