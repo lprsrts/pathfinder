@@ -10,7 +10,6 @@ struct ThreadView: View {
     @FocusState private var isComposerFocused: Bool
     @State private var isDropTargeted = false
     @State private var hoveredSlashCmd: String?
-    @Environment(\.colorScheme) private var colorScheme
 
     private let readingMaxWidth: CGFloat = 740
     private let composerMaxWidth: CGFloat = 760
@@ -113,80 +112,12 @@ struct ThreadView: View {
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: 14) {
-            Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04))
-                    .frame(width: 48, height: 48)
-                Image(systemName: "folder")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(.secondary)
-            }
-            Text(KnowledgeSnapshot.workspaceDisplayName(thread.cwd))
-                .font(.system(size: 18, weight: .semibold))
-                .tracking(-0.2)
-            Text("Ask a question to get grounded sources, or describe what you want to understand.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-                .frame(maxWidth: 400)
-            HStack(spacing: 8) {
-                quickPill("/plan", icon: "list.bullet.rectangle", label: "Start a Plan")
-                quickPill("/find ", icon: "magnifyingglass", label: "Search Files")
-                Button {
-                    state.openRightTab(.graph)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 11))
-                        Text("Knowledge Graph")
-                            .font(.system(size: 12.5, weight: .medium))
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 6)
-            Spacer()
-        }
-        .padding(.horizontal, 28)
+        ContentUnavailableView(
+            KnowledgeSnapshot.workspaceDisplayName(thread.cwd),
+            systemImage: "folder",
+            description: Text("Ask a question to get grounded sources, or describe what you want to understand.")
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func quickPill(_ cmd: String, icon: String, label: String) -> some View {
-        Button {
-            state.composerText = cmd
-            isComposerFocused = true
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11))
-                Text(label)
-                    .font(.system(size: 12.5, weight: .medium))
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Live Streaming View
@@ -226,60 +157,50 @@ struct ThreadView: View {
         secondaryLabel: String,
         secondaryCmd: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-            Text(body)
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-                .lineSpacing(3)
-            HStack(spacing: 8) {
-                Spacer()
-                Button(secondaryLabel) {
-                    state.sendMessage(secondaryCmd)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title)
+                    .font(.headline)
+                Text(body)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(secondaryLabel) {
+                        state.sendMessage(secondaryCmd)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    Button(primaryLabel) {
+                        state.sendMessage(primaryCmd)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                Button(primaryLabel) {
-                    state.sendMessage(primaryCmd)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
             }
+            .padding(4)
         }
-        .padding(14)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.03),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09), lineWidth: 1)
-        )
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.system(size: 13))
-                .textSelection(.enabled)
-            Spacer()
-            Button("Dismiss") {
-                state.lastError = nil
+        GroupBox {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                Text(message)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                Spacer()
+                Button("Dismiss") {
+                    state.lastError = nil
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
+            .padding(2)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
-        )
     }
 
     // MARK: - Bottom Composer
@@ -294,25 +215,6 @@ struct ThreadView: View {
 
     private var canSend: Bool {
         !state.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isStreaming
-    }
-
-    private var composerBorderColor: Color {
-        if isDropTargeted {
-            return Color.accentColor
-        }
-        if isComposerFocused {
-            return Color.accentColor.opacity(colorScheme == .dark ? 0.55 : 0.45)
-        }
-        return colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.11)
-    }
-
-    private var composerSurfaceColor: Color {
-        if isDropTargeted {
-            return Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.06)
-        }
-        return colorScheme == .dark
-            ? Color.white.opacity(0.05)
-            : Color(nsColor: .controlBackgroundColor)
     }
 
     private var composerBar: some View {
@@ -339,7 +241,7 @@ struct ThreadView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     hoveredSlashCmd == item.cmd
-                                        ? (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
                                         : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
@@ -352,12 +254,7 @@ struct ThreadView: View {
                         }
                     }
                     .padding(6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 // Siri-style macOS 27 Liquid Glass capsule composer
@@ -437,7 +334,7 @@ struct ThreadView: View {
                         Text(KnowledgeSnapshot.workspaceDisplayName(thread.cwd))
                             .font(.system(size: 11.5))
                     }
-                    .foregroundStyle(.secondary.opacity(0.85))
+                    .foregroundStyle(.secondary)
 
                     if let part = thread.activePart {
                         Text("·")
@@ -445,7 +342,7 @@ struct ThreadView: View {
                             .foregroundStyle(.tertiary)
                         Text("\(part.statusSymbol) \(part.title)")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary.opacity(0.85))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
 
@@ -454,7 +351,7 @@ struct ThreadView: View {
                     if let main = thread.modelMain {
                         Text(main)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary.opacity(0.8))
+                            .foregroundStyle(.secondary)
                     }
                     if thread.modelMain != nil {
                         Text("·")
@@ -463,7 +360,7 @@ struct ThreadView: View {
                     }
                     Text(thread.mode)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary.opacity(0.85))
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 6)
             }
@@ -494,18 +391,15 @@ struct ThreadView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 14, height: 14)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .help("Remove attachment")
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4.5)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05),
-            in: Capsule()
-        )
+        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
         .overlay(
             Capsule()
-                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 1)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
         )
     }
 
@@ -547,7 +441,6 @@ private struct TurnRowView: View {
 
     @State private var isHovered = false
     @State private var copied = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -574,19 +467,12 @@ private struct TurnRowView: View {
                 .padding(.horizontal, 15)
                 .padding(.vertical, 10)
                 .background(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.065)
-                        : Color.black.opacity(0.042),
+                    Color(nsColor: .controlBackgroundColor),
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.10)
-                                : Color.black.opacity(0.08),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
         }
     }
@@ -630,21 +516,11 @@ private struct TurnRowView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text(copied ? "Copied" : "Copy")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(copied ? Color.green : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copied ? Color.green : Color.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
                 Spacer()
             }
             .frame(height: 24)
@@ -665,70 +541,29 @@ private struct SourceCitationChip: View {
     let ref: SourceRef
     let action: () -> Void
 
-    @State private var isHovered = false
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: ref.isPDF ? "doc.richtext" : "doc.text")
-                    .font(.system(size: 10.5, weight: .medium))
-                Text(ref.display)
-                    .font(.system(size: 11.5, design: .monospaced))
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(
-                Color.accentColor.opacity(
-                    isHovered
-                        ? (colorScheme == .dark ? 0.20 : 0.14)
-                        : (colorScheme == .dark ? 0.12 : 0.08)
-                ),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        Color.accentColor.opacity(isHovered ? 0.38 : 0.22),
-                        lineWidth: 1
-                    )
-            )
+            Label(ref.display, systemImage: ref.isPDF ? "doc.richtext" : "doc.text")
+                .font(.system(size: 11.5, design: .monospaced))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
         .help(ref.fileURL?.path ?? "Open \(ref.rawPath)")
-        .onHover { isHovered = $0 }
     }
 }
 
-// MARK: - Polished Collapsible Tool Group
+// MARK: - Native Collapsible Tool Group
 
 private struct ToolGroupView: View {
     let steps: [TurnStep]
     let isLive: Bool
 
     @State private var expanded: Bool
-    @State private var isPillHovered = false
-    @Environment(\.colorScheme) private var colorScheme
 
     init(steps: [TurnStep], defaultExpanded: Bool, isLive: Bool = false) {
         self.steps = steps
         self.isLive = isLive
         self._expanded = State(initialValue: defaultExpanded)
-    }
-
-    private var hasRunning: Bool {
-        steps.contains {
-            if case .tool(_, _, let ok, _) = $0 { return ok == nil }
-            return false
-        }
-    }
-
-    private var hasFailure: Bool {
-        steps.contains {
-            if case .tool(_, _, let ok, _) = $0 { return ok == false }
-            return false
-        }
     }
 
     private var summary: String {
@@ -776,66 +611,24 @@ private struct ToolGroupView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    expanded.toggle()
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(steps) { step in
+                    stepRow(step)
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    if isLive {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.75)
-                    }
-                    Text(summary)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(isPillHovered ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                }
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { isPillHovered = $0 }
-
-            if expanded {
-                HStack(alignment: .top, spacing: 10) {
-                    Rectangle()
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09))
-                        .frame(width: 1.5)
-                        .padding(.leading, 11)
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(steps) { step in
-                            stepRow(step)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 6) {
+                if isLive {
+                    ProgressView()
+                        .controlSize(.mini)
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                Text(summary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var statusLeadingIcon: some View {
-        if hasRunning || (isLive && steps.isEmpty) {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
-                .frame(width: 12, height: 12)
-        } else if hasFailure {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.orange)
-        } else {
-            Image(systemName: "checkmark")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.green.opacity(0.85))
         }
     }
 
@@ -855,18 +648,17 @@ private struct ToolGroupView: View {
                 if ok == nil {
                     ProgressView()
                         .controlSize(.mini)
-                        .scaleEffect(0.7)
                         .frame(width: 12, height: 12)
                 } else {
                     Image(systemName: ok == true ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(ok == true ? Color.green.opacity(0.8) : Color.red.opacity(0.85))
+                        .foregroundStyle(ok == true ? Color.green : Color.red)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.primary.opacity(0.82))
+                        .foregroundStyle(.primary)
                         .lineLimit(2)
                     if !detail.isEmpty {
                         Text(detail)

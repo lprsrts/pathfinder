@@ -158,10 +158,10 @@ struct DAGCanvasView: View {
 
         let strokeColor: Color = if highlighted {
             Color.accentColor
-        } else if colorScheme == .dark {
-            Color.white.opacity(dimmed ? 0.08 : 0.28)
+        } else if dimmed {
+            Color(nsColor: .quaternaryLabelColor)
         } else {
-            Color.black.opacity(dimmed ? 0.07 : 0.24)
+            Color(nsColor: .tertiaryLabelColor)
         }
 
         ctx.stroke(
@@ -208,7 +208,7 @@ struct DAGCanvasView: View {
 
             // Card shadow
             layerCtx.addFilter(.shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.10),
+                color: Color(nsColor: .shadowColor).opacity(0.22),
                 radius: selected ? 10 : 5,
                 x: 0,
                 y: selected ? 4 : 2
@@ -247,7 +247,7 @@ struct DAGCanvasView: View {
         // Title (truncated cleanly)
         let titleText = Text(truncate(node.concept.label, maxChars: 24))
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)
+            .foregroundStyle(Color(nsColor: .labelColor))
         borderCtx.draw(
             borderCtx.resolve(titleText),
             at: CGPoint(x: rect.minX + 33, y: rect.minY + 23),

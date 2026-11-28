@@ -5,7 +5,6 @@ import SwiftUI
 /// Renders block-level Markdown AST nodes with native macOS editorial typography.
 struct MarkdownBlockView: View {
     let blocks: [MarkdownBlock]
-    @Environment(\.colorScheme) private var colorScheme
 
     init(blocks: [MarkdownBlock]) {
         self.blocks = blocks
@@ -71,18 +70,20 @@ struct MarkdownBlockView: View {
         case .blockquote(let innerBlocks):
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.78 : 0.68))
+                    .fill(Color.accentColor)
                     .frame(width: 3)
                 MarkdownBlockView(blocks: innerBlocks)
-                    .foregroundStyle(.primary.opacity(0.92))
+                    .foregroundStyle(.primary)
             }
             .padding(.vertical, 9)
             .padding(.horizontal, 12)
             .background(
-                colorScheme == .dark
-                    ? Color.white.opacity(0.035)
-                    : Color.black.opacity(0.025),
+                Color(nsColor: .controlBackgroundColor),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
             )
 
         case .codeBlock(let language, let code):
@@ -92,9 +93,7 @@ struct MarkdownBlockView: View {
             TableBlockView(headers: headers, rows: rows)
 
         case .horizontalRule:
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09))
-                .frame(height: 1)
+            Divider()
                 .padding(.vertical, 6)
         }
     }
@@ -129,8 +128,6 @@ struct InlineMarkdownText: View {
     var fontSize: CGFloat = 14
     var weight: Font.Weight = .regular
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Text(attributedString)
             .font(.system(size: fontSize, weight: weight))
@@ -144,13 +141,9 @@ struct InlineMarkdownText: View {
             return AttributedString(text)
         }
 
-        let codeBg = colorScheme == .dark
-            ? Color.white.opacity(0.09)
-            : Color.black.opacity(0.055)
+        let codeBg = Color(nsColor: .controlBackgroundColor)
         let codeFont = Font.system(size: max(11.5, fontSize - 1.5), design: .monospaced)
-        let linkColor = colorScheme == .dark
-            ? Color(red: 0.42, green: 0.68, blue: 0.98)
-            : Color(red: 0.08, green: 0.42, blue: 0.84)
+        let linkColor = Color(nsColor: .linkColor)
 
         for run in attr.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
@@ -205,7 +198,6 @@ private struct CodeBlockView: View {
     let code: String
 
     @State private var copied = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -228,30 +220,16 @@ private struct CodeBlockView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text(copied ? "Copied" : "Copy")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(copied ? Color.green : Color.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        colorScheme == .dark
-                            ? Color.white.opacity(0.06)
-                            : Color.black.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    )
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copied ? Color.green : Color.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
 
-            Rectangle()
-                .fill(borderColor)
-                .frame(height: 1)
+            Divider()
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
@@ -262,26 +240,14 @@ private struct CodeBlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
         )
     }
 
-    private var surfaceColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.045)
-            : Color.black.opacity(0.03)
-    }
-
-    private var borderColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.09)
-            : Color.black.opacity(0.08)
-    }
-
-        private func copyToPasteboard(_ text: String) {
+    private func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
@@ -324,7 +290,6 @@ private struct TableBlockView: View {
 /// Highlighted footer callout rendered when an assistant reply ends with a `Next:` line.
 struct NextCalloutView: View {
     let text: String
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -353,12 +318,12 @@ struct NextCalloutView: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 12)
         .background(
-            Color.accentColor.opacity(colorScheme == .dark ? 0.11 : 0.06),
+            Color(nsColor: .controlBackgroundColor),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 1)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
         )
     }
 }
