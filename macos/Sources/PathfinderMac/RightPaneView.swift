@@ -5,60 +5,82 @@ struct RightPaneView: View {
     @Bindable var state: AppState
 
     var body: some View {
-        // Keep open browser & file tabs alive in a ZStack so switching tabs never reloads
-        // WebView pages, PDFView documents/scroll positions, or code viewers.
-        ZStack {
-            if state.openRightTabs.isEmpty {
-                TabStartView(
-                    onPickBrowser: { state.openRightTab(.browser(nil)) },
-                    onPickFiles: { state.openRightTab(.file(nil, showTree: true)) },
-                    onPickGraph: { state.openRightTab(.graph) },
-                    onPickPlan: { state.openRightTab(.plan) },
-                    onOpenFile: { state.openFilePickerForSource() }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ForEach(state.openRightTabs) { tab in
-                    let isActive = state.activeRightTabId == tab.id
-                    let shouldKeepAlive: Bool = switch tab.content {
-                    case .browser, .file: true
-                    case .newTab, .graph, .plan: isActive
+        VStack(spacing: 0) {
+            // Single parent tab bar integrated directly into the side panel
+            // so tabs extend and collapse as one unified layer with the panel.
+            if !state.openRightTabs.isEmpty {
+                SafariTabBar(
+                    tabs: state.openRightTabs,
+                    activeTabId: state.activeRightTabId,
+                    onSelect: { state.activeRightTabId = $0 },
+                    onClose: { state.closeRightTab($0) },
+                    onSwitchContent: { tabId, content in
+                        state.setTabContent(id: tabId, content)
                     }
-                    if shouldKeepAlive {
-                        Group {
-                            switch tab.content {
-                            case .newTab:
-                                TabStartView(
-                                    onPickBrowser: { state.setTabContent(id: tab.id, .browser(nil)) },
-                                    onPickFiles: { state.setTabContent(id: tab.id, .file(nil, showTree: true)) },
-                                    onPickGraph: { state.setTabContent(id: tab.id, .graph) },
-                                    onPickPlan: { state.setTabContent(id: tab.id, .plan) },
-                                    onOpenFile: { state.openFilePickerForSource() }
-                                )
-                            case .browser(let url):
-                                BrowserView(initialURL: url) { newURL in
-                                    state.updateBrowserTabURL(id: tab.id, url: newURL)
-                                }
-                            case .file(let ref, let showTree):
-                                FileTabContainer(
-                                    state: state,
-                                    tabId: tab.id,
-                                    source: ref,
-                                    showTree: showTree
-                                )
-                            case .graph:
-                                GraphTabContainer(state: state)
-                            case .plan:
-                                PlanPaneView(state: state)
-                            }
+                )
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.bar)
+
+                Divider()
+            }
+
+            // Keep open browser & file tabs alive in a ZStack so switching tabs never reloads
+            // WebView pages, PDFView documents/scroll positions, or code viewers.
+            ZStack {
+                if state.openRightTabs.isEmpty {
+                    TabStartView(
+                        onPickBrowser: { state.openRightTab(.browser(nil)) },
+                        onPickFiles: { state.openRightTab(.file(nil, showTree: true)) },
+                        onPickGraph: { state.openRightTab(.graph) },
+                        onPickPlan: { state.openRightTab(.plan) },
+                        onOpenFile: { state.openFilePickerForSource() }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ForEach(state.openRightTabs) { tab in
+                        let isActive = state.activeRightTabId == tab.id
+                        let shouldKeepAlive: Bool = switch tab.content {
+                        case .browser, .file: true
+                        case .newTab, .graph, .plan: isActive
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isActive ? 1 : 0)
-                        .allowsHitTesting(isActive)
-                        .zIndex(isActive ? 1 : 0)
+                        if shouldKeepAlive {
+                            Group {
+                                switch tab.content {
+                                case .newTab:
+                                    TabStartView(
+                                        onPickBrowser: { state.setTabContent(id: tab.id, .browser(nil)) },
+                                        onPickFiles: { state.setTabContent(id: tab.id, .file(nil, showTree: true)) },
+                                        onPickGraph: { state.setTabContent(id: tab.id, .graph) },
+                                        onPickPlan: { state.setTabContent(id: tab.id, .plan) },
+                                        onOpenFile: { state.openFilePickerForSource() }
+                                    )
+                                case .browser(let url):
+                                    BrowserView(initialURL: url) { newURL in
+                                        state.updateBrowserTabURL(id: tab.id, url: newURL)
+                                    }
+                                case .file(let ref, let showTree):
+                                    FileTabContainer(
+                                        state: state,
+                                        tabId: tab.id,
+                                        source: ref,
+                                        showTree: showTree
+                                    )
+                                case .graph:
+                                    GraphTabContainer(state: state)
+                                case .plan:
+                                    PlanPaneView(state: state)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(isActive ? 1 : 0)
+                            .allowsHitTesting(isActive)
+                            .zIndex(isActive ? 1 : 0)
+                        }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -143,22 +165,22 @@ private struct TabStartView: View {
     }
 }
 
-// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar (hosted directly in NSToolbar)
+// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar
 
-struct SafariTabBar: View {
+private struct SafariTabBar: View {
     let tabs: [RightTabItem]
     let activeTabId: String?
-    let availableWidth: CGFloat
     let onSelect: (String) -> Void
     let onClose: (String) -> Void
     let onSwitchContent: (String, RightTabContent) -> Void
 
     @Namespace private var activeTabNamespace
+    @State private var barWidth: CGFloat = 400
 
     private var perTabWidth: CGFloat {
         let count = max(1, tabs.count)
         let separators = CGFloat(max(0, count - 1)) * 5
-        let ideal = (availableWidth - 4 - separators) / CGFloat(count)
+        let ideal = (barWidth - 6 - separators) / CGFloat(count)
         return max(108, ideal)
     }
 
@@ -197,10 +219,21 @@ struct SafariTabBar: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 2)
+                    .padding(3)
                 }
             }
-            .frame(width: availableWidth, height: 28)
+            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
+            .background(
+                Color(nsColor: .quaternaryLabelColor).opacity(0.28),
+                in: Capsule()
+            )
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                if newWidth > 0, abs(barWidth - newWidth) > 1 {
+                    barWidth = newWidth
+                }
+            }
             .onChange(of: activeTabId) { _, newId in
                 if let newId {
                     withAnimation(.easeOut(duration: 0.15)) {

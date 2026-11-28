@@ -179,7 +179,6 @@ struct PathfinderMacApp: App {
 private struct ContentView: View {
     @Bindable var state: AppState
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var inspectorWidth: CGFloat = 520
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -210,22 +209,6 @@ private struct ContentView: View {
                     .help("New Thread (⌘N)")
                 }
 
-                if state.isRightPaneVisible && !state.openRightTabs.isEmpty {
-                    ToolbarItem(placement: .primaryAction) {
-                        SafariTabBar(
-                            tabs: state.openRightTabs,
-                            activeTabId: state.activeRightTabId,
-                            availableWidth: max(120, inspectorWidth - 108),
-                            onSelect: { state.activeRightTabId = $0 },
-                            onClose: { state.closeRightTab($0) },
-                            onSwitchContent: { tabId, content in
-                                state.setTabContent(id: tabId, content)
-                            }
-                        )
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         state.newRightTab()
@@ -246,13 +229,6 @@ private struct ContentView: View {
         .inspector(isPresented: $state.isRightPaneVisible) {
             RightPaneView(state: state)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.width
-                } action: { newWidth in
-                    if newWidth > 0, abs(inspectorWidth - newWidth) > 1 {
-                        inspectorWidth = newWidth
-                    }
-                }
                 .inspectorColumnWidth(min: 300, ideal: 520, max: 900)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
