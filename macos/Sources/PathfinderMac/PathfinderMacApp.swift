@@ -187,63 +187,61 @@ private struct ContentView: View {
                 }
             }
             .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle("")
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    if let folder = state.activeThread?.cwd ?? state.allProjects.first?.id {
-                        state.createNewThread(in: folder)
-                    } else {
-                        state.addProjectFolder()
+            .navigationTitle("")
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        if let folder = state.activeThread?.cwd ?? state.allProjects.first?.id {
+                            state.createNewThread(in: folder)
+                        } else {
+                            state.addProjectFolder()
+                        }
+                    } label: {
+                        Label("New Thread", systemImage: "square.and.pencil")
                     }
-                } label: {
-                    Label("New Thread", systemImage: "square.and.pencil")
+                    .help("New Thread (⌘N)")
                 }
-                .help("New Thread (⌘N)")
-            }
 
-            ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            state.openRightTab(.browser(nil))
+                        } label: {
+                            Label("Browser", systemImage: "globe")
+                        }
+                        Button {
+                            state.openRightTab(.files)
+                        } label: {
+                            Label("Files", systemImage: "folder")
+                        }
+                        Button {
+                            state.openRightTab(.graph)
+                        } label: {
+                            Label("Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        Button {
+                            state.openRightTab(.plan)
+                        } label: {
+                            Label("Plan & Map", systemImage: "list.bullet.rectangle")
+                        }
+                        Divider()
+                        Button {
+                            state.openFilePickerForSource()
+                        } label: {
+                            Label("Open File…", systemImage: "doc.text")
+                        }
+                    } label: {
+                        Label("Open Panel", systemImage: "plus")
+                    }
+                    .help("Open Side Panel")
 
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
                     Button {
-                        state.openRightTab(.browser(nil))
+                        state.isRightPaneVisible.toggle()
                     } label: {
-                        Label("Browser", systemImage: "globe")
+                        Label("Side Pane", systemImage: "sidebar.right")
                     }
-                    Button {
-                        state.openRightTab(.files)
-                    } label: {
-                        Label("Files", systemImage: "folder")
-                    }
-                    Button {
-                        state.openRightTab(.graph)
-                    } label: {
-                        Label("Knowledge Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                    }
-                    Button {
-                        state.openRightTab(.plan)
-                    } label: {
-                        Label("Plan & Map", systemImage: "list.bullet.rectangle")
-                    }
-                    Divider()
-                    Button {
-                        state.openFilePickerForSource()
-                    } label: {
-                        Label("Open File…", systemImage: "doc.text")
-                    }
-                } label: {
-                    Label("Open Panel", systemImage: "plus")
+                    .help("Toggle Side Pane (⌘\\)")
                 }
-                .help("Open Side Panel")
-
-                Button {
-                    state.isRightPaneVisible.toggle()
-                } label: {
-                    Label("Side Pane", systemImage: "sidebar.right")
-                }
-                .help("Toggle Side Pane (⌘\\)")
             }
         }
         .inspector(isPresented: $state.isRightPaneVisible) {
