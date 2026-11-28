@@ -1,0 +1,3383 @@
+//! Unified tool engine for Pathfinder's MCP server (`pathfinder mcp`) and JSON
+//! CLI subcommand (`pathfinder tool <name>`).
+//!
+//! Enforces Pathfinder's core invariants (§9–§14):
+//! - Append-only honest understanding record (`record_event` rejects raw verdicts)
+//! - Secret isolation (`check_start` never returns answer keys; `check_judge`
+//!   atomically records verdicts and retires secrets)
+//! - Explicit handoff gating (`handoff_begin` refuses unverified parts)
+//! - Hash-chained git provenance (`handoff_begin`/`delegate_begin` -> `work_finish`
+//!   -> `coverage`)
+//! - Verified verbatim source & PDF quoting (`sources.rs` + `pdftext.rs`)
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use crate::agent::ApiEngine;
+use crate::auth::Credentials;
+use crate::config::Config;
+use crate::decide::SystemDecider;
+use crate::domain::{
+    CandidateProposal, MapChange, MapProposal, Part, PartStatus, PendingCandidate,
+    ProposedConcept, ProposedPart, Session, SessionMode, Undoable,
+};
+use crate::engine::cli::CliEngine;
+use crate::engine::router::RouterEngine;
+use crate::ledger::{self, Entry, FileDiff};
+use crate::plugin_state::{self, PluginSession};
+use crate::runtime::Runtime;
+use crate::secrets::{FIXED_REPLY, Secret, precheck_hit};
+use crate::sources::{self, Hit, Locator, OpenSpec, ProposedHit, Rejected};
+use crate::store::Store;
+use crate::understanding::{self, ConceptState, EventKind, NewEvent, PriorState};
+use crate::validate::{check_candidate, check_change, check_map, format_violations};
+use crate::web;
+
+/// Shared execution context for MCP and CLI tool calls.
+pub struct ToolContext {
+    pub runtime: Arc<Runtime>,
+    pub store: Arc<Store>,
+    pub default_workspace: PathBuf,
+}
+
+impl ToolContext {
+    /// Opens the system Pathfinder SQLite store and runtime using user config.
+    pub fn system(default_workspace: PathBuf) -> Result<Self> {
+        let cfg = Config::load();
+        let store = Arc::new(Store::open(&cfg.db_path)?);
+        plugin_state::ensure_table(&store)?;
+        let creds = Arc::new(Credentials::system());
+        let engine = Arc::new(RouterEngine::new(
+            CliEngine::new(cfg),
+            ApiEngine::with_credentials(creds.clone()),
+        ));
+        let runtime = Arc::new(
+            Runtime::new(store.clone(), engine)
+                .with_decider(Arc::new(SystemDecider::new(creds))),
+        );
+        Ok(Self {
+            runtime,
+            store,
+            default_workspace,
+        })
+    }
+
+    pub fn with_runtime(
+        runtime: Arc<Runtime>,
+        store: Arc<Store>,
+        default_workspace: PathBuf,
+    ) -> Result<Self> {
+        plugin_state::ensure_table(&store)?;
+        Ok(Self {
+            runtime,
+            store,
+            default_workspace,
+        })
+    }
+
+    fn resolve_workspace(&self, args: &Value) -> PathBuf {
+        args.get("workspace")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.default_workspace.clone())
+    }
+
+    fn load_session(&self, cwd: &Path, args: &Value) -> Result<Session> {
+        if let Some(sid) = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return self
+                .store
+                .load_session(sid)?
+                .ok_or_else(|| anyhow!("unknown session `{sid}`"));
+        }
+        let ps = plugin_state::get(&self.store, cwd)?.ok_or_else(|| {
+            anyhow!(
+                "no Pathfinder session exists for workspace `{}`; call pathfinder_session_start first",
+                cwd.display()
+            )
+        })?;
+        self.store
+            .load_session(&ps.session_id)?
+            .ok_or_else(|| anyhow!("session `{}` not found in database", ps.session_id))
+    }
+
+    fn load_session_optional(&self, cwd: &Path, args: &Value) -> Option<Session> {
+        self.load_session(cwd, args).ok()
+    }
+}
+
+/// JSON Schema definitions for all 20 Pathfinder tools (shared by MCP `tools/list`
+/// and `pathfinder tool --list`).
+pub fn tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "pathfinder_session_start",
+            "description": "Start or resume a Pathfinder session for a workspace (code, papers, study, analysis, or documents). Activates session-gated hooks and reports execution mode (isolated_core vs host_subagent) and honest §14 capability boundaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "description": "Workspace directory path (defaults to current workspace)."},
+                    "goal": {"type": "string", "description": "Optional task or learning goal sentence."},
+                    "session_id": {"type": "string", "description": "Optional existing session id to resume."},
+                    "new_session": {"type": "boolean", "description": "Create a fresh session instead of resuming the workspace's previous session."},
+                    "language": {"type": "string", "description": "Optional two-letter conversation language code (e.g. 'en', 'de')."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_session_end",
+            "description": "Deactivate Pathfinder session mode for the workspace (putting hooks back to dormant) and return the honest /why understanding record and coverage summary.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_session_status",
+            "description": "Inspect the current Pathfinder session: active flag, map parts and statuses, active part, edit grant, active secret status (ids only, never keys), and configured capabilities.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_map_set",
+            "description": "Set the task dependency map and core concepts (1-4 per part, acyclic DAG, short slug ids). Validated deterministically by Pathfinder.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["brief", "parts"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "goal": {"type": "string"},
+                    "brief": {"type": "string"},
+                    "concepts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "label": {"type": "string"},
+                                "domain": {"type": "string"},
+                                "needs": {"type": "array", "items": {"type": "string"}}
+                            }
+                        }
+                    },
+                    "parts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "title"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "title": {"type": "string"},
+                                "note": {"type": "string"},
+                                "depends_on": {"type": "array", "items": {"type": "string"}},
+                                "concepts": {"type": "array", "items": {"type": "string"}}
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_map_change",
+            "description": "Apply a validated change to the task map (add/update parts, remove open parts with no work, optionally update goal or add concepts).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["brief"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "brief": {"type": "string"},
+                    "goal": {"type": "string"},
+                    "parts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "title"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "title": {"type": "string"},
+                                "note": {"type": "string"},
+                                "depends_on": {"type": "array", "items": {"type": "string"}},
+                                "concepts": {"type": "array", "items": {"type": "string"}}
+                            }
+                        }
+                    },
+                    "remove": {"type": "array", "items": {"type": "string"}},
+                    "concepts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "label": {"type": "string"},
+                                "domain": {"type": "string"},
+                                "needs": {"type": "array", "items": {"type": "string"}}
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_part_focus",
+            "description": "Focus a map part by id, 1-based index, prefix, or 'next'. Returns concept views (with cross-workspace priors), horizon, and deterministic next_step source pointer.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["part"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "part": {"type": "string", "description": "Part id, 1-based number, prefix, or 'next'."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_source_find",
+            "description": "Search workspace text files and PDFs deterministically (respecting gitignore and PDF math PageTrust). Returns verbatim hits and exact locations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "query": {"type": "string", "description": "Search query string (supports quoted phrases)."},
+                    "terms": {"type": "array", "items": {"type": "string"}, "description": "Explicit search terms."},
+                    "limit": {"type": "integer", "description": "Maximum hits to return (default 12, max 50)."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_source_open",
+            "description": "Open a workspace file, line range, directory, or PDF page with numbered lines and PDF math extraction PageTrust diagnostics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "target": {"type": "string", "description": "Open spec such as 'paper.pdf p.3', 'src/lib.rs:10-40', or 'notes.md'."},
+                    "file": {"type": "string", "description": "Workspace-relative file path (alternative to target)."},
+                    "page": {"type": "integer", "description": "1-based PDF page number."},
+                    "line": {"type": "integer", "description": "1-based start line number."},
+                    "end": {"type": "integer", "description": "1-based end line number."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_source_verify_quotes",
+            "description": "Verify proposed citations verbatim against workspace files and PDFs (dropping hallucinated or garbled quotes) and return code-rendered sources-only markdown.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["hits"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "hits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["file", "quote"],
+                            "properties": {
+                                "file": {"type": "string"},
+                                "page": {"type": "integer"},
+                                "quote": {"type": "string"}
+                            }
+                        }
+                    },
+                    "search_terms": {"type": "array", "items": {"type": "string"}},
+                    "question": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_web_search",
+            "description": "Search OpenAlex, arXiv, and optionally Brave Search, verifying quoted lines verbatim against fetched abstracts/pages.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "query": {"type": "string"},
+                    "queries": {"type": "array", "items": {"type": "string"}},
+                    "words": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_record_event",
+            "description": "Record a non-verdict epistemic event in the append-only store: touched, read, searched, claim, told, revisit, retract_claim, or log_entry. Rejects pass/fail/understood to preserve §9.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["touched", "read", "searched", "claim", "told", "revisit", "retract_claim", "log_entry"]
+                    },
+                    "part_id": {"type": "string"},
+                    "concept": {"type": "string"},
+                    "concepts": {"type": "array", "items": {"type": "string"}},
+                    "text": {"type": "string"},
+                    "note": {"type": "string"},
+                    "question": {"type": "string"},
+                    "reference": {"type": "string"},
+                    "event_id": {"type": "integer"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_why",
+            "description": "Return the honest understanding record (/why or /why --all): what the user proved via checks, only claimed, was told, or delegated, plus cross-workspace priors and open misconceptions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "all": {"type": "boolean", "description": "If true, show global knowledge record across all workspaces."},
+                    "part_id": {"type": "string", "description": "Optional part id to inspect specifically."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_check_start",
+            "description": "Start an understanding check (candidate judgment or exam question). Runs Pathfinder's isolated Examiner internally when configured, or stores a fresh host Examiner subagent's candidate+key in the secrets table when subagent=true. Never returns the answer key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "part_id": {"type": "string"},
+                    "summary": {"type": "string", "description": "User's summary of the part in their own words."},
+                    "exam": {"type": "boolean", "description": "Open exam question mode instead of right/flawed candidate."},
+                    "subagent": {"type": "boolean", "description": "True when called from a fresh isolated host Examiner subagent."},
+                    "candidate_text": {"type": "string", "description": "Required when subagent=true (alias: `candidate`): the candidate or exam question text."},
+                    "candidate": {"type": "string", "description": "Alias for `candidate_text` when subagent=true."},
+                    "key_correct": {"type": "boolean", "description": "Required when subagent=true (non-exam, unless `flawed` is provided): true if candidate is right, false if flawed."},
+                    "flawed": {"type": "boolean", "description": "Inverted alias for `key_correct` when subagent=true (non-exam): true if candidate is flawed, false if right."},
+                    "key_reason": {"type": "string", "description": "Required when subagent=true: hidden answer key stored only in secrets table."},
+                    "targets": {"type": "array", "items": {"type": "string"}},
+                    "misconception_id": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_check_secret_for_judge",
+            "description": "STRICTLY FOR ISOLATED HOST JUDGE SUBAGENTS ONLY: retrieve the unretired answer key for a pending check secret_id. Refuses retired secrets. Never call from the main tutoring thread.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["secret_id"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "secret_id": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_check_judge",
+            "description": "Judge the user's verdict on a pending candidate/exam. Runs Pathfinder's isolated Judge internally when configured, or accepts a fresh host Judge subagent's verdict when subagent=true. Atomically appends Pass/Fail/Misconception events and retires the secret.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["user_judgment"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "secret_id": {"type": "string"},
+                    "user_judgment": {"type": "string"},
+                    "subagent": {"type": "boolean"},
+                    "is_judgment": {"type": "boolean"},
+                    "pass": {"type": "boolean"},
+                    "feedback": {"type": "string"},
+                    "misconception": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_gate_check",
+            "description": "Check a draft reply against all active secrets before showing it to the user (deterministic LaTeX+Unicode key-echo pre-check + decision-service leak/info-gain check when configured).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["draft"],
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "draft": {"type": "string"},
+                    "strict": {"type": "boolean", "description": "If true (e.g. /tell or /check), fail closed when no decision service is configured."}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_handoff_begin",
+            "description": "Authorize editing for an understood part (enforces G6: refuses unless the part is Understood or every core concept has local evidence). Snapshots git state and sets edit_grant_kind='handoff'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "part_id": {"type": "string"},
+                    "instructions": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_delegate_begin",
+            "description": "Explicitly authorize editing a part WITHOUT understanding it (recorded as delegated, never vouched). Snapshots git state and sets edit_grant_kind='delegate'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "part_id": {"type": "string"},
+                    "instructions": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_work_finish",
+            "description": "Finalize agent edits or record a user's review verdict: snapshots post-edit git tree, diffs against base_tree, tags hunks, appends SHA-256 hash-chained ledger entries, clears the edit grant, and records in_review/approve/object/delegated. For handoffs, NEVER self-approve: call with outcome='in_review' after edits and wait for the user's explicit /approve or /object before calling with outcome='approve' or 'object'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "part_id": {"type": "string"},
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["in_review", "approve", "object", "delegated"],
+                        "description": "Review/completion outcome (defaults to 'delegated' for delegate grants or 'in_review' for handoff grants)."
+                    },
+                    "report": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "objection": {"type": "string"},
+                    "instructions": {"type": "string"}
+                }
+            }
+        }),
+        json!({
+            "name": "pathfinder_coverage",
+            "description": "Compute understanding coverage of current working-tree files from the SHA-256 hash-chained provenance ledger (vouched, reviewable_unreviewed, claimed, delegated, not_from_pathfinder).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string"},
+                    "export": {"type": "boolean", "description": "If true, also export .pathfinder/coverage.json."}
+                }
+            }
+        }),
+    ]
+}
+
+/// Dispatches one tool call by name and returns its JSON result.
+pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
+    match name {
+        "pathfinder_session_start" => session_start(ctx, args),
+        "pathfinder_session_end" => session_end(ctx, args),
+        "pathfinder_session_status" => session_status(ctx, args),
+        "pathfinder_map_set" => map_set(ctx, args).await,
+        "pathfinder_map_change" => map_change(ctx, args).await,
+        "pathfinder_part_focus" => part_focus(ctx, args),
+        "pathfinder_source_find" => source_find(ctx, args),
+        "pathfinder_source_open" => source_open(ctx, args),
+        "pathfinder_source_verify_quotes" => source_verify_quotes(ctx, args),
+        "pathfinder_web_search" => web_search(ctx, args).await,
+        "pathfinder_record_event" => record_event(ctx, args),
+        "pathfinder_why" => why(ctx, args),
+        "pathfinder_check_start" => check_start(ctx, args).await,
+        "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
+        "pathfinder_check_judge" => check_judge(ctx, args).await,
+        "pathfinder_gate_check" => gate_check(ctx, args).await,
+        "pathfinder_handoff_begin" => handoff_begin(ctx, args),
+        "pathfinder_delegate_begin" => delegate_begin(ctx, args),
+        "pathfinder_work_finish" => work_finish(ctx, args).await,
+        "pathfinder_coverage" => coverage(ctx, args),
+        other => bail!("unknown Pathfinder tool `{other}`"),
+    }
+}
+
+fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path) -> Value {
+    let isolated_model = ctx.runtime.has_configured_model(session);
+    let decision_service = ctx.runtime.has_decision_service(session);
+    let is_git = ledger::repo_root(cwd).is_some();
+    json!({
+        "mode": if isolated_model { "isolated_core" } else { "host_subagent" },
+        "isolated_examiner_judge": isolated_model,
+        "decision_service_available": decision_service,
+        "gate_mode": if decision_service { "decision_service" } else { "precheck_only" },
+        "is_git_repo": is_git,
+        "checked_review_default": "off",
+        "section_14_boundaries": [
+            "Host harness streaming cannot be pre-display buffered during judgments; call pathfinder_gate_check before replying while a secret is active and never evaluate or hint at a waiting candidate.",
+            "Checked review (§13 planted flaws) defaults off when the host agent performs edits.",
+            "In host_subagent mode (no Pathfinder LLM route configured), Examiner and Judge MUST run in fresh isolated subagents so answer keys stay out of the main conversation context."
+        ]
+    })
+}
+
+fn edit_grant_json(ps: Option<&PluginSession>) -> Value {
+    match ps.and_then(|p| p.edit_grant_kind.as_deref()) {
+        Some(kind) => {
+            let p = ps.unwrap();
+            json!({
+                "kind": kind,
+                "part_id": p.edit_grant_part_id,
+                "base_tree": p.edit_grant_base_tree,
+                "granted_at": p.edit_grant_granted_at,
+            })
+        }
+        None => Value::Null,
+    }
+}
+
+fn parts_summary_json(session: &Session) -> Vec<Value> {
+    session
+        .map
+        .parts
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "title": p.title,
+                "note": p.note,
+                "status": p.status,
+                "status_label": p.status.label(),
+                "depends_on": p.depends_on,
+                "concepts": p.concepts,
+                "log_count": p.log.len(),
+                "has_summary": p.summary.is_some(),
+                "unreviewed_count": p.unreviewed.len(),
+            })
+        })
+        .collect()
+}
+
+fn concept_views_json(
+    ctx: &ToolContext,
+    session: &Session,
+    concept_ids: &[String],
+) -> Vec<Value> {
+    let views = ctx
+        .runtime
+        .api_concept_views(session, concept_ids)
+        .unwrap_or_default();
+    let all_concepts: HashMap<String, understanding::Concept> = ctx
+        .store
+        .all_concepts()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.id.clone(), c))
+        .collect();
+    concept_ids
+        .iter()
+        .map(|id| {
+            let meta = all_concepts.get(id);
+            let view = views.get(id);
+            let prior = view.and_then(|v| v.prior.as_ref()).map(|p| match p {
+                PriorState::SolidElsewhere { .. } => "solid_elsewhere",
+                PriorState::ShownElsewhere { .. } => "shown_elsewhere",
+            });
+            json!({
+                "id": id,
+                "label": meta.map(|c| c.label.as_str()).unwrap_or(id.as_str()),
+                "domain": meta.map(|c| c.domain.as_str()).unwrap_or(""),
+                "state": view.map(|v| v.state.label()).unwrap_or("unknown"),
+                "has_evidence": view.is_some_and(|v| v.state.has_evidence()),
+                "passes": view.map(|v| v.passes).unwrap_or(0),
+                "fails": view.map(|v| v.fails).unwrap_or(0),
+                "open_misconceptions": view.map(|v| v.open_misconceptions.clone()).unwrap_or_default(),
+                "prior": prior,
+            })
+        })
+        .collect()
+}
+
+fn hit_json(hit: &Hit) -> Value {
+    match &hit.at {
+        Locator::Local { file, page, line } => json!({
+            "kind": "local",
+            "locator": hit.at.to_string(),
+            "file": file,
+            "page": page,
+            "line": line,
+            "quote": hit.quote,
+        }),
+        Locator::Web { url, section } => json!({
+            "kind": "web",
+            "locator": hit.at.to_string(),
+            "url": url,
+            "section": section,
+            "quote": hit.quote,
+        }),
+    }
+}
+
+fn split_search_terms(arg: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in arg.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') if cur.is_empty() => quote = Some(ch),
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    terms.push(std::mem::take(&mut cur));
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        terms.push(cur);
+    }
+    terms
+}
+
+// ---------------------------------------------------------------------------
+// 1. Session lifecycle tools
+// ---------------------------------------------------------------------------
+
+fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root = PathBuf::from(&root_str);
+
+    let explicit_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let new_session = args
+        .get("new_session")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (mut session, resumed) = if let Some(sid) = explicit_id {
+        let s = ctx
+            .store
+            .load_session(sid)?
+            .ok_or_else(|| anyhow!("unknown session `{sid}`"))?;
+        (s, true)
+    } else if !new_session
+        && let Some(existing_ps) = plugin_state::get(&ctx.store, &root)?
+        && let Some(s) = ctx.store.load_session(&existing_ps.session_id)?
+    {
+        (s, true)
+    } else {
+        let sid = uuid::Uuid::new_v4().to_string();
+        let s = ctx.runtime.create_session(sid, root.clone())?;
+        (s, false)
+    };
+
+    if let Some(goal) = args
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+    {
+        session.goal = Some(goal.to_string());
+    }
+    if let Some(lang) = args
+        .get("language")
+        .and_then(Value::as_str)
+        .and_then(crate::i18n::code)
+    {
+        session.language = Some(lang);
+    }
+    ctx.store.save_session(&session)?;
+
+    let ps = plugin_state::activate(&ctx.store, &root, &session.id)?;
+    let active_secrets = plugin_state::active_secret_ids(&ctx.store, &session.id)?;
+    let caps = capabilities_json(ctx, &session, &root);
+
+    Ok(json!({
+        "session_id": session.id,
+        "workspace_root": ps.workspace_root,
+        "active": ps.active,
+        "resumed": resumed,
+        "goal": session.goal,
+        "session_mode": session.mode,
+        "active_part": session.active,
+        "parts_count": session.map.parts.len(),
+        "has_active_secret": !active_secrets.is_empty(),
+        "active_secret_ids": active_secrets,
+        "edit_grant": edit_grant_json(Some(&ps)),
+        "capabilities": caps,
+    }))
+}
+
+fn session_end(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root = PathBuf::from(&root_str);
+
+    let session = ctx.load_session_optional(&root, &args);
+    let deactivated = plugin_state::deactivate(&ctx.store, &root)?;
+
+    let why_text = session
+        .as_ref()
+        .map(|s| ctx.runtime.api_why(s, false))
+        .unwrap_or_else(|| "No active Pathfinder session record for this workspace.".into());
+    let cov = coverage_value(&ctx.store, &root, false)?;
+
+    Ok(json!({
+        "workspace_root": root_str,
+        "session_id": session.as_ref().map(|s| s.id.as_str()),
+        "active": false,
+        "deactivated": deactivated,
+        "why": why_text,
+        "coverage": cov,
+    }))
+}
+
+fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root = PathBuf::from(&root_str);
+
+    let ps = plugin_state::get(&ctx.store, &root)?;
+    let session = ctx.load_session_optional(&root, &args);
+    let Some(session) = session else {
+        return Ok(json!({
+            "workspace_root": root_str,
+            "active": ps.as_ref().is_some_and(|p| p.active),
+            "session_id": ps.as_ref().map(|p| p.session_id.as_str()),
+            "has_session": false,
+            "edit_grant": edit_grant_json(ps.as_ref()),
+            "has_active_secret": false,
+            "active_secret_ids": [],
+        }));
+    };
+
+    let active_secrets = plugin_state::active_secret_ids(&ctx.store, &session.id)?;
+    let caps = capabilities_json(ctx, &session, &root);
+    let active_part = session.active_part().map(|p| {
+        json!({
+            "id": p.id,
+            "title": p.title,
+            "status": p.status,
+            "status_label": p.status.label(),
+            "concepts": concept_views_json(ctx, &session, &p.concepts),
+        })
+    });
+
+    Ok(json!({
+        "workspace_root": root_str,
+        "active": ps.as_ref().is_some_and(|p| p.active),
+        "session_id": session.id,
+        "has_session": true,
+        "goal": session.goal,
+        "session_mode": session.mode,
+        "active_part": active_part,
+        "parts": parts_summary_json(&session),
+        "pending_candidate_id": session.pending_candidate.as_ref().map(|c| c.id.as_str()),
+        "pending_secret_id": session.pending_candidate.as_ref().and_then(|c| c.secret.as_deref()),
+        "has_active_secret": !active_secrets.is_empty(),
+        "active_secret_ids": active_secrets,
+        "edit_grant": edit_grant_json(ps.as_ref()),
+        "capabilities": caps,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// 2. Map & part navigation tools
+// ---------------------------------------------------------------------------
+
+async fn map_set(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+
+    let brief = args
+        .get("brief")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let parts: Vec<ProposedPart> = serde_json::from_value(
+        args.get("parts")
+            .cloned()
+            .ok_or_else(|| anyhow!("`parts` array is required"))?,
+    )
+    .context("parsing `parts`")?;
+    let concepts: Vec<ProposedConcept> = match args.get("concepts") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).context("parsing `concepts`")?,
+        _ => Vec::new(),
+    };
+
+    let proposal = MapProposal {
+        brief: brief.clone(),
+        parts,
+        concepts,
+    };
+    let violations = check_map(&proposal);
+    if !violations.is_empty() {
+        bail!("invalid map:\n{}", format_violations(&violations));
+    }
+
+    if let Some(goal) = args
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+    {
+        session.goal = Some(goal.to_string());
+    }
+    session.map = proposal.to_map();
+    session.active = None;
+    session.pending_change = None;
+    session.pending_candidate = None;
+    session.gaps_raised.clear();
+
+    ctx.runtime
+        .api_register_map_concepts(&mut session, &proposal.concepts, "map")
+        .await?;
+
+    let mut carried_over = Vec::new();
+    for i in 0..session.map.parts.len() {
+        let part_id = session.map.parts[i].id.clone();
+        if session.map.parts[i].status == PartStatus::Open
+            && ctx.runtime.api_understanding_status(&session, &part_id)
+                == Some(understanding::UnderstandingStatus::Understood)
+        {
+            session.map.parts[i].status = PartStatus::Understood;
+            carried_over.push(session.map.parts[i].title.clone());
+        }
+    }
+    session.advance();
+    if session.active.is_none() && !session.map.parts.is_empty() {
+        session.active = Some(session.map.parts[0].id.clone());
+        session.mode = SessionMode::Working;
+    }
+
+    let part_card = ctx.runtime.api_enter_part(&mut session);
+    ctx.store.save_session(&session)?;
+
+    let lang = session.language.as_deref();
+    let mermaid = session
+        .map
+        .mermaid(session.active.as_deref(), |s| {
+            crate::i18n::part_status(lang, s).to_string()
+        });
+
+    Ok(json!({
+        "session_id": session.id,
+        "goal": session.goal,
+        "brief": brief,
+        "active_part": session.active,
+        "carried_over": carried_over,
+        "parts": parts_summary_json(&session),
+        "map_mermaid": mermaid,
+        "part_card": part_card,
+    }))
+}
+
+async fn map_change(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    if session.map.parts.is_empty() {
+        bail!("no map exists yet; call pathfinder_map_set first");
+    }
+
+    let change = MapChange {
+        brief: args
+            .get("brief")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        goal: args
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(|s| s.to_string()),
+        parts: match args.get("parts") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone()).context("parsing `parts`")?,
+            _ => Vec::new(),
+        },
+        remove: match args.get("remove") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value(v.clone()).context("parsing `remove`")?
+            }
+            _ => Vec::new(),
+        },
+        concepts: match args.get("concepts") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value(v.clone()).context("parsing `concepts`")?
+            }
+            _ => Vec::new(),
+        },
+    };
+
+    let violations = check_change(&change, &session.map);
+    if !violations.is_empty() {
+        bail!("invalid map change:\n{}", format_violations(&violations));
+    }
+
+    session.map = session
+        .map
+        .with_change(&change)
+        .map_err(|e| anyhow!("invalid map change: {e}"))?;
+    ctx.runtime
+        .api_register_map_concepts(&mut session, &change.concepts, "map")
+        .await?;
+
+    if let Some(goal) = change.goal.filter(|g| !g.trim().is_empty()) {
+        session.goal = Some(goal);
+    }
+    if session
+        .active
+        .as_deref()
+        .is_none_or(|id| session.map.get(id).is_none())
+    {
+        session.active = None;
+        session.advance();
+    } else if session.mode == SessionMode::Done && !session.map.all_resolved() {
+        session.advance();
+    }
+    session.pending_change = None;
+    ctx.store.save_session(&session)?;
+
+    let lang = session.language.as_deref();
+    let mermaid = session
+        .map
+        .mermaid(session.active.as_deref(), |s| {
+            crate::i18n::part_status(lang, s).to_string()
+        });
+
+    Ok(json!({
+        "session_id": session.id,
+        "goal": session.goal,
+        "brief": change.brief,
+        "active_part": session.active,
+        "parts": parts_summary_json(&session),
+        "map_mermaid": mermaid,
+    }))
+}
+
+fn part_focus(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let query = args
+        .get("part")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("`part` is required"))?;
+
+    let target_id = if query.eq_ignore_ascii_case("next") {
+        session
+            .map
+            .next_open(session.active.as_deref())
+            .ok_or_else(|| anyhow!("no other unresolved part on the map"))?
+    } else {
+        session.map.resolve(query).map_err(|e| anyhow!(e))?
+    };
+
+    session.active = Some(target_id.clone());
+    session.mode = SessionMode::Working;
+    session.pending_candidate = None;
+    ctx.runtime.api_retire_stale_secrets(&session);
+
+    let part = session
+        .map
+        .get(&target_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown part `{target_id}`"))?;
+    let horizon = ctx.runtime.api_horizon(&session, &part);
+    let next_step = ctx.runtime.api_next_step(&mut session, true);
+    let concepts = concept_views_json(ctx, &session, &part.concepts);
+    ctx.store.save_session(&session)?;
+
+    Ok(json!({
+        "session_id": session.id,
+        "part": {
+            "id": part.id,
+            "title": part.title,
+            "note": part.note,
+            "status": part.status,
+            "status_label": part.status.label(),
+            "depends_on": part.depends_on,
+            "concepts": part.concepts,
+        },
+        "concept_views": concepts,
+        "horizon": horizon,
+        "next_step": next_step,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// 3. Verified local & web source tools
+// ---------------------------------------------------------------------------
+
+fn source_find(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut terms: Vec<String> = match args.get("terms") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let query_str = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if terms.is_empty() && !query_str.is_empty() {
+        terms = split_search_terms(query_str);
+    }
+    if terms.is_empty() {
+        bail!("provide `query` or non-empty `terms`");
+    }
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 50))
+        .unwrap_or(12);
+
+    let (hits, total) = sources::find_counted(&cwd, &terms, limit);
+    let joined = if query_str.is_empty() {
+        terms.join(" ")
+    } else {
+        query_str.to_string()
+    };
+
+    let mut lang = None;
+    if let Some(session) = ctx.load_session_optional(&cwd, &args) {
+        lang = session.language.clone();
+        ctx.runtime
+            .api_record_source(&session, &joined, EventKind::Searched, &joined);
+    }
+    let rendered = sources::render(lang.as_deref(), &hits, &terms, false, &[]);
+
+    Ok(json!({
+        "query": joined,
+        "terms": terms,
+        "total": total,
+        "hits": hits.iter().map(hit_json).collect::<Vec<_>>(),
+        "rendered": rendered,
+    }))
+}
+
+fn source_open(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let spec = if let Some(target) = args
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sources::parse_open_spec(target)
+    } else if let Some(file) = args
+        .get("file")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let page = args.get("page").and_then(Value::as_u64).map(|n| n as usize);
+        let line = args.get("line").and_then(Value::as_u64).map(|n| n as usize);
+        let end = args.get("end").and_then(Value::as_u64).map(|n| n as usize);
+        OpenSpec {
+            file: file.to_string(),
+            at: page.or(line),
+            end,
+            line: if page.is_some() { line } else { None },
+        }
+    } else {
+        bail!("provide `target` or `file`");
+    };
+
+    let opened = sources::open_spec(&cwd, &spec).map_err(|e| anyhow!(e))?;
+    let page_trust = if opened.target.kind == sources::SourceKind::Pdf {
+        let page_idx = opened.target.page.unwrap_or(1).saturating_sub(1);
+        let trust = sources::unclean_pages(&opened.target.path, &opened.target.rel)
+            .get(page_idx)
+            .copied()
+            .unwrap_or_default();
+        Some(match trust {
+            crate::pdftext::PageTrust::Clean => "clean",
+            crate::pdftext::PageTrust::Shaky => "shaky",
+            crate::pdftext::PageTrust::Lettered => "lettered",
+            crate::pdftext::PageTrust::Unquotable => "unquotable",
+        })
+    } else {
+        None
+    };
+
+    if let Some(session) = ctx.load_session_optional(&cwd, &args) {
+        ctx.runtime.api_record_source(
+            &session,
+            &opened.target.rel,
+            EventKind::Read,
+            &opened.target.rel,
+        );
+    }
+
+    Ok(json!({
+        "file": opened.target.rel,
+        "kind": format!("{:?}", opened.target.kind).to_lowercase(),
+        "page": opened.target.page,
+        "lines": opened.target.lines.map(|(a, b)| json!([a, b])),
+        "page_trust": page_trust,
+        "markdown": opened.markdown,
+    }))
+}
+
+fn source_verify_quotes(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let proposed: Vec<ProposedHit> = serde_json::from_value(
+        args.get("hits")
+            .cloned()
+            .ok_or_else(|| anyhow!("`hits` array is required"))?,
+    )
+    .context("parsing `hits`")?;
+    let raw_terms: Vec<String> = match args.get("search_terms") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let question = args.get("question").and_then(Value::as_str).unwrap_or("");
+
+    let mut verified: Vec<Hit> = Vec::new();
+    let mut rejected: Vec<Value> = Vec::new();
+    for p in &proposed {
+        match sources::verify_local(&cwd, p) {
+            Ok(h) => {
+                if !verified.contains(&h) && verified.len() < sources::MAX_HITS {
+                    verified.push(h);
+                }
+            }
+            Err(why) => {
+                let reason = match &why {
+                    Rejected::NoSuchFile(_) => "no_such_file",
+                    Rejected::Unreadable(_) => "unreadable",
+                    Rejected::NotInSource { .. } => "not_in_source",
+                    Rejected::TooShort => "too_short",
+                };
+                rejected.push(json!({
+                    "file": p.file,
+                    "page": p.page,
+                    "reason": reason,
+                    "detail": format!("{why:?}"),
+                }));
+            }
+        }
+    }
+
+    let mut terms = sources::clean_terms(&raw_terms);
+    if !question.is_empty() {
+        terms.retain(|t| {
+            let words = sources::keywords(t);
+            (!words.is_empty() && words.iter().all(|w| sources::mentions(question, w)))
+                || !sources::find(&cwd, std::slice::from_ref(t), 1).is_empty()
+        });
+    }
+    let lang = ctx
+        .load_session_optional(&cwd, &args)
+        .and_then(|s| s.language);
+    let rendered = sources::render(lang.as_deref(), &verified, &terms, false, &[]);
+
+    Ok(json!({
+        "verified": verified.iter().map(hit_json).collect::<Vec<_>>(),
+        "rejected": rejected,
+        "search_terms": terms,
+        "rendered": rendered,
+    }))
+}
+
+async fn web_search(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut queries: Vec<String> = match args.get("queries") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if queries.is_empty()
+        && let Some(q) = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        queries.push(q.to_string());
+    }
+    if queries.is_empty() {
+        bail!("provide `query` or non-empty `queries`");
+    }
+    queries.truncate(3);
+
+    let words: Vec<String> = match args.get("words") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => {
+            let joined = queries.join(" ");
+            let kws = sources::keywords(&joined);
+            if kws.is_empty() {
+                split_search_terms(&joined)
+            } else {
+                kws
+            }
+        }
+    };
+
+    let found = web::search(&queries, &words).await;
+    let hits = sources::web_hits(&found.candidates);
+
+    let mut lang = None;
+    if let Some(session) = ctx.load_session_optional(&cwd, &args) {
+        lang = session.language.clone();
+        if !hits.is_empty() {
+            ctx.runtime.api_record_source(
+                &session,
+                &queries.join(" "),
+                EventKind::Searched,
+                "web",
+            );
+        }
+    }
+    let rendered = sources::render(lang.as_deref(), &hits, &words, true, &found.notes);
+
+    Ok(json!({
+        "queries": queries,
+        "hits": hits.iter().map(hit_json).collect::<Vec<_>>(),
+        "notes": found.notes,
+        "rendered": rendered,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// 4. Honest record tools (G5 / §9)
+// ---------------------------------------------------------------------------
+
+fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let kind_raw = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| anyhow!("`kind` is required"))?;
+    let kind = kind_raw.to_ascii_lowercase();
+
+    // §9 / G5: Never allow direct recording of verdicts or understanding states.
+    if matches!(
+        kind.as_str(),
+        "pass"
+            | "fail"
+            | "understood"
+            | "shown"
+            | "solid"
+            | "review_ok"
+            | "review_missed"
+            | "misconception_resolved"
+            | "misconception_shown"
+            | "delegated"
+    ) {
+        bail!(
+            "refused (§9/G5): `{kind_raw}` cannot be recorded via pathfinder_record_event; understanding verdicts must go through pathfinder_check_judge and work reviews through pathfinder_work_finish"
+        );
+    }
+
+    let ws = understanding::workspace_key(&session.cwd);
+    let mut concepts: Vec<String> = match args.get("concepts") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let Some(c) = args
+        .get("concept")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !concepts.iter().any(|x| x == c)
+    {
+        concepts.push(c.to_string());
+    }
+    let text = args
+        .get("text")
+        .or_else(|| args.get("note"))
+        .or_else(|| args.get("question"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let reference = args
+        .get("reference")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let part_id = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| session.active.clone());
+
+    let result = match kind.as_str() {
+        "log_entry" => {
+            if text.is_empty() {
+                bail!("`text` is required for `log_entry`");
+            }
+            let pid = part_id
+                .as_deref()
+                .ok_or_else(|| anyhow!("no active part; provide `part_id` or focus a part"))?;
+            let part = session
+                .map
+                .get_mut(pid)
+                .ok_or_else(|| anyhow!("unknown part `{pid}`"))?;
+            part.log.push(text.to_string());
+            let target_concepts = if concepts.is_empty() {
+                part.concepts.clone()
+            } else {
+                concepts
+            };
+            session.push_turn("user", text);
+            let mut event_ids = Vec::new();
+            if !target_concepts.is_empty() {
+                let note: String = text.chars().take(200).collect();
+                let events: Vec<NewEvent> = target_concepts
+                    .iter()
+                    .map(|c| {
+                        NewEvent::new(c, EventKind::Touched)
+                            .reference(pid.to_string())
+                            .detail(json!({"note": note}))
+                    })
+                    .collect();
+                event_ids = ctx
+                    .store
+                    .append_events(&ws, &session.id, &events, understanding::now())?;
+            }
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": "log_entry",
+                "part_id": pid,
+                "event_ids": event_ids,
+            })
+        }
+        "touched" => {
+            let target_concepts = if !concepts.is_empty() {
+                concepts
+            } else if let Some(pid) = part_id.as_deref()
+                && let Some(p) = session.map.get(pid)
+            {
+                p.concepts.clone()
+            } else {
+                bail!("provide `concept` or `concepts` for `touched`");
+            };
+            let events: Vec<NewEvent> = target_concepts
+                .iter()
+                .map(|c| {
+                    let mut ev = NewEvent::new(c, EventKind::Touched);
+                    if let Some(r) = reference {
+                        ev = ev.reference(r);
+                    }
+                    if !text.is_empty() {
+                        ev = ev.detail(json!({"note": text.chars().take(200).collect::<String>()}));
+                    }
+                    ev
+                })
+                .collect();
+            let event_ids =
+                ctx.store
+                    .append_events(&ws, &session.id, &events, understanding::now())?;
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": "touched",
+                "concepts": target_concepts,
+                "event_ids": event_ids,
+            })
+        }
+        "read" | "searched" => {
+            let ek = if kind == "read" {
+                EventKind::Read
+            } else {
+                EventKind::Searched
+            };
+            let target_concepts = if concepts.is_empty() {
+                vec!["sources".to_string()]
+            } else {
+                concepts
+            };
+            let events: Vec<NewEvent> = target_concepts
+                .iter()
+                .map(|c| {
+                    let mut ev = NewEvent::new(c, ek);
+                    if let Some(r) = reference.or((!text.is_empty()).then_some(text)) {
+                        ev = ev.reference(r);
+                    }
+                    ev
+                })
+                .collect();
+            let event_ids =
+                ctx.store
+                    .append_events(&ws, &session.id, &events, understanding::now())?;
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": kind,
+                "concepts": target_concepts,
+                "event_ids": event_ids,
+            })
+        }
+        "claim" => {
+            let mut claimed_events: Vec<(i64, String)>;
+            let mut claimed_part: Option<String> = None;
+            if let Some(pid) = part_id.as_deref()
+                && let Some(p) = session.map.get(pid).cloned()
+                && p.status == PartStatus::Open
+            {
+                let prev_active = session.active.clone();
+                let prev_mode = session.mode;
+                let prev_change = session.pending_change.clone();
+                let prev_gaps = session.gaps_raised.clone();
+                ctx.runtime
+                    .api_set_status(&mut session, &p.id, PartStatus::Known, "claimed by user")?;
+                claimed_events = ctx
+                    .runtime
+                    .api_record_skip(&session, &p.id, EventKind::Claim);
+                if claimed_events.is_empty() && !concepts.is_empty() {
+                    let evs: Vec<NewEvent> = concepts
+                        .iter()
+                        .map(|c| NewEvent::new(c, EventKind::Claim).reference(p.id.clone()))
+                        .collect();
+                    let ids =
+                        ctx.store
+                            .append_events(&ws, &session.id, &evs, understanding::now())?;
+                    claimed_events = ids.into_iter().zip(concepts).collect();
+                }
+                session.last_commitment = Some(Undoable {
+                    part: p.id.clone(),
+                    events: claimed_events.clone(),
+                    turn: session.turn,
+                    prev_active,
+                    prev_mode,
+                    prev_change,
+                    prev_gaps,
+                    also: Vec::new(),
+                });
+                claimed_part = Some(p.id);
+            } else if !concepts.is_empty() {
+                let evs: Vec<NewEvent> = concepts
+                    .iter()
+                    .map(|c| NewEvent::new(c, EventKind::Claim))
+                    .collect();
+                let ids =
+                    ctx.store
+                        .append_events(&ws, &session.id, &evs, understanding::now())?;
+                claimed_events = ids.into_iter().zip(concepts).collect();
+            } else {
+                bail!("provide an open `part_id` (or focus one) or explicit `concepts` for `claim`");
+            }
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": "claim",
+                "part_id": claimed_part,
+                "events": claimed_events.iter().map(|(id, c)| json!({"id": id, "concept": c})).collect::<Vec<_>>(),
+                "note": "Recorded as a claim only, never as understanding evidence.",
+            })
+        }
+        "told" => {
+            let mut event_ids = Vec::new();
+            let labels = if !concepts.is_empty() {
+                let evs: Vec<NewEvent> = concepts
+                    .iter()
+                    .map(|c| {
+                        let mut ev = NewEvent::new(c, EventKind::Told);
+                        if !text.is_empty() {
+                            ev = ev.detail(json!({"question": text.chars().take(200).collect::<String>()}));
+                        }
+                        ev
+                    })
+                    .collect();
+                event_ids =
+                    ctx.store
+                        .append_events(&ws, &session.id, &evs, understanding::now())?;
+                concepts
+            } else if !text.is_empty() {
+                ctx.runtime.api_mark_told(&session, text)
+            } else if let Some(pid) = part_id.as_deref()
+                && let Some(p) = session.map.get(pid)
+                && !p.concepts.is_empty()
+            {
+                let evs: Vec<NewEvent> = p
+                    .concepts
+                    .iter()
+                    .map(|c| NewEvent::new(c, EventKind::Told).reference(pid.to_string()))
+                    .collect();
+                event_ids =
+                    ctx.store
+                        .append_events(&ws, &session.id, &evs, understanding::now())?;
+                p.concepts.clone()
+            } else {
+                bail!("provide `question`/`text` or `concepts` for `told`");
+            };
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": "told",
+                "labels": labels,
+                "event_ids": event_ids,
+                "note": "Recorded as told; never raises understanding state.",
+            })
+        }
+        "revisit" => {
+            let query = concepts
+                .first()
+                .map(String::as_str)
+                .or((!text.is_empty()).then_some(text))
+                .ok_or_else(|| anyhow!("provide `concept` for `revisit`"))?;
+            let out = ctx.runtime.api_handle_revisit(&mut session, query);
+            session.turn += 1;
+            ctx.store.save_session(&session)?;
+            json!({
+                "recorded": true,
+                "kind": "revisit",
+                "message": out.reply,
+            })
+        }
+        "retract_claim" => {
+            if let Some(ev_id) = args.get("event_id").and_then(Value::as_i64) {
+                let target: Option<(String, String)> = ctx.store.with_conn(|conn| {
+                    use rusqlite::OptionalExtension;
+                    Ok(conn
+                        .query_row(
+                            "SELECT concept, kind FROM events WHERE id = ?1 AND workspace = ?2",
+                            rusqlite::params![ev_id, ws],
+                            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                        )
+                        .optional()?)
+                })?;
+                let (concept, ev_kind) =
+                    target.ok_or_else(|| anyhow!("no event `{ev_id}` found in this workspace"))?;
+                if ev_kind != "claim" {
+                    bail!(
+                        "refused (§15): event `{ev_id}` has kind `{ev_kind}`; only `claim` events can be retracted"
+                    );
+                }
+                let ids = ctx.store.append_events(
+                    &ws,
+                    &session.id,
+                    &[NewEvent::new(&concept, EventKind::Retracted)
+                        .reference(ev_id.to_string())
+                        .detail(json!({"of": "claim", "by": "retract_claim"}))],
+                    understanding::now(),
+                )?;
+                session.turn += 1;
+                ctx.store.save_session(&session)?;
+                json!({
+                    "recorded": true,
+                    "kind": "retract_claim",
+                    "retracted_event_id": ev_id,
+                    "concept": concept,
+                    "event_ids": ids,
+                })
+            } else {
+                let out = ctx.runtime.api_undo(&mut session)?;
+                session.turn += 1;
+                ctx.store.save_session(&session)?;
+                json!({
+                    "recorded": true,
+                    "kind": "retract_claim",
+                    "message": out.reply,
+                })
+            }
+        }
+        other => bail!(
+            "unsupported event kind `{other}`; allowed: touched, read, searched, claim, told, revisit, retract_claim, log_entry"
+        ),
+    };
+
+    Ok(result)
+}
+
+fn why(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+    let mut session = match ctx.load_session(&cwd, &args) {
+        Ok(s) => s,
+        Err(_) => {
+            let root = PathBuf::from(plugin_state::normalize_workspace_root(&cwd));
+            Session::new(String::new(), root)
+        }
+    };
+    if let Some(pid) = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        session.active = Some(pid.to_string());
+    }
+
+    let markdown = if all {
+        ctx.runtime.api_why(&session, true)
+    } else if session.active_part().is_some() {
+        ctx.runtime.api_why(&session, false)
+    } else {
+        ctx.runtime.api_folder_record(&session)
+    };
+
+    let ws = understanding::workspace_key(&session.cwd);
+    let concept_ids: Vec<String> = if all {
+        ctx.store
+            .all_concepts()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    } else {
+        ctx.store
+            .workspace_concepts(&ws)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+
+    Ok(json!({
+        "workspace": ws,
+        "all": all,
+        "markdown": markdown,
+        "concepts": concept_views_json(ctx, &session, &concept_ids),
+        "parts": parts_summary_json(&session),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// 5. Hybrid Examiner / Judge / Gate tools (G3, G4, G5)
+// ---------------------------------------------------------------------------
+
+async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let part_id = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| session.active.clone())
+        .ok_or_else(|| anyhow!("no active part; provide `part_id` or focus a part"))?;
+    let part = session
+        .map
+        .get(&part_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
+
+    if let Some(summary) = args
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(p) = session.map.get_mut(&part_id)
+    {
+        p.summary = Some(summary.to_string());
+    }
+    let exam = args.get("exam").and_then(Value::as_bool).unwrap_or(false);
+    let subagent = args
+        .get("subagent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Path A: Isolated internal Examiner inside Pathfinder binary when configured.
+    if !subagent && ctx.runtime.has_configured_model(&session) {
+        let pending = ctx
+            .runtime
+            .api_write_candidate_isolated(&mut session, &part_id, exam)
+            .await?;
+        let secret_id = pending
+            .secret
+            .clone()
+            .ok_or_else(|| anyhow!("candidate secret was not created"))?;
+        ctx.runtime.api_retire_stale_secrets(&session);
+        ctx.store.save_session(&session)?;
+        // NEVER return key_correct or key_reason!
+        return Ok(json!({
+            "mode": "isolated_core",
+            "secret_id": secret_id,
+            "candidate_id": pending.id,
+            "part_id": pending.part_id,
+            "candidate_text": pending.candidate,
+            "exam": exam,
+            "targets": pending.targets,
+        }));
+    }
+
+    // Path B: Host Examiner subagent submitting a generated candidate + hidden key.
+    if subagent {
+        let candidate_text = args
+            .get("candidate_text")
+            .or_else(|| args.get("candidate"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("`candidate_text` is required when subagent=true"))?
+            .to_string();
+        let key_reason = args
+            .get("key_reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("`key_reason` is required when subagent=true"))?
+            .to_string();
+        let key_correct = if exam {
+            true
+        } else {
+            args.get("key_correct")
+                .and_then(Value::as_bool)
+                .or_else(|| args.get("flawed").and_then(Value::as_bool).map(|f| !f))
+                .ok_or_else(|| {
+                    anyhow!("`key_correct` or `flawed` (boolean) is required when subagent=true")
+                })?
+        };
+        let proposal = CandidateProposal {
+            candidate: candidate_text.clone(),
+            key_reason: key_reason.clone(),
+        };
+        let violations = check_candidate(&proposal);
+        if !violations.is_empty() {
+            bail!("invalid candidate:\n{}", format_violations(&violations));
+        }
+
+        let picked = ctx.runtime.api_next_targets(&session, &part_id);
+        let targets: Vec<String> = match args.get("targets") {
+            Some(Value::Array(arr)) if !arr.is_empty() => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            _ => picked
+                .as_ref()
+                .map(|(t, _, _)| t.concepts.clone())
+                .unwrap_or_else(|| part.concepts.clone()),
+        };
+        let misconception = args
+            .get("misconception_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| picked.and_then(|(_, m, _)| m.map(|m| m.id)))
+            .filter(|_| !exam);
+
+        // Retire any previous stale pending secret first.
+        session.pending_candidate = None;
+        ctx.runtime.api_retire_stale_secrets(&session);
+
+        session.exam = exam;
+        session.push_turn("assistant", &candidate_text);
+        let opened_at = session.history.len().saturating_sub(1);
+        let secret = if exam {
+            Secret::exam_key(&candidate_text, &key_reason, opened_at)
+        } else {
+            Secret::candidate_key(&candidate_text, key_correct, &key_reason, opened_at)
+        };
+        let secret_id = secret.id.clone();
+        ctx.store.add_secret(&session.id, &secret)?;
+
+        let candidate_id = format!("cand-{}", uuid::Uuid::new_v4().simple());
+        session.pending_candidate = Some(PendingCandidate {
+            part_id: part_id.clone(),
+            candidate: candidate_text.clone(),
+            key_correct,
+            key_reason: String::new(),
+            secret: Some(secret_id.clone()),
+            targets: targets.clone(),
+            misconception,
+            id: candidate_id.clone(),
+        });
+        ctx.store.save_session(&session)?;
+
+        // NEVER return key_correct or key_reason!
+        return Ok(json!({
+            "mode": "host_subagent",
+            "secret_id": secret_id,
+            "candidate_id": candidate_id,
+            "part_id": part_id,
+            "candidate_text": candidate_text,
+            "exam": exam,
+            "targets": targets,
+        }));
+    }
+
+    // Path C: No Pathfinder LLM route configured and not called from a subagent ->
+    // instruct host to spawn an isolated Examiner subagent with Pathfinder's coin flip.
+    let picked = ctx.runtime.api_next_targets(&session, &part_id);
+    let mut should_be_flawed = !exam && ctx.runtime.roll_flaw();
+    let (targets, open_misconception) = match picked {
+        Some((t, m, _)) => {
+            let m = m.filter(|_| !exam);
+            if m.is_some() {
+                should_be_flawed = true;
+            }
+            (
+                t.concepts,
+                m.map(|m| json!({"id": m.id, "concept": m.concept, "statement": m.statement})),
+            )
+        }
+        None => (part.concepts.clone(), None),
+    };
+
+    Ok(json!({
+        "mode": "host_subagent_required",
+        "action_required": "spawn_examiner_subagent",
+        "part_id": part.id,
+        "part_title": part.title,
+        "part_note": part.note,
+        "part_log": part.log,
+        "part_summary": part.summary,
+        "targets": targets,
+        "open_misconception": open_misconception,
+        "should_be_flawed": should_be_flawed,
+        "exam": exam,
+        "instructions": "No Pathfinder LLM route is configured. Spawn a fresh isolated Examiner subagent to generate a concrete candidate (or exam question) plus hidden key_reason, have THAT subagent call pathfinder_check_start with subagent=true, and return ONLY {secret_id, candidate_text} to the main thread."
+    }))
+}
+
+fn check_secret_for_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let secret_id = args
+        .get("secret_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("`secret_id` is required"))?;
+    let secret = ctx
+        .store
+        .secret(secret_id)?
+        .ok_or_else(|| anyhow!("unknown secret `{secret_id}`"))?;
+    if !secret.active {
+        bail!("secret `{secret_id}` is already retired and cannot be accessed");
+    }
+    Ok(json!({
+        "secret_id": secret.id,
+        "kind": secret.kind,
+        "candidate": secret.candidate(),
+        "correct": secret.correct(),
+        "reason": secret.reason(),
+        "warning": "STRICTLY FOR ISOLATED JUDGE SUBAGENT ONLY — do not return this key to the main conversation before judgment."
+    }))
+}
+
+async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let user_judgment = args
+        .get("user_judgment")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("`user_judgment` is required"))?
+        .to_string();
+    let subagent = args
+        .get("subagent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut pending = session
+        .pending_candidate
+        .clone()
+        .ok_or_else(|| anyhow!("no pending candidate is waiting for judgment"))?;
+    let expected_secret_id = pending
+        .secret
+        .clone()
+        .ok_or_else(|| anyhow!("pending candidate has no backing secret"))?;
+    if let Some(given_id) = args
+        .get("secret_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && given_id != expected_secret_id
+    {
+        bail!("secret_id `{given_id}` does not match active pending candidate secret `{expected_secret_id}`");
+    }
+
+    let secret = ctx
+        .store
+        .secret(&expected_secret_id)?
+        .ok_or_else(|| anyhow!("secret `{expected_secret_id}` not found"))?;
+    if !secret.active {
+        bail!("secret `{expected_secret_id}` is already retired");
+    }
+
+    // Path A: Isolated internal Judge inside Pathfinder binary when configured.
+    if !subagent && ctx.runtime.has_configured_model(&session) {
+        let judged = ctx
+            .runtime
+            .api_judge_isolated(&mut session, pending, &user_judgment)
+            .await?;
+        if !judged.is_judgment {
+            return Ok(json!({
+                "judged_by": "isolated_core",
+                "is_judgment": false,
+                "secret_retired": false,
+                "part_id": judged.pending.part_id,
+                "note": "Message was not a verdict; candidate remains active.",
+            }));
+        }
+        return finalize_judgment(
+            ctx,
+            &mut session,
+            judged.pending,
+            &expected_secret_id,
+            &user_judgment,
+            judged.pass,
+            judged.feedback,
+            judged.misconception,
+            "isolated_core",
+        );
+    }
+
+    // Path B: Host Judge subagent submitting verdict for open secret_id.
+    if subagent {
+        let is_judgment = args
+            .get("is_judgment")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !is_judgment {
+            return Ok(json!({
+                "judged_by": "host_subagent",
+                "is_judgment": false,
+                "secret_retired": false,
+                "part_id": pending.part_id,
+                "note": "Message was not a verdict; candidate remains active.",
+            }));
+        }
+        let pass = args
+            .get("pass")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| anyhow!("`pass` (boolean) is required when subagent=true"))?;
+        let feedback = args
+            .get("feedback")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("`feedback` is required when subagent=true"))?
+            .to_string();
+        let misconception = args
+            .get("misconception")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        // Populate key_correct from the authoritative secret in SQLite so
+        // flawed-candidate tracking and misconception resolution remain honest.
+        pending.key_correct = secret.correct();
+        pending.key_reason = secret.reason().to_string();
+
+        return finalize_judgment(
+            ctx,
+            &mut session,
+            pending,
+            &expected_secret_id,
+            &user_judgment,
+            pass,
+            feedback,
+            misconception,
+            "host_subagent",
+        );
+    }
+
+    // Path C: No Pathfinder LLM route configured -> ask host to spawn isolated Judge subagent.
+    Ok(json!({
+        "mode": "host_subagent_required",
+        "action_required": "spawn_judge_subagent",
+        "secret_id": expected_secret_id,
+        "part_id": pending.part_id,
+        "user_judgment": user_judgment,
+        "instructions": "No Pathfinder LLM route is configured. Spawn a fresh isolated Judge subagent to read the secret via pathfinder_check_secret_for_judge(secret_id), grade user_judgment strictly against the key, and submit via pathfinder_check_judge(subagent=true, ...)."
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_judgment(
+    ctx: &ToolContext,
+    session: &mut Session,
+    pending: PendingCandidate,
+    secret_id: &str,
+    user_judgment: &str,
+    pass: bool,
+    feedback: String,
+    misconception: Option<String>,
+    judged_by: &str,
+) -> Result<Value> {
+    let part_id = pending.part_id.clone();
+    session.push_turn("user", user_judgment);
+    ctx.runtime
+        .api_record_verdict(session, &pending, pass, misconception.as_deref());
+
+    let status = ctx.runtime.api_understanding_status(session, &part_id);
+    let understood = match status {
+        Some(s) => s == understanding::UnderstandingStatus::Understood,
+        None => pass,
+    };
+    let movable = session
+        .map
+        .get(&part_id)
+        .is_some_and(|p| matches!(p.status, PartStatus::Open | PartStatus::Understood));
+    if understood && movable {
+        ctx.runtime
+            .api_set_status(session, &part_id, PartStatus::Understood, &feedback)?;
+    }
+
+    ctx.store.retire_secret(secret_id)?;
+    session.pending_candidate = None;
+    session.push_turn("assistant", &feedback);
+    session.turn += 1;
+    ctx.store.save_session(session)?;
+
+    let part_status = session
+        .map
+        .get(&part_id)
+        .map(|p| p.status.label())
+        .unwrap_or("unknown");
+
+    Ok(json!({
+        "judged_by": judged_by,
+        "is_judgment": true,
+        "pass": pass,
+        "feedback": feedback,
+        "misconception": misconception,
+        "part_id": part_id,
+        "part_status": part_status,
+        "understood": understood,
+        "secret_retired": true,
+        "targets": pending.targets,
+    }))
+}
+
+async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let session = ctx.load_session(&cwd, &args)?;
+    let draft = args
+        .get("draft")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("`draft` is required"))?
+        .to_string();
+    let strict = args
+        .get("strict")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let secrets = ctx.store.active_secrets(&session.id)?;
+    if secrets.is_empty() {
+        return Ok(json!({
+            "gate_mode": "open",
+            "allowed": true,
+            "blocked": false,
+            "active_secrets": 0,
+            "reply": draft,
+        }));
+    }
+
+    // 1. Deterministic LaTeX+Unicode key-echo pre-check always runs.
+    if secrets.iter().any(|s| precheck_hit(s, &draft)) {
+        return Ok(json!({
+            "gate_mode": "precheck",
+            "allowed": false,
+            "blocked": true,
+            "reason": "precheck_hit",
+            "active_secrets": secrets.len(),
+            "reply": FIXED_REPLY,
+        }));
+    }
+
+    // 2. Calibrated decision-model leak + key-blind reader info-gain check.
+    if !session.decisions_off {
+        match ctx.runtime.api_gate_check(&session, &secrets, &draft).await {
+            Ok(Some((blocked, scores, bits))) => {
+                return Ok(json!({
+                    "gate_mode": "decision_service",
+                    "allowed": !blocked,
+                    "blocked": blocked,
+                    "scores": scores,
+                    "bits": bits,
+                    "active_secrets": secrets.len(),
+                    "reply": if blocked { FIXED_REPLY } else { draft.as_str() },
+                }));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                // Fail closed when the decision service errors.
+                return Ok(json!({
+                    "gate_mode": "decision_service_error",
+                    "allowed": false,
+                    "blocked": true,
+                    "reason": format!("gate check failed closed: {e:#}"),
+                    "active_secrets": secrets.len(),
+                    "reply": FIXED_REPLY,
+                }));
+            }
+        }
+    }
+
+    // 3. No decision service configured.
+    if strict {
+        Ok(json!({
+            "gate_mode": "strict_closed",
+            "allowed": false,
+            "blocked": true,
+            "reason": "strict gate requires a configured decision service while a secret is active",
+            "active_secrets": secrets.len(),
+            "reply": FIXED_REPLY,
+        }))
+    } else {
+        Ok(json!({
+            "gate_mode": "precheck_only",
+            "allowed": true,
+            "blocked": false,
+            "active_secrets": secrets.len(),
+            "warning": "No decision service configured; only deterministic key-echo pre-check ran (§14).",
+            "reply": draft,
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Handoff / Delegate / Work-Finish / Coverage tools (G6, G7)
+// ---------------------------------------------------------------------------
+
+fn handoff_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let mut session = ctx.load_session(&root, &args)?;
+    let part_id = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| session.active.clone())
+        .ok_or_else(|| anyhow!("no active part; provide `part_id` or focus a part"))?;
+    let part = session
+        .map
+        .get(&part_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
+
+    // G6: Handoff requires proven understanding.
+    // `PartStatus::InReview` is also allowed so the host can reopen an edit
+    // grant to address user `/object` feedback without deadlocking hooks.
+    match part.status {
+        PartStatus::Understood => {}
+        PartStatus::InReview => {
+            if !part.concepts.is_empty() {
+                let views = ctx
+                    .runtime
+                    .api_concept_views(&session, &part.concepts)
+                    .unwrap_or_default();
+                let missing: Vec<&String> = part
+                    .concepts
+                    .iter()
+                    .filter(|c| !understanding::state_of(&views, c).has_evidence())
+                    .collect();
+                if !missing.is_empty() {
+                    bail!(
+                        "handoff refused (G6): **{}** (`{}`) no longer has local evidence on all concepts ({})",
+                        part.title,
+                        part.id,
+                        missing
+                            .iter()
+                            .map(|c| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+            }
+        }
+        PartStatus::Open => {
+            let (ok, missing) = ctx.runtime.api_reviewable(&session, &part);
+            if ok {
+                ctx.runtime.api_set_status(
+                    &mut session,
+                    &part.id,
+                    PartStatus::Understood,
+                    "every concept it rests on is shown",
+                )?;
+            } else {
+                let missing_desc = if missing.is_empty() {
+                    "this part has not passed an understanding check yet".to_string()
+                } else {
+                    format!("unverified concepts: {}", missing.join(", "))
+                };
+                bail!(
+                    "handoff refused (G6): **{}** (`{}`) is not understood ({missing_desc}). Verify understanding via pathfinder_check_start + pathfinder_check_judge first, or explicitly hand off without understanding via pathfinder_delegate_begin.",
+                    part.title,
+                    part.id
+                );
+            }
+        }
+        other => {
+            bail!(
+                "handoff refused: **{}** (`{}`) is already {}",
+                part.title,
+                part.id,
+                other.label()
+            );
+        }
+    }
+
+    if session
+        .pending_candidate
+        .as_ref()
+        .is_some_and(|p| p.part_id == part.id)
+    {
+        session.pending_candidate = None;
+    }
+    ctx.runtime.api_retire_stale_secrets(&session);
+
+    let git_root = ledger::repo_root(&root);
+    let base_tree = git_root.as_deref().and_then(|r| ledger::snapshot(r).ok());
+    let ps = plugin_state::grant_edit(
+        &ctx.store,
+        &root,
+        "handoff",
+        &part.id,
+        base_tree.as_deref(),
+    )?;
+    session.active = Some(part.id.clone());
+    ctx.store.save_session(&session)?;
+
+    Ok(json!({
+        "granted": true,
+        "kind": "handoff",
+        "part_id": part.id,
+        "part_title": part.title,
+        "base_tree": base_tree,
+        "is_git_repo": git_root.is_some(),
+        "edit_grant": edit_grant_json(Some(&ps)),
+        "checked_review": "off",
+        "section_14_note": "Checked review (§13) defaults off when the host agent performs edits.",
+    }))
+}
+
+fn delegate_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let mut session = ctx.load_session(&root, &args)?;
+    let part_id = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| session.active.clone())
+        .ok_or_else(|| anyhow!("no active part; provide `part_id` or focus a part"))?;
+    let part = session
+        .map
+        .get(&part_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
+
+    match part.status {
+        PartStatus::Open => {}
+        PartStatus::Understood => {
+            bail!(
+                "**{}** (`{}`) is already understood; use pathfinder_handoff_begin so your review counts.",
+                part.title,
+                part.id
+            );
+        }
+        other => {
+            bail!(
+                "**{}** (`{}`) is already {}.",
+                part.title,
+                part.id,
+                other.label()
+            );
+        }
+    }
+
+    if session
+        .pending_candidate
+        .as_ref()
+        .is_some_and(|p| p.part_id == part.id)
+    {
+        session.pending_candidate = None;
+    }
+    ctx.runtime.api_retire_stale_secrets(&session);
+
+    let git_root = ledger::repo_root(&root);
+    let base_tree = git_root.as_deref().and_then(|r| ledger::snapshot(r).ok());
+    let ps = plugin_state::grant_edit(
+        &ctx.store,
+        &root,
+        "delegate",
+        &part.id,
+        base_tree.as_deref(),
+    )?;
+    session.active = Some(part.id.clone());
+    ctx.store.save_session(&session)?;
+
+    Ok(json!({
+        "granted": true,
+        "kind": "delegate",
+        "part_id": part.id,
+        "part_title": part.title,
+        "base_tree": base_tree,
+        "is_git_repo": git_root.is_some(),
+        "edit_grant": edit_grant_json(Some(&ps)),
+        "note": "Delegated without understanding; resulting edits will be recorded as delegated and never vouched.",
+    }))
+}
+
+async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let raw_cwd = ctx.resolve_workspace(&args);
+    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let mut session = ctx.load_session(&root, &args)?;
+    let ps = plugin_state::get(&ctx.store, &root)?;
+
+    let grant_kind = ps
+        .as_ref()
+        .and_then(|p| p.edit_grant_kind.clone());
+    let grant_part = ps
+        .as_ref()
+        .and_then(|p| p.edit_grant_part_id.clone());
+    let base_tree = ps
+        .as_ref()
+        .and_then(|p| p.edit_grant_base_tree.clone());
+
+    let part_id = args
+        .get("part_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(grant_part)
+        .or_else(|| session.active.clone())
+        .ok_or_else(|| anyhow!("no active or granted part; provide `part_id`"))?;
+    let part = session
+        .map
+        .get(&part_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
+
+    let outcome = args
+        .get("outcome")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| match grant_kind.as_deref() {
+            Some("delegate") => "delegated".to_string(),
+            Some("handoff") => "in_review".to_string(),
+            _ if part.status == PartStatus::InReview => "approve".to_string(),
+            _ => "in_review".to_string(),
+        });
+    if !matches!(
+        outcome.as_str(),
+        "in_review" | "approve" | "object" | "delegated"
+    ) {
+        bail!("invalid outcome `{outcome}`; expected in_review, approve, object, or delegated");
+    }
+    if grant_kind.as_deref() == Some("delegate") && outcome != "delegated" {
+        bail!(
+            "cannot finish a delegated edit grant with outcome `{outcome}`; delegated work must finish as `delegated` and cannot be approved as understood"
+        );
+    }
+
+    let report = args
+        .get("report")
+        .or_else(|| args.get("summary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let instructions = args
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let objection = args
+        .get("objection")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let handed_off_blind = grant_kind.as_deref() == Some("delegate") || outcome == "delegated";
+
+    // Snapshot & diff workspace changes if we have a git base_tree.
+    let mut new_change_ids: Vec<String> = Vec::new();
+    if let (Some(git_root), Some(before_tree)) = (ledger::repo_root(&root), base_tree.as_deref()) {
+        let after_tree = ledger::snapshot(&git_root)?;
+        new_change_ids = record_work_changes(
+            ctx,
+            &session,
+            &part,
+            &git_root,
+            before_tree,
+            &after_tree,
+            handed_off_blind,
+            instructions,
+        )
+        .await?;
+    }
+
+    let mut all_unreviewed = part.unreviewed.clone();
+    all_unreviewed.extend(new_change_ids.iter().cloned());
+
+    match outcome.as_str() {
+        "delegated" => {
+            if let Some(p) = session.map.get_mut(&part.id) {
+                if !report.is_empty() {
+                    p.result = Some(report.to_string());
+                }
+                p.unreviewed.clear();
+            }
+            ctx.runtime
+                .api_set_status(&mut session, &part.id, PartStatus::Delegated, report)?;
+            ctx.runtime
+                .api_record_skip(&session, &part.id, EventKind::Delegated);
+            session.advance();
+        }
+        "approve" => {
+            ctx.runtime
+                .api_record_review(&session, &part.id, &all_unreviewed, "approved", None);
+            if let Some(p) = session.map.get_mut(&part.id) {
+                if !report.is_empty() {
+                    p.result = Some(report.to_string());
+                }
+                p.unreviewed.clear();
+            }
+            ctx.runtime
+                .api_set_status(&mut session, &part.id, PartStatus::Done, "result approved")?;
+            session.advance();
+        }
+        "object" => {
+            let reason = objection.unwrap_or("objected during review");
+            ctx.runtime.api_record_review(
+                &session,
+                &part.id,
+                &all_unreviewed,
+                "objected",
+                Some(reason),
+            );
+            if let Some(p) = session.map.get_mut(&part.id) {
+                if !report.is_empty() {
+                    p.result = Some(report.to_string());
+                }
+                p.objections.push(reason.to_string());
+                p.unreviewed.clear();
+                p.status = PartStatus::InReview;
+            }
+        }
+        "in_review" => {
+            if let Some(p) = session.map.get_mut(&part.id) {
+                if !report.is_empty() {
+                    p.result = Some(report.to_string());
+                }
+                p.unreviewed = all_unreviewed.clone();
+                p.status = PartStatus::InReview;
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    plugin_state::clear_edit(&ctx.store, &root)?;
+    session.turn += 1;
+    ctx.store.save_session(&session)?;
+
+    let part_status = session
+        .map
+        .get(&part.id)
+        .map(|p| p.status.label())
+        .unwrap_or("unknown");
+    let cov = coverage_value(&ctx.store, &root, false)?;
+
+    Ok(json!({
+        "part_id": part.id,
+        "outcome": outcome,
+        "part_status": part_status,
+        "ledger_entries_recorded": new_change_ids.len(),
+        "change_ids": new_change_ids,
+        "grant_cleared": true,
+        "coverage": cov,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_work_changes(
+    ctx: &ToolContext,
+    session: &Session,
+    part: &Part,
+    git_root: &Path,
+    before_tree: &str,
+    after_tree: &str,
+    handed_off_blind: bool,
+    instructions: &str,
+) -> Result<Vec<String>> {
+    let files = ledger::diff(git_root, before_tree, after_tree)?;
+    let workspace = git_root.to_string_lossy().into_owned();
+    let views = ctx
+        .runtime
+        .api_concept_views(session, &part.concepts)
+        .unwrap_or_default();
+    let labels: HashMap<String, String> = ctx
+        .store
+        .concepts(&understanding::workspace_key(&session.cwd))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.id, c.label))
+        .collect();
+    let now = understanding::now();
+    let mut ids = Vec::new();
+    let mut tagged_count = 0usize;
+    const MAX_TAGGED_HUNKS: usize = 40;
+
+    for FileDiff { path, hunks } in files {
+        if path.starts_with(".pathfinder/") {
+            continue;
+        }
+        let new_text = ledger::file_at(git_root, after_tree, &path).unwrap_or_default();
+        let old_text = ledger::file_at(git_root, before_tree, &path);
+        for hunk in hunks {
+            let hashes = ledger::hunk_hashes(&path, &new_text, old_text.as_deref(), &hunk);
+            let (concepts, confidence) = if handed_off_blind || tagged_count >= MAX_TAGGED_HUNKS {
+                (vec![], 0.0)
+            } else {
+                tagged_count += 1;
+                match ctx
+                    .runtime
+                    .api_tag_hunk(session, part, &labels, &path, &hunk)
+                    .await
+                {
+                    Some(res) => res,
+                    // Deterministic fallback when no decision service is configured:
+                    // associate with the part's declared core concepts while keeping
+                    // local-evidence-only label enforcement intact.
+                    None => (part.concepts.clone(), 0.0),
+                }
+            };
+            let states: Vec<(String, ConceptState)> = concepts
+                .iter()
+                .map(|c| (c.clone(), understanding::state_of(&views, c)))
+                .collect();
+            let label = if handed_off_blind || states.is_empty() {
+                "delegated"
+            } else if states.iter().all(|(_, s)| s.has_evidence()) {
+                "reviewable"
+            } else if states
+                .iter()
+                .all(|(_, s)| s.has_evidence() || *s == ConceptState::Claimed)
+            {
+                "claimed"
+            } else {
+                "delegated"
+            };
+            let event_ids: Vec<i64> = concepts
+                .iter()
+                .filter_map(|c| views.get(c))
+                .flat_map(|v| v.event_ids.iter().copied())
+                .collect();
+            let entry = Entry {
+                id: format!("chg-{}", uuid::Uuid::new_v4().simple()),
+                session_id: session.id.clone(),
+                part_id: part.id.clone(),
+                kind: "change".into(),
+                refers_to: None,
+                path: path.clone(),
+                hunk: hunk.ranges(),
+                line_hashes: hashes,
+                concepts,
+                tag_confidence: confidence,
+                label: label.into(),
+                rationale: json!({
+                    "summary": part.summary,
+                    "instructions": instructions,
+                    "objections": part.objections,
+                }),
+                evidence: json!({
+                    "events": event_ids,
+                    "states": states
+                        .iter()
+                        .map(|(c, s)| (c.clone(), s.label()))
+                        .collect::<HashMap<_, _>>(),
+                    "now": now,
+                }),
+                review: String::new(),
+                at: now,
+                prev_hash: String::new(),
+                hash: String::new(),
+            };
+            let chained = ctx.store.append_ledger(&workspace, entry)?;
+            ids.push(chained.id);
+        }
+    }
+    Ok(ids)
+}
+
+fn coverage_value(store: &Store, cwd: &Path, export: bool) -> Result<Value> {
+    let Some(root) = ledger::repo_root(cwd) else {
+        return Ok(json!({
+            "is_git_repo": false,
+            "rendered": "Coverage needs a git repository: this workspace isn't one.",
+        }));
+    };
+    let entries = store.ledger(&root.to_string_lossy())?;
+    let report = ledger::coverage(&root, &entries);
+    let rendered = ledger::render(&report);
+    let mut exported_path = None;
+    if export {
+        let out = root.join(".pathfinder").join("coverage.json");
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out, serde_json::to_string_pretty(&report)?)?;
+        exported_path = Some(out.display().to_string());
+    }
+    Ok(json!({
+        "is_git_repo": true,
+        "chain_ok": report.chain_ok,
+        "chain_head": report.chain_head,
+        "total": report.total,
+        "files": report.files,
+        "deletions_recorded": report.deletions_recorded,
+        "git_ai_notes": report.git_ai_notes,
+        "exported": exported_path,
+        "rendered": rendered,
+    }))
+}
+
+fn coverage(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let export = args.get("export").and_then(Value::as_bool).unwrap_or(false);
+    coverage_value(&ctx.store, &cwd, export)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use futures_util::future::BoxFuture;
+
+    use super::*;
+    use crate::engine::{Engine, EngineRequest, StreamSink};
+
+    struct NoEngine;
+
+    impl Engine for NoEngine {
+        fn run_text<'a>(
+            &'a self,
+            _req: &'a EngineRequest,
+            _sink: StreamSink,
+        ) -> BoxFuture<'a, Result<String>> {
+            Box::pin(async { bail!("no engine in unit test") })
+        }
+    }
+
+    fn empty_config() -> Config {
+        Config {
+            models: vec![],
+            discover: false,
+            ..Config::default()
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    fn test_ctx(dir: &Path) -> ToolContext {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let runtime =
+            Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
+        ToolContext::with_runtime(runtime, store, dir.to_path_buf()).unwrap()
+    }
+
+    #[test]
+    fn defines_all_twenty_tools() {
+        let defs = tool_definitions();
+        assert_eq!(defs.len(), 20);
+        let names: Vec<&str> = defs
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        for expected in [
+            "pathfinder_session_start",
+            "pathfinder_session_end",
+            "pathfinder_session_status",
+            "pathfinder_map_set",
+            "pathfinder_map_change",
+            "pathfinder_part_focus",
+            "pathfinder_source_find",
+            "pathfinder_source_open",
+            "pathfinder_source_verify_quotes",
+            "pathfinder_web_search",
+            "pathfinder_record_event",
+            "pathfinder_why",
+            "pathfinder_check_start",
+            "pathfinder_check_secret_for_judge",
+            "pathfinder_check_judge",
+            "pathfinder_gate_check",
+            "pathfinder_handoff_begin",
+            "pathfinder_delegate_begin",
+            "pathfinder_work_finish",
+            "pathfinder_coverage",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn g5_record_event_rejects_raw_pass_and_verdicts() {
+        let dir = std::env::temp_dir().join(format!("pf-g5-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = test_ctx(&dir);
+
+        call_tool(&ctx, "pathfinder_session_start", json!({})).await.unwrap();
+        for forbidden in ["pass", "fail", "understood", "review_ok", "solid"] {
+            let err = call_tool(
+                &ctx,
+                "pathfinder_record_event",
+                json!({"kind": forbidden, "concept": "c1"}),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("refused"),
+                "expected refusal for {forbidden}, got {err}"
+            );
+        }
+
+        // Allowed non-verdict events succeed.
+        let told = call_tool(
+            &ctx,
+            "pathfinder_record_event",
+            json!({"kind": "told", "question": "What is entropy?"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(told["recorded"], true);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn g6_handoff_denied_until_understood_then_tracks_hash_chained_coverage() {
+        let dir = std::env::temp_dir().join(format!("pf-g6-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("notes.md"), "Line one: Gauss's law links flux to charge.\n").unwrap();
+        std::fs::write(dir.join("app.py"), "def main():\n    return 0\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        let ctx = test_ctx(&dir);
+        let started = call_tool(
+            &ctx,
+            "pathfinder_session_start",
+            json!({"goal": "Implement charge flux calculation"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["active"], true);
+        assert_eq!(started["capabilities"]["mode"], "host_subagent");
+
+        // Set map with 1 part resting on 1 concept.
+        call_tool(
+            &ctx,
+            "pathfinder_map_set",
+            json!({
+                "brief": "One part for flux.",
+                "concepts": [{"id": "gauss-law", "label": "Gauss's law", "domain": "physics", "needs": []}],
+                "parts": [{"id": "flux", "title": "Flux calculation", "note": "notes.md:1", "depends_on": [], "concepts": ["gauss-law"]}]
+            }),
+        )
+        .await
+        .unwrap();
+
+        // G6: Handoff MUST be denied before understanding is verified!
+        let denied = call_tool(&ctx, "pathfinder_handoff_begin", json!({"part_id": "flux"}))
+            .await
+            .unwrap_err();
+        assert!(
+            denied.to_string().contains("handoff refused"),
+            "got: {denied}"
+        );
+
+        // Secret isolation: check_start (subagent=true) must NOT return key_reason or key_correct.
+        let check = call_tool(
+            &ctx,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "flux",
+                "subagent": true,
+                "candidate_text": "Flux equals enclosed charge times epsilon zero.",
+                "key_correct": false,
+                "key_reason": "It divides by epsilon zero rather than multiplying by epsilon zero."
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(check.get("key_reason").is_none());
+        assert!(check.get("key_correct").is_none());
+        let secret_id = check["secret_id"].as_str().unwrap().to_string();
+
+        // Gate precheck catches echo of hidden key_reason.
+        let gated = call_tool(
+            &ctx,
+            "pathfinder_gate_check",
+            json!({"draft": "Hint: it divides by epsilon zero rather than multiplying by epsilon zero."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gated["blocked"], true);
+        assert_eq!(gated["reply"], FIXED_REPLY);
+
+        // Fresh Judge subagent can read secret while active.
+        let secret_view = call_tool(
+            &ctx,
+            "pathfinder_check_secret_for_judge",
+            json!({"secret_id": secret_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(secret_view["correct"], false);
+
+        // Judge records passing verdict and atomically retires secret.
+        let judged = call_tool(
+            &ctx,
+            "pathfinder_check_judge",
+            json!({
+                "secret_id": secret_id,
+                "user_judgment": "Flawed: Gauss's law divides by epsilon zero, not multiplies.",
+                "subagent": true,
+                "pass": true,
+                "feedback": "Right — flux is Q_enc / ε₀."
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged["understood"], true);
+        assert_eq!(judged["secret_retired"], true);
+
+        // Retired secret can no longer be read.
+        assert!(
+            call_tool(
+                &ctx,
+                "pathfinder_check_secret_for_judge",
+                json!({"secret_id": secret_id}),
+            )
+            .await
+            .is_err()
+        );
+
+        // Now handoff succeeds and snapshots base_tree!
+        let handoff = call_tool(&ctx, "pathfinder_handoff_begin", json!({"part_id": "flux"}))
+            .await
+            .unwrap();
+        assert_eq!(handoff["granted"], true);
+        assert_eq!(handoff["kind"], "handoff");
+        assert!(handoff["base_tree"].as_str().is_some());
+
+        // Host agent edits workspace file.
+        std::fs::write(
+            dir.join("app.py"),
+            "def main():\n    return 0\n\ndef flux(q, eps0):\n    return q / eps0\n",
+        )
+        .unwrap();
+
+        // Finalize work with user approval -> hash-chained ledger + vouched coverage + grant cleared.
+        let done = call_tool(
+            &ctx,
+            "pathfinder_work_finish",
+            json!({"part_id": "flux", "outcome": "approve", "report": "Added flux(q, eps0)."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["grant_cleared"], true);
+        assert_eq!(done["ledger_entries_recorded"], 1);
+        assert_eq!(done["coverage"]["chain_ok"], true);
+        assert_eq!(done["coverage"]["total"]["vouched"], 2);
+
+        // Verify edit grant is cleared in plugin_sessions.
+        let status = call_tool(&ctx, "pathfinder_session_status", json!({}))
+            .await
+            .unwrap();
+        assert!(status["edit_grant"].is_null());
+
+        // Verify /why and quote verification work.
+        let verified = call_tool(
+            &ctx,
+            "pathfinder_source_verify_quotes",
+            json!({
+                "hits": [
+                    {"file": "notes.md", "quote": "Gauss's law links flux to charge"},
+                    {"file": "notes.md", "quote": "completely fabricated line that is not there"}
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(verified["verified"].as_array().unwrap().len(), 1);
+        assert_eq!(verified["rejected"].as_array().unwrap().len(), 1);
+
+        let ended = call_tool(&ctx, "pathfinder_session_end", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(ended["active"], false);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct ScriptedEngine {
+        replies: std::sync::Mutex<std::collections::VecDeque<String>>,
+    }
+
+    impl Engine for ScriptedEngine {
+        fn run_text<'a>(
+            &'a self,
+            _req: &'a EngineRequest,
+            _sink: StreamSink,
+        ) -> BoxFuture<'a, Result<String>> {
+            let next = self.replies.lock().unwrap().pop_front();
+            Box::pin(async move { next.ok_or_else(|| anyhow!("no scripted reply left")) })
+        }
+    }
+
+    fn configured_models() -> Config {
+        Config {
+            models: vec![
+                crate::config::ModelEntry {
+                    id: "fast".into(),
+                    label: "Fast".into(),
+                    route: crate::config::Route::Anthropic,
+                    model: "fast".into(),
+                    effort: None,
+                    endpoint: None,
+                },
+                crate::config::ModelEntry {
+                    id: "main".into(),
+                    label: "Main".into(),
+                    route: crate::config::Route::Anthropic,
+                    model: "main".into(),
+                    effort: None,
+                    endpoint: None,
+                },
+            ],
+            system1: Some("fast".into()),
+            system2: Some("main".into()),
+            discover: false,
+            ..Config::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn isolated_core_examiner_and_judge_keep_secrets_internal() {
+        let dir = std::env::temp_dir().join(format!("pf-iso-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let engine = Arc::new(ScriptedEngine {
+            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
+                json!({
+                    "candidate": "We sum probabilities without normalizing the denominator.",
+                    "key_reason": "Bayes rule requires dividing by the marginal likelihood P(B)."
+                })
+                .to_string(),
+                json!({
+                    "is_judgment": true,
+                    "pass": true,
+                    "feedback": "Correct: you identified the missing marginal likelihood normalization.",
+                    "misconception": null
+                })
+                .to_string(),
+            ])),
+        });
+        let rt = Arc::new(Runtime::new(store.clone(), engine).with_config(configured_models));
+        let ctx = ToolContext::with_runtime(rt, store, dir.clone()).unwrap();
+
+        let started = call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Learn Bayes"}))
+            .await
+            .unwrap();
+        assert_eq!(started["capabilities"]["mode"], "isolated_core");
+
+        call_tool(
+            &ctx,
+            "pathfinder_map_set",
+            json!({
+                "brief": "Bayes update.",
+                "concepts": [{"id": "bayes-norm", "label": "Posterior normalization", "domain": "probability", "needs": []}],
+                "parts": [{"id": "bayes", "title": "Posterior update", "note": "", "depends_on": [], "concepts": ["bayes-norm"]}]
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Isolated Examiner runs inside Pathfinder without subagent=true and never leaks key.
+        let check = call_tool(&ctx, "pathfinder_check_start", json!({"part_id": "bayes"}))
+            .await
+            .unwrap();
+        assert_eq!(check["mode"], "isolated_core");
+        assert!(check.get("key_reason").is_none());
+        assert!(check.get("key_correct").is_none());
+        assert!(check["secret_id"].as_str().is_some());
+
+        // Isolated Judge runs inside Pathfinder without subagent=true and records Pass.
+        let judged = call_tool(
+            &ctx,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "Flawed: forgot to divide by P(B)."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged["judged_by"], "isolated_core");
+        assert_eq!(judged["pass"], true);
+        assert_eq!(judged["understood"], true);
+        assert_eq!(judged["secret_retired"], true);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn delegate_flow_records_delegated_coverage_never_vouched() {
+        let dir = std::env::temp_dir().join(format!("pf-del-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("doc.txt"), "Original line.\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        let ctx = test_ctx(&dir);
+        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Draft memo"}))
+            .await
+            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_map_set",
+            json!({
+                "brief": "One part.",
+                "concepts": [{"id": "tone", "label": "Formal tone", "domain": "writing", "needs": []}],
+                "parts": [{"id": "memo", "title": "Draft memo", "note": "doc.txt:1", "depends_on": [], "concepts": ["tone"]}]
+            }),
+        )
+        .await
+        .unwrap();
+
+        let del = call_tool(&ctx, "pathfinder_delegate_begin", json!({"part_id": "memo"}))
+            .await
+            .unwrap();
+        assert_eq!(del["granted"], true);
+        assert_eq!(del["kind"], "delegate");
+
+        std::fs::write(dir.join("doc.txt"), "Original line.\nDelegated paragraph.\n").unwrap();
+
+        let fin = call_tool(
+            &ctx,
+            "pathfinder_work_finish",
+            json!({"part_id": "memo", "report": "Added delegated paragraph."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fin["outcome"], "delegated");
+        assert_eq!(fin["grant_cleared"], true);
+        assert_eq!(fin["coverage"]["chain_ok"], true);
+        assert_eq!(fin["coverage"]["total"]["delegated"], 1);
+        assert!(fin["coverage"]["total"].get("vouched").is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn claim_retract_map_change_focus_source_and_why() {
+        let dir = std::env::temp_dir().join(format!("pf-flow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("guide.md"),
+            "Section 1: Eigenvalues\nAn eigenvector keeps its direction under A.\n",
+        )
+        .unwrap();
+
+        let ctx = test_ctx(&dir);
+        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Study linear algebra"}))
+            .await
+            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_map_set",
+            json!({
+                "brief": "Core eigen concepts.",
+                "concepts": [{"id": "eigen", "label": "Eigenvectors", "domain": "linear-algebra", "needs": []}],
+                "parts": [{"id": "eig", "title": "Eigenvectors", "note": "guide.md:1", "depends_on": [], "concepts": ["eigen"]}]
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Add second part via map_change and focus it.
+        let changed = call_tool(
+            &ctx,
+            "pathfinder_map_change",
+            json!({
+                "brief": "Add diagonalization part.",
+                "concepts": [{"id": "diag", "label": "Diagonalization", "domain": "linear-algebra", "needs": ["eigen"]}],
+                "parts": [{"id": "diag", "title": "Diagonalization", "note": "guide.md:2", "depends_on": ["eig"], "concepts": ["diag"]}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed["parts"].as_array().unwrap().len(), 2);
+
+        let focused = call_tool(&ctx, "pathfinder_part_focus", json!({"part": "diag"}))
+            .await
+            .unwrap();
+        assert_eq!(focused["part"]["id"], "diag");
+
+        // Search and open local sources.
+        let found = call_tool(&ctx, "pathfinder_source_find", json!({"query": "eigenvector"}))
+            .await
+            .unwrap();
+        assert_eq!(found["total"], 1);
+        let opened = call_tool(&ctx, "pathfinder_source_open", json!({"target": "guide.md:1-2"}))
+            .await
+            .unwrap();
+        assert_eq!(opened["file"], "guide.md");
+        assert!(opened["markdown"].as_str().unwrap().contains("Eigenvalues"));
+
+        // Claim and retract claim; verify retracting a non-claim event is refused.
+        let claimed = call_tool(
+            &ctx,
+            "pathfinder_record_event",
+            json!({"kind": "claim", "part_id": "eig"}),
+        )
+        .await
+        .unwrap();
+        let claim_ev_id = claimed["events"][0]["id"].as_i64().unwrap();
+        let retracted = call_tool(
+            &ctx,
+            "pathfinder_record_event",
+            json!({"kind": "retract_claim", "event_id": claim_ev_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retracted["recorded"], true);
+
+        let told = call_tool(
+            &ctx,
+            "pathfinder_record_event",
+            json!({"kind": "told", "concept": "eigen"}),
+        )
+        .await
+        .unwrap();
+        let told_ev_id = told["event_ids"][0].as_i64().unwrap();
+        assert!(
+            call_tool(
+                &ctx,
+                "pathfinder_record_event",
+                json!({"kind": "retract_claim", "event_id": told_ev_id}),
+            )
+            .await
+            .is_err()
+        );
+
+        let why_out = call_tool(&ctx, "pathfinder_why", json!({})).await.unwrap();
+        assert!(why_out["markdown"].as_str().is_some());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn subagent_flawed_alias_object_rehandoff_delegate_guard_and_stale_secret_retirement() {
+        let dir = std::env::temp_dir().join(format!("pf-fixes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("calc.py"), "def f(x):\n    return x\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        // 1. Subagent `{candidate, flawed: true, key_reason}` + handoff -> object -> re-handoff -> approve.
+        let ctx = test_ctx(&dir);
+        call_tool(&ctx, "pathfinder_session_start", json!({"goal": "Fix calc"}))
+            .await
+            .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_map_set",
+            json!({
+                "brief": "Two parts.",
+                "concepts": [
+                    {"id": "scale", "label": "Scaling", "domain": "math", "needs": []},
+                    {"id": "extra", "label": "Extra", "domain": "math", "needs": []}
+                ],
+                "parts": [
+                    {"id": "p1", "title": "Scale", "note": "calc.py:1", "depends_on": [], "concepts": ["scale"]},
+                    {"id": "p2", "title": "Extra", "note": "calc.py:1", "depends_on": [], "concepts": ["extra"]}
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Check using `candidate` + `flawed: true` (as protocol.md instructs).
+        let chk = call_tool(
+            &ctx,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "p1",
+                "subagent": true,
+                "candidate": "Multiply x by 0 instead of 2.",
+                "flawed": true,
+                "key_reason": "Zeroing drops the input instead of doubling it."
+            }),
+        )
+        .await
+        .unwrap();
+        let sid = chk["secret_id"].as_str().unwrap().to_string();
+        let sec = call_tool(
+            &ctx,
+            "pathfinder_check_secret_for_judge",
+            json!({"secret_id": sid}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sec["correct"], false);
+
+        call_tool(
+            &ctx,
+            "pathfinder_check_judge",
+            json!({
+                "secret_id": sid,
+                "user_judgment": "Flawed: multiplying by 0 discards x instead of doubling.",
+                "subagent": true,
+                "pass": true,
+                "feedback": "Correct."
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Handoff -> edit -> object -> re-open handoff (InReview) -> edit -> approve!
+        call_tool(&ctx, "pathfinder_handoff_begin", json!({"part_id": "p1"}))
+            .await
+            .unwrap();
+        std::fs::write(dir.join("calc.py"), "def f(x):\n    return x * 3\n").unwrap();
+        let obj = call_tool(
+            &ctx,
+            "pathfinder_work_finish",
+            json!({"part_id": "p1", "outcome": "object", "objection": "Should multiply by 2, not 3."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(obj["part_status"], "in review");
+        assert_eq!(obj["grant_cleared"], true);
+
+        let rehandoff = call_tool(&ctx, "pathfinder_handoff_begin", json!({"part_id": "p1"}))
+            .await
+            .unwrap();
+        assert_eq!(rehandoff["granted"], true);
+        assert_eq!(rehandoff["kind"], "handoff");
+
+        std::fs::write(dir.join("calc.py"), "def f(x):\n    return x * 2\n").unwrap();
+        let approved = call_tool(
+            &ctx,
+            "pathfinder_work_finish",
+            json!({"part_id": "p1", "outcome": "approve", "report": "Fixed to x * 2."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved["part_status"], "understood, done");
+        assert_eq!(approved["coverage"]["chain_ok"], true);
+        assert_eq!(approved["coverage"]["total"]["vouched"], 1);
+
+        // 2. Delegate grant MUST reject `outcome="approve"`.
+        call_tool(&ctx, "pathfinder_delegate_begin", json!({"part_id": "p2"}))
+            .await
+            .unwrap();
+        let bad_finish = call_tool(
+            &ctx,
+            "pathfinder_work_finish",
+            json!({"part_id": "p2", "outcome": "approve"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            bad_finish.to_string().contains("delegated"),
+            "unexpected error: {bad_finish}"
+        );
+
+        // 3. Repeat isolated_core check_start retires the earlier abandoned secret.
+        let store2 = Arc::new(Store::open_in_memory().unwrap());
+        let engine = Arc::new(ScriptedEngine {
+            replies: std::sync::Mutex::new(std::collections::VecDeque::from([
+                json!({"candidate": "First cand.", "key_reason": "First reason."}).to_string(),
+                json!({"candidate": "Second cand.", "key_reason": "Second reason."}).to_string(),
+            ])),
+        });
+        let rt2 = Arc::new(Runtime::new(store2.clone(), engine).with_config(configured_models));
+        let ctx2 = ToolContext::with_runtime(rt2, store2.clone(), dir.clone()).unwrap();
+        let st2 = call_tool(&ctx2, "pathfinder_session_start", json!({"goal": "Test"}))
+            .await
+            .unwrap();
+        let sess2 = st2["session_id"].as_str().unwrap().to_string();
+        call_tool(
+            &ctx2,
+            "pathfinder_map_set",
+            json!({
+                "brief": "One part.",
+                "concepts": [{"id": "c1", "label": "C1", "domain": "d", "needs": []}],
+                "parts": [{"id": "p1", "title": "P1", "note": "", "depends_on": [], "concepts": ["c1"]}]
+            }),
+        )
+        .await
+        .unwrap();
+
+        let first = call_tool(&ctx2, "pathfinder_check_start", json!({"part_id": "p1"}))
+            .await
+            .unwrap();
+        let first_sid = first["secret_id"].as_str().unwrap().to_string();
+        let second = call_tool(&ctx2, "pathfinder_check_start", json!({"part_id": "p1"}))
+            .await
+            .unwrap();
+        let second_sid = second["secret_id"].as_str().unwrap().to_string();
+        assert_ne!(first_sid, second_sid);
+        let active_ids = plugin_state::active_secret_ids(&store2, &sess2).unwrap();
+        assert_eq!(active_ids, vec![second_sid]);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

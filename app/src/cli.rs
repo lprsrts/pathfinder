@@ -456,6 +456,119 @@ pub fn coverage(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `pathfinder mcp [--workspace <path>]`: stdio JSON-RPC 2.0 MCP server.
+pub async fn mcp(args: &[String]) -> Result<()> {
+    let mut workspace: Option<std::path::PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--workspace" | "-w" => {
+                let Some(p) = args.get(i + 1) else {
+                    bail!("`--workspace` requires a path");
+                };
+                workspace = Some(std::path::PathBuf::from(p));
+                i += 2;
+            }
+            "--help" | "-h" => {
+                println!("Usage: pathfinder mcp [--workspace <path>]");
+                return Ok(());
+            }
+            other => bail!("unknown option `{other}` for `pathfinder mcp`"),
+        }
+    }
+    let cwd = match workspace {
+        Some(p) => p,
+        None => std::env::current_dir()?,
+    };
+    crate::mcp::run(cwd).await
+}
+
+const TOOL_USAGE: &str = "Usage:
+  pathfinder tool --list
+  pathfinder tool <name> [--workspace <path>] [--input <json> | --stdin]";
+
+/// `pathfinder tool`: invoke any Pathfinder MCP tool directly as JSON on CLI.
+pub async fn tool(args: &[String]) -> Result<()> {
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{TOOL_USAGE}");
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--list") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::tool_api::tool_definitions())?
+        );
+        return Ok(());
+    }
+
+    let mut name: Option<String> = None;
+    let mut workspace: Option<std::path::PathBuf> = None;
+    let mut input_json: Option<String> = None;
+    let mut read_stdin = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--workspace" | "-w" => {
+                let Some(p) = args.get(i + 1) else {
+                    bail!("`--workspace` requires a path");
+                };
+                workspace = Some(std::path::PathBuf::from(p));
+                i += 2;
+            }
+            "--input" | "-i" => {
+                let Some(raw) = args.get(i + 1) else {
+                    bail!("`--input` requires a JSON string");
+                };
+                input_json = Some(raw.clone());
+                i += 2;
+            }
+            "--stdin" => {
+                read_stdin = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => {
+                bail!("unknown option `{other}` for `pathfinder tool`\n\n{TOOL_USAGE}");
+            }
+            other => {
+                if name.is_none() {
+                    name = Some(other.to_string());
+                    i += 1;
+                } else {
+                    bail!("unexpected argument `{other}`\n\n{TOOL_USAGE}");
+                }
+            }
+        }
+    }
+
+    let name = name.ok_or_else(|| anyhow::anyhow!("missing tool name\n\n{TOOL_USAGE}"))?;
+    let raw = if let Some(raw) = input_json {
+        raw
+    } else if read_stdin || !io::stdin().is_terminal() {
+        use std::io::Read;
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        buf
+    } else {
+        String::new()
+    };
+
+    let parsed: serde_json::Value = if raw.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&raw).context("parsing tool JSON input")?
+    };
+
+    let cwd = match workspace {
+        Some(p) => p,
+        None => std::env::current_dir()?,
+    };
+    let ctx = crate::tool_api::ToolContext::system(cwd)?;
+    let result = crate::tool_api::call_tool(&ctx, &name, parsed).await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
 /// `pathfinder data`: what Pathfinder may send, and changing it.
 /// `pathfinder bug [what happened]`: shows the report in full, then sends
 /// it on a yes (or saves it to a file when this computer hasn't joined).

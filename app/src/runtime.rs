@@ -716,6 +716,290 @@ impl Runtime {
             _ => Ok(TurnOutput::text(COMMANDS_HELP)),
         }
     }
+
+    // ------------------------------------------------------------------
+    // Granular helpers used by the MCP / CLI tool engine (`tool_api.rs`).
+    // ------------------------------------------------------------------
+
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    pub fn has_configured_model(&self, session: &Session) -> bool {
+        self.models(session).is_ok()
+    }
+
+    pub fn has_decision_service(&self, session: &Session) -> bool {
+        !session.decisions_off
+            && (!self.decider.available().is_empty()
+                || self
+                    .decider
+                    .gate_route(session.decision_model.as_deref())
+                    .is_some())
+    }
+
+    pub(crate) fn roll_flaw(&self) -> bool {
+        (self.flaw_coin)()
+    }
+
+    pub(crate) async fn api_register_map_concepts(
+        &self,
+        session: &mut Session,
+        proposed: &[crate::domain::ProposedConcept],
+        created_by: &str,
+    ) -> Result<()> {
+        self.register_map_concepts(session, proposed, created_by)
+            .await
+    }
+
+    pub(crate) fn api_concept_views(
+        &self,
+        session: &Session,
+        concepts: &[String],
+    ) -> Result<std::collections::HashMap<String, crate::understanding::ConceptView>> {
+        self.concept_views(session, concepts)
+    }
+
+    pub(crate) fn api_understanding_status(
+        &self,
+        session: &Session,
+        part_id: &str,
+    ) -> Option<crate::understanding::UnderstandingStatus> {
+        self.understanding_status(session, part_id)
+    }
+
+    pub(crate) fn api_reviewable(&self, session: &Session, part: &Part) -> (bool, Vec<String>) {
+        self.reviewable(session, part)
+    }
+
+    pub(crate) fn api_next_targets(
+        &self,
+        session: &Session,
+        part_id: &str,
+    ) -> Option<(
+        crate::understanding::Targets,
+        Option<crate::understanding::Misconception>,
+        std::collections::HashMap<String, String>,
+    )> {
+        self.next_targets(session, part_id)
+    }
+
+    pub(crate) fn api_why(&self, session: &Session, all: bool) -> String {
+        self.why(session, if all { "--all" } else { "" })
+    }
+
+    pub(crate) fn api_folder_record(&self, session: &Session) -> String {
+        self.folder_record(session)
+    }
+
+    pub(crate) fn api_enter_part(&self, session: &mut Session) -> String {
+        self.enter_part(session, false)
+    }
+
+    pub(crate) fn api_next_step(&self, session: &mut Session, fresh: bool) -> Option<String> {
+        self.next_step(session, None, None, fresh)
+    }
+
+    pub(crate) fn api_horizon(&self, session: &Session, part: &Part) -> Option<String> {
+        path::horizon(session, part)
+    }
+
+    pub(crate) fn api_set_status(
+        &self,
+        session: &mut Session,
+        part_id: &str,
+        status: PartStatus,
+        notes: &str,
+    ) -> Result<()> {
+        self.set_status(session, part_id, status, notes)
+    }
+
+    pub(crate) fn api_record_skip(
+        &self,
+        session: &Session,
+        part_id: &str,
+        kind: EventKind,
+    ) -> Vec<(i64, String)> {
+        self.record_skip(session, part_id, kind)
+    }
+
+    pub(crate) fn api_record_verdict(
+        &self,
+        session: &Session,
+        pending: &PendingCandidate,
+        pass: bool,
+        misconception: Option<&str>,
+    ) {
+        self.record_verdict(session, pending, pass, misconception)
+    }
+
+    pub(crate) fn api_handle_revisit(&self, session: &mut Session, query: &str) -> TurnOutput {
+        self.handle_revisit(session, query)
+    }
+
+    pub(crate) fn api_undo(&self, session: &mut Session) -> Result<TurnOutput> {
+        self.undo(session)
+    }
+
+    pub(crate) fn api_record_source(
+        &self,
+        session: &Session,
+        text: &str,
+        kind: EventKind,
+        reference: &str,
+    ) {
+        self.record_source(session, text, kind, reference)
+    }
+
+    pub(crate) fn api_mark_told(&self, session: &Session, question: &str) -> Vec<String> {
+        cite::mark_told(&self.store, &Self::workspace(session), &session.id, question)
+    }
+
+    pub(crate) fn api_retire_stale_secrets(&self, session: &Session) {
+        self.retire_stale_secrets(session)
+    }
+
+    pub(crate) async fn api_write_candidate_isolated(
+        &self,
+        session: &mut Session,
+        part_id: &str,
+        exam: bool,
+    ) -> Result<PendingCandidate> {
+        let prev_exam = session.exam;
+        session.exam = exam;
+        let res = self
+            .write_candidate(session, part_id, &[], gate::quiet())
+            .await;
+        if res.is_err() {
+            session.exam = prev_exam;
+        }
+        res?;
+        session
+            .pending_candidate
+            .clone()
+            .ok_or_else(|| anyhow!("failed to create pending candidate"))
+    }
+
+    pub(crate) async fn api_judge_isolated(
+        &self,
+        session: &mut Session,
+        pending: PendingCandidate,
+        judgment: &str,
+    ) -> Result<IsolatedJudgment> {
+        let mut pending = pending;
+        if let Some(id) = &pending.secret {
+            match self.store.secret(id)? {
+                Some(secret) if secret.active => {
+                    pending.key_correct = secret.correct();
+                    pending.key_reason = secret.reason().to_string();
+                }
+                Some(_) => anyhow::bail!("secret `{id}` is already retired"),
+                None => anyhow::bail!("the candidate's key is missing"),
+            }
+        }
+        let part = session
+            .map
+            .get(&pending.part_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("part `{}` is no longer on the map", pending.part_id))?;
+        let prompt = if session.exam {
+            format!(
+                "Part: {}\n\nExam question:\n{}\n\nHidden key, the points a good answer contains: {}\n\nUser's answer: {judgment}\n\nRespond with JSON only.",
+                part.title, pending.candidate, pending.key_reason,
+            )
+        } else {
+            format!(
+                "Part: {}\n\nCandidate:\n{}\n\nHidden key: the candidate is {}. {}\n\nUser's judgment: {judgment}\n\nRespond with JSON only.",
+                part.title,
+                pending.candidate,
+                if pending.key_correct {
+                    "CORRECT"
+                } else {
+                    "FLAWED"
+                },
+                pending.key_reason,
+            )
+        };
+        let req = EngineRequest {
+            tier: EngineTier::System2,
+            tools: ToolAccess::None,
+            cwd: session.cwd.clone(),
+            system_prompt: in_language(
+                if session.exam {
+                    EXAM_JUDGE_SYSTEM
+                } else {
+                    JUDGE_SYSTEM
+                },
+                session,
+            ),
+            prompt,
+            files: vec![],
+            stream_text: false,
+            models: self.models(session)?,
+            ctx: crate::engine::turn_ctx(),
+        };
+        let verdict: JudgmentVerdict = run_gated(
+            self.engine.as_ref(),
+            self.store.as_ref(),
+            &session.id,
+            "judgment",
+            &req,
+            gate::quiet(),
+            check_verdict,
+        )
+        .await?;
+        Ok(IsolatedJudgment {
+            is_judgment: verdict.is_judgment,
+            pass: verdict.pass,
+            feedback: verdict.feedback,
+            misconception: verdict.misconception,
+            pending,
+        })
+    }
+
+    pub(crate) async fn api_gate_check(
+        &self,
+        session: &Session,
+        secrets: &[Secret],
+        draft: &str,
+    ) -> Result<Option<(bool, Vec<f64>, Vec<Option<f64>>)>> {
+        Ok(self
+            .check(session, secrets, draft)
+            .await?
+            .map(|c| (c.blocked, c.scores, c.bits)))
+    }
+
+    pub(crate) async fn api_tag_hunk(
+        &self,
+        session: &Session,
+        part: &Part,
+        labels: &std::collections::HashMap<String, String>,
+        path: &str,
+        hunk: &crate::ledger::Hunk,
+    ) -> Option<(Vec<String>, f64)> {
+        self.tag_scores(session, part, labels, path, hunk)
+            .await
+            .map(|s| s.apply(provenance::TAG, provenance::SOMETHING_ELSE))
+    }
+
+    pub(crate) fn api_record_review(
+        &self,
+        session: &Session,
+        part_id: &str,
+        changes: &[String],
+        review: &str,
+        objection: Option<&str>,
+    ) {
+        self.record_review(session, part_id, changes, review, objection)
+    }
+}
+
+pub(crate) struct IsolatedJudgment {
+    pub is_judgment: bool,
+    pub pass: bool,
+    pub feedback: String,
+    pub misconception: Option<String>,
+    pub pending: PendingCandidate,
 }
 
 /// Back to plain chat after a quick check: the evidence stays in the record.

@@ -43,6 +43,10 @@ For developers:
                               The models your keys can use
   pathfinder coverage [--export] [folder]
                               How much of the agent's changes you understood
+  pathfinder mcp [--workspace folder]
+                              Run the stdio MCP server for agent harnesses
+  pathfinder tool [--list | <name> --input <json> | --stdin]
+                              Invoke a Pathfinder tool directly as JSON
   pathfinder eval [suite ...] [--out file]
                               Run the evals: {}
   pathfinder --version",
@@ -79,8 +83,8 @@ async fn main() -> std::process::ExitCode {
             eprintln!("The Zed agent server was removed. Run `pathfinder` in a terminal instead.");
             return ExitCode::from(2);
         }
-        "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" | "serve" => {
-        }
+        "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" | "serve"
+        | "mcp" | "tool" => {}
         other => {
             eprintln!("Unknown command `{other}`.\n\n{}", usage());
             return ExitCode::from(2);
@@ -204,6 +208,8 @@ async fn run(args: Vec<String>) -> Result<()> {
         }
         Some("models") => cli::models(&args[1..]).await,
         Some("coverage") => cli::coverage(&args[1..]),
+        Some("mcp") => cli::mcp(&args[1..]).await,
+        Some("tool") => cli::tool(&args[1..]).await,
         Some("eval") => {
             // Live suites run in a throwaway database; the record suites
             // read your real one.

@@ -47,6 +47,12 @@ impl Store {
         Ok(store)
     }
 
+    /// Runs `f` with exclusive access to the underlying SQLite connection.
+    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.conn.lock().unwrap();
+        f(&conn)
+    }
+
     fn migrate(&self) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         conn.execute_batch(
@@ -130,6 +136,16 @@ impl Store {
                 concept TEXT NOT NULL,
                 statement TEXT NOT NULL,
                 source TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS plugin_sessions (
+                workspace_root TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                edit_grant_kind TEXT,
+                edit_grant_part_id TEXT,
+                edit_grant_base_tree TEXT,
+                edit_grant_granted_at INTEGER,
+                updated_at INTEGER NOT NULL
             );
             "#,
         )?;

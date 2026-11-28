@@ -619,7 +619,7 @@ impl Runtime {
 
     /// Files reading/searching on the ideas `text` names, else under `sources`
     /// so raw filenames/queries don't pollute the workspace's concept list.
-    fn record_source(&self, session: &Session, text: &str, kind: EventKind, reference: &str) {
+    pub(super) fn record_source(&self, session: &Session, text: &str, kind: EventKind, reference: &str) {
         let concepts = self
             .store
             .concepts(&Self::workspace(session))
@@ -643,7 +643,7 @@ impl Runtime {
 /// each concept it names, or, if it names none, on a concept of its own
 /// filed under the question, so the mark shows on the record and graph.
 /// Returns the labels marked.
-fn mark_told(
+pub(super) fn mark_told(
     store: &crate::store::Store,
     workspace: &str,
     session_id: &str,
