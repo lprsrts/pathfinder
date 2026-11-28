@@ -1,0 +1,18 @@
+{
+  "name": "pathfinder",
+  "displayName": "Pathfinder",
+  "version": "0.4.0",
+  "description": "Make sure you understand a task before an AI agent does it — verified sources, understanding checks, and hash-chained provenance across general work.",
+  "author": {
+    "name": "Alper Sarıtaş",
+    "url": "https://pathfinder.lprsrts.com"
+  },
+  "homepage": "https://pathfinder.lprsrts.com",
+  "repository": "https://github.com/lprsrts/pathfinder",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Start a Pathfinder session to work through this folder without giving answers away",
+    "Show my Pathfinder understanding record (/why) and coverage for this workspace",
+    "Check my understanding of the active part before handing off changes"
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "pathfinder hook cursor --event beforeSubmitPrompt",
+        "timeout": 10
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "pathfinder hook cursor --event beforeReadFile",
+        "timeout": 10
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "pathfinder hook cursor --event beforeShellExecution",
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "pathfinder hook cursor --event preToolUse",
+        "timeout": 10
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "pathfinder hook cursor --event afterFileEdit",
+        "timeout": 10
+      }
+    ]
+  }
+}

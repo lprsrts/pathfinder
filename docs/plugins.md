@@ -1,0 +1,123 @@
+# Using Pathfinder in Other Agent Harnesses
+
+Pathfinder runs standalone in your terminal (`pathfinder`), and it also ships as a cross-harness **Agent Skill** and **plugin bundle** so you can use it inside Claude Code, Antigravity, OpenAI Codex CLI, Cursor, Gemini CLI, OpenCode, and Pi.
+
+Pathfinder is for general work — code, papers, documents, study, analysis, and plans — not only coding.
+
+## How it works
+
+The plugin keeps the model's job and the harness's job separate, backed by the same `pathfinder` Rust binary and local SQLite database as the standalone app:
+
+- **MCP server (`pathfinder mcp`)** and **CLI fallback (`pathfinder tool <name> --stdin`)** expose 20 deterministic tools for sessions, validated maps, verified file/PDF quoting, web paper search, append-only understanding records, checks/gating, handoff/delegate grants, and hash-chained provenance coverage.
+- **Session-gated hooks (`pathfinder hook <harness>`)** stay **completely dormant** during normal work. Only while a Pathfinder session is active in a workspace (`pathfinder_session_start` until `pathfinder_session_end`) do hooks block edits without an explicit `/handoff` or `/delegate` grant and protect Pathfinder's SQLite database and config directory.
+- **Hybrid isolated core:**
+  - **`isolated_core` mode (recommended):** When Pathfinder has its own model/decision credentials (`pathfinder auth login`), the Rust binary runs the Examiner, Judge, and anti-leakage Gate internally, keeping hidden answer keys out of the host agent's context window.
+  - **`host_subagent` mode (fallback):** Without Pathfinder credentials, the skill directs the host harness to spawn fresh, isolated Examiner and Judge subagents so answer keys stay out of the main thread.
+
+## Prerequisites
+
+Install the `pathfinder` binary:
+
+```sh
+curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
+```
+
+Optional (enables `isolated_core` mode and the decision-model gate):
+
+```sh
+pathfinder auth login
+```
+
+## Quick install
+
+Install the universal Agent Skill into any supported harness:
+
+```sh
+npx skills add lprsrts/pathfinder
+```
+
+Wire MCP, session-gated hooks, and skills automatically for one or all harnesses:
+
+```sh
+pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
+# Optional flags: --scope user|project, --dry-run, --uninstall
+```
+
+## Per-harness installation
+
+Each harness also has an isolated, self-contained bundle under `plugins/<harness>/` generated from the single canonical skill at `skills/pathfinder/`:
+
+### Claude Code
+- **Marketplace:**
+  ```sh
+  claude plugin marketplace add https://github.com/lprsrts/pathfinder
+  claude plugin install pathfinder@pathfinder
+  ```
+- **Local dev:** `claude --plugin-dir ./plugins/claude`
+- **Automated setup:** `pathfinder setup claude`
+
+### Antigravity
+- **Automated setup:** `pathfinder setup antigravity` (installs into `~/.gemini/config/plugins/pathfinder/` without editing `config.json`).
+- **Manual:** Copy or link `plugins/antigravity/` into `~/.gemini/config/plugins/pathfinder/`, or point `.agents/plugins.json` at `plugins/antigravity/`.
+
+### OpenAI Codex CLI
+- **Marketplace:**
+  ```sh
+  codex plugin marketplace add https://github.com/lprsrts/pathfinder
+  ```
+  Then enable `pathfinder` in `/plugins` and approve its hooks in `/hooks`.
+- **Automated setup:** `pathfinder setup codex`
+
+### Cursor
+- **Marketplace / repo:** Point Cursor at `.cursor-plugin/marketplace.json` (which indexes `./plugins/cursor`), or copy `plugins/cursor/{mcp.json,hooks/hooks.json}` and `skills/pathfinder/`.
+- **Automated setup:** `pathfinder setup cursor`
+
+### Gemini CLI
+- **Extension install (from local checkout):**
+  ```sh
+  gemini extensions install ./plugins/gemini
+  ```
+- **Automated setup:** `pathfinder setup gemini`
+
+### OpenCode
+- **Automated setup:** `pathfinder setup opencode`
+- **Manual:** Merge `plugins/opencode/opencode.json` into your `opencode.json`, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` (or `~/.config/opencode/plugins/`), and install the skill (`npx skills add lprsrts/pathfinder`).
+
+### Pi (`pi-coding-agent`)
+- **Pi package (from local checkout):**
+  ```sh
+  pi install ./plugins/pi
+  ```
+  Registers all 20 Pathfinder tools natively via `pathfinder tool` (no MCP extension required) plus session-gated edit protection.
+- **Automated setup:** `pathfinder setup pi`
+
+## Starting and ending a session
+
+In any supported harness, ask in plain language:
+
+> "Start a Pathfinder session on this folder."
+
+The agent calls `pathfinder_session_start`, sketches the map, answers questions with verified source pointers instead of dumping answers, checks understanding before `/handoff`, records `/delegate` honestly when you skip understanding, and logs hash-chained coverage on `pathfinder_work_finish`.
+
+When you are done, ask to end Pathfinder mode (`pathfinder_session_end`) to receive your `/why` and coverage summary and return hooks to dormant mode.
+
+## Honest boundaries in host harnesses (§14)
+
+When Pathfinder runs inside another autonomous harness rather than as the standalone terminal app, some guarantees are structurally bounded (`docs/theory.md` §14):
+
+1. **Unbuffered host streaming:** Host harnesses stream model tokens directly to the screen. Neither MCP tools nor `Stop` hooks can inspect and replace a leaking reply before it is displayed. `pathfinder_gate_check` runs the real Rust gate when called, but cannot hard-buffer the host's live stream.
+2. **Checked review defaults off:** Because the host edits your working tree directly with live diffs and tool output, Pathfinder cannot stealth-stage a planted conceptual flaw without the host stream contradicting it (§13).
+3. **Subagent isolation (`host_subagent` mode):** Without Pathfinder's own credentials, Examiner/Judge isolation depends on the host harness supporting fresh isolated subagents with separate transcripts. Configure `pathfinder auth login` for `isolated_core` mode whenever strict secret separation matters.
+4. **Sandbox boundaries:** Session-gated hooks block unauthorized edits and Pathfinder DB reads best-effort, but cannot replace standalone Pathfinder's OS-level process confinement on arbitrary commands.
+5. **Shared database:** Both standalone `pathfinder` and the plugins share the same local SQLite store, so your understanding record and ledger carry seamlessly between them.
+
+For the full guarantee matrix, see `skills/pathfinder/references/honesty-boundaries.md`.
+
+## Maintainers: syncing and validating bundles
+
+`skills/pathfinder/` is the single source of truth. After editing the skill or bumping the version in `app/Cargo.toml`, run:
+
+```sh
+scripts/sync-plugins.sh          # copy canonical skill to all 7 bundles & validate
+scripts/sync-plugins.sh --check  # CI drift and JSON manifest check
+```

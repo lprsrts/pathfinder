@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pathfinder hook codex --event UserPromptSubmit",
+            "statusMessage": "Checking Pathfinder session rules",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pathfinder hook codex --event PreToolUse",
+            "statusMessage": "Checking Pathfinder edit grant and private paths",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Bash|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pathfinder hook codex --event PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

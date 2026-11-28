@@ -1,0 +1,17 @@
+{
+  "name": "pathfinder-pi",
+  "version": "0.4.0",
+  "description": "Pathfinder package for Pi — verified sources, understanding checks, session-gated edit protection, and hash-chained provenance.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "homepage": "https://pathfinder.lprsrts.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lprsrts/pathfinder.git",
+    "directory": "plugins/pi"
+  },
+  "pi": {
+    "skills": ["./skills"],
+    "extensions": ["./extensions/pathfinder.ts"]
+  }
+}

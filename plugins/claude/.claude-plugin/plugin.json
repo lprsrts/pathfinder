@@ -1,0 +1,12 @@
+{
+  "name": "pathfinder",
+  "version": "0.4.0",
+  "description": "Make sure you understand a task before an AI agent does it — verified sources, understanding checks, and hash-chained provenance across general work.",
+  "author": {
+    "name": "Alper Sarıtaş",
+    "url": "https://pathfinder.lprsrts.com"
+  },
+  "homepage": "https://pathfinder.lprsrts.com",
+  "repository": "https://github.com/lprsrts/pathfinder",
+  "license": "AGPL-3.0-or-later"
+}

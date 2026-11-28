@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pathfinder": {
+      "command": "pathfinder",
+      "args": ["mcp"]
+    }
+  }
+}

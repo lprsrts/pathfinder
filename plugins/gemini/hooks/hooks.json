@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "pathfinder-before-agent",
+            "type": "command",
+            "command": "pathfinder hook gemini --event BeforeAgent",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "pathfinder-before-tool",
+            "type": "command",
+            "command": "pathfinder hook gemini --event BeforeTool",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "write_file|replace|edit_file|run_shell_command",
+        "hooks": [
+          {
+            "name": "pathfinder-after-tool",
+            "type": "command",
+            "command": "pathfinder hook gemini --event AfterTool",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}

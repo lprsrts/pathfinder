@@ -44,6 +44,17 @@ Talk in plain language; commands are shortcuts. F1 shows the keys.
 
 While you judge, a gate hides replies that would give the answer away. It needs a decision key (TypeSafe, OpenAI or Gemini) or the beta's shared one.
 
+## Use in another agent
+
+You can also use Pathfinder inside Claude Code, Antigravity, OpenAI Codex, Cursor, Gemini CLI, OpenCode, or Pi via its cross-harness skill, MCP server, and session-gated hooks:
+
+```sh
+npx skills add lprsrts/pathfinder
+pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
+```
+
+Hooks stay dormant during normal work and activate only during a Pathfinder session. See [docs/plugins.md](docs/plugins.md) for per-harness install flows, hybrid isolated-core mode, and §14 boundaries compared to the standalone app.
+
 ## Your data
 
 Your messages and the files the model reads go to your model provider and decision service. Search terms go to OpenAlex, arXiv or Brave. My server sees update checks and, if you join the beta, your sign-in and what you choose to share. Nothing else leaves your computer ([privacy notice](https://pathfinder.lprsrts.com/privacy/)).
@@ -51,6 +62,7 @@ Your messages and the files the model reads go to your model provider and decisi
 ## More
 
 - [Guide](docs/guide.md): a session, step by step
+- [Plugins](docs/plugins.md): using Pathfinder in Claude Code, Antigravity, Codex, Cursor, Gemini CLI, OpenCode, and Pi
 - [Reference](docs/reference.md): every command and setting
 - [Theory](docs/theory.md): why it works this way
 - [Beta](docs/beta.md), [contributing](CONTRIBUTING.md), [changelog](CHANGELOG.md), [security](SECURITY.md)
