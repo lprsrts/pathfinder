@@ -47,7 +47,6 @@ struct PathfinderMacApp: App {
                     wireDelegate()
                 }
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Thread") {
@@ -204,7 +203,7 @@ private struct ContentView: View {
                 .help("New Thread (⌘N)")
             }
 
-            ToolbarSpacer(.flexible)
+            ToolbarSpacer(.flexible, placement: .primaryAction)
 
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
