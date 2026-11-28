@@ -18,59 +18,55 @@ struct MarkdownBlockView: View {
         self.cwd = cwd
     }
 
+    private enum RenderChunk {
+        case prose([MarkdownBlock])
+        case standalone(MarkdownBlock)
+    }
+
+    /// Groups consecutive prose blocks (headings, paragraphs, lists) into a single
+    /// unified `AttributedString` `Text` view so users can drag-select continuously
+    /// across paragraphs, headings, and list items while keeping clickable links & LaTeX.
+    private var renderChunks: [RenderChunk] {
+        var chunks: [RenderChunk] = []
+        var currentProse: [MarkdownBlock] = []
+
+        func flushProse() {
+            if !currentProse.isEmpty {
+                chunks.append(.prose(currentProse))
+                currentProse.removeAll()
+            }
+        }
+
+        for block in blocks {
+            switch block {
+            case .heading, .paragraph, .bulletList, .orderedList:
+                currentProse.append(block)
+            case .blockquote, .codeBlock, .mathBlock, .table, .horizontalRule:
+                flushProse()
+                chunks.append(.standalone(block))
+            }
+        }
+        flushProse()
+        return chunks
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                blockView(block, isFirst: index == 0)
+            ForEach(Array(renderChunks.enumerated()), id: \.offset) { _, chunk in
+                switch chunk {
+                case .prose(let proseBlocks):
+                    UnifiedProseText(blocks: proseBlocks, cwd: cwd)
+                case .standalone(let block):
+                    standaloneBlockView(block)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private func blockView(_ block: MarkdownBlock, isFirst: Bool) -> some View {
+    private func standaloneBlockView(_ block: MarkdownBlock) -> some View {
         switch block {
-        case .heading(let level, let text):
-            headingView(level: level, text: text, isFirst: isFirst)
-
-        case .paragraph(let text):
-            InlineMarkdownText(text: text, cwd: cwd, fontSize: 14.5)
-                .lineSpacing(5)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-        case .bulletList(let items):
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("•")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(Color.accentColor.opacity(0.85))
-                            .frame(width: 10, alignment: .center)
-                        InlineMarkdownText(text: item, cwd: cwd, fontSize: 14.5)
-                            .lineSpacing(4.5)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-
-        case .orderedList(let items):
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(idx + 1).")
-                            .font(.system(size: 14, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 20, alignment: .trailing)
-                        InlineMarkdownText(text: item, cwd: cwd, fontSize: 14.5)
-                            .lineSpacing(4.5)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-
         case .blockquote(let innerBlocks):
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -98,30 +94,104 @@ struct MarkdownBlockView: View {
         case .horizontalRule:
             Divider()
                 .padding(.vertical, 6)
+
+        case .heading, .paragraph, .bulletList, .orderedList:
+            EmptyView()
         }
     }
+}
 
-    @ViewBuilder
-    private func headingView(level: Int, text: String, isFirst: Bool) -> some View {
-        let fontSize: CGFloat = switch level {
-        case 1: 20
-        case 2: 17
-        default: 15
-        }
-        let topPadding: CGFloat = if isFirst {
-            0
-        } else {
-            switch level {
-            case 1: 10
-            case 2: 8
-            default: 4
-            }
-        }
-        InlineMarkdownText(text: text, cwd: cwd, fontSize: fontSize, weight: .semibold)
-            .tracking(level <= 2 ? -0.2 : 0)
+/// Renders a contiguous run of headings, paragraphs, and lists inside ONE SwiftUI `Text`
+/// so native macOS text selection flows continuously across all of them.
+private struct UnifiedProseText: View {
+    let blocks: [MarkdownBlock]
+    let cwd: String
+
+    var body: some View {
+        Text(combinedAttributedString)
+            .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .padding(.top, topPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var combinedAttributedString: AttributedString {
+        var result = AttributedString()
+        for (idx, block) in blocks.enumerated() {
+            if idx > 0 {
+                var spacer = AttributedString("\n\n")
+                spacer.font = .system(size: 8)
+                result.append(spacer)
+            }
+            switch block {
+            case .heading(let level, let text):
+                let size: CGFloat = switch level {
+                case 1: 20
+                case 2: 17
+                default: 15
+                }
+                result.append(
+                    InlineMarkdownText.buildAttributedString(
+                        from: text,
+                        cwd: cwd,
+                        fontSize: size,
+                        weight: .semibold
+                    )
+                )
+
+            case .paragraph(let text):
+                result.append(
+                    InlineMarkdownText.buildAttributedString(
+                        from: text,
+                        cwd: cwd,
+                        fontSize: 14.5,
+                        weight: .regular
+                    )
+                )
+
+            case .bulletList(let items):
+                for (i, item) in items.enumerated() {
+                    if i > 0 {
+                        result.append(AttributedString("\n"))
+                    }
+                    var bullet = AttributedString("  •  ")
+                    bullet.font = .system(size: 14.5, weight: .bold)
+                    bullet.foregroundColor = Color.accentColor.opacity(0.85)
+                    result.append(bullet)
+                    result.append(
+                        InlineMarkdownText.buildAttributedString(
+                            from: item,
+                            cwd: cwd,
+                            fontSize: 14.5,
+                            weight: .regular
+                        )
+                    )
+                }
+
+            case .orderedList(let items):
+                for (i, item) in items.enumerated() {
+                    if i > 0 {
+                        result.append(AttributedString("\n"))
+                    }
+                    var num = AttributedString("  \(i + 1).  ")
+                    num.font = .system(size: 14, weight: .medium).monospacedDigit()
+                    num.foregroundColor = .secondary
+                    result.append(num)
+                    result.append(
+                        InlineMarkdownText.buildAttributedString(
+                            from: item,
+                            cwd: cwd,
+                            fontSize: 14.5,
+                            weight: .regular
+                        )
+                    )
+                }
+
+            case .blockquote, .codeBlock, .mathBlock, .table, .horizontalRule:
+                break
+            }
+        }
+        return result
     }
 }
 
@@ -134,11 +204,15 @@ struct InlineMarkdownText: View {
     var weight: Font.Weight = .regular
 
     var body: some View {
-        Text(attributedString)
-            .font(.system(size: fontSize, weight: weight))
+        Text(Self.buildAttributedString(from: text, cwd: cwd, fontSize: fontSize, weight: weight))
     }
 
-    private var attributedString: AttributedString {
+    static func buildAttributedString(
+        from text: String,
+        cwd: String,
+        fontSize: CGFloat,
+        weight: Font.Weight
+    ) -> AttributedString {
         // Split inline LaTeX math spans (`$...$` and `\(...\)`) outside backticks
         // so math renders with native serif-italic & subscript/superscript baseline offsets.
         let segments = splitInlineMath(text)
@@ -146,9 +220,9 @@ struct InlineMarkdownText: View {
         for seg in segments {
             switch seg {
             case .markdown(let md):
-                combined.append(renderMarkdownSegment(md))
+                combined.append(renderMarkdownSegment(md, cwd: cwd, fontSize: fontSize, weight: weight))
             case .math(let latex):
-                combined.append(renderInlineMath(latex))
+                combined.append(renderInlineMath(latex, fontSize: fontSize, weight: weight))
             }
         }
         return combined
@@ -159,7 +233,7 @@ struct InlineMarkdownText: View {
         case math(String)
     }
 
-    private func splitInlineMath(_ input: String) -> [InlineSegment] {
+    private static func splitInlineMath(_ input: String) -> [InlineSegment] {
         guard let regex = try? NSRegularExpression(
             pattern: #"`[^`\n]+`|\\\((.+?)\\\)|(?<!\\|\$)\$(?!\s|\$)([^$\n]+?)(?<!\s|\$)\$(?!\$)"#,
             options: []
@@ -195,7 +269,7 @@ struct InlineMarkdownText: View {
         return out
     }
 
-    private func renderInlineMath(_ latex: String) -> AttributedString {
+    private static func renderInlineMath(_ latex: String, fontSize: CGFloat, weight: Font.Weight) -> AttributedString {
         let runs = LatexMath.inlineRuns(latex)
         var out = AttributedString()
         let baseSerif = Font.system(size: fontSize + 0.5, weight: weight, design: .serif)
@@ -221,14 +295,22 @@ struct InlineMarkdownText: View {
         return out
     }
 
-    private func renderMarkdownSegment(_ segment: String) -> AttributedString {
+    private static func renderMarkdownSegment(
+        _ segment: String,
+        cwd: String,
+        fontSize: CGFloat,
+        weight: Font.Weight
+    ) -> AttributedString {
         guard var attr = try? AttributedString(
             markdown: segment,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else {
-            return AttributedString(segment)
+            var fallback = AttributedString(segment)
+            fallback.font = .system(size: fontSize, weight: weight)
+            return fallback
         }
 
+        let baseFont = Font.system(size: fontSize, weight: weight)
         let codeBg = Color(nsColor: .quaternaryLabelColor).opacity(0.32)
         let codeFont = Font.system(size: max(11.5, fontSize - 1.5), design: .monospaced)
         let linkColor = Color(nsColor: .linkColor)
@@ -237,6 +319,17 @@ struct InlineMarkdownText: View {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 attr[run.range].font = codeFont
                 attr[run.range].backgroundColor = codeBg
+            } else {
+                var runFont = baseFont
+                if let intent = run.inlinePresentationIntent {
+                    if intent.contains(.stronglyEmphasized) {
+                        runFont = Font.system(size: fontSize, weight: .semibold)
+                    }
+                    if intent.contains(.emphasized) {
+                        runFont = runFont.italic()
+                    }
+                }
+                attr[run.range].font = runFont
             }
             if run.link != nil {
                 attr[run.range].foregroundColor = linkColor
