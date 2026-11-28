@@ -2,7 +2,9 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
-## Unreleased
+## 0.5.0
+
+- **Use Pathfinder from other AI harnesses.** Pathfinder now ships as an Agent Skill (`skills/pathfinder/`) and plugin bundle for Claude Code, Claude Desktop, Antigravity, OpenAI Codex CLI, Gemini CLI, Cursor, OpenCode, and Pi. `pathfinder mcp` and `pathfinder tool` expose verified quotes, PDF extraction, the append-only understanding record, and the hash-chained provenance ledger with zero separate LLM API keys (Examiner and Judge run via isolated host subagents; optional decision-model keys enhance gating and hunk tagging). `pathfinder hook <harness>` adds session-gated edit blocking and DB protection, and `pathfinder setup <harness>` wires everything up cleanly.
 
 - **"Every part is resolved" agrees with the parts count.** The reply said "Every part is resolved." while the rule showed `Parts 2/7`, which counts only parts you understood. The count now says so (`Understood 2/7` on the rule, `2/7 understood` in the side panel), and the reply says how each part was resolved: `Every part is resolved: 2 understood, 5 handed off without understanding.`
 - **Review checks read off · light · full.** The highest level was shown as `normal`, which read as the middle one. It is now shown as `full`; the stored value is still `normal`, so saved settings are unchanged.
