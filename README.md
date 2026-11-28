@@ -4,13 +4,13 @@
 
 <br clear="left">
 
-Pathfinder is a terminal app that makes sure you understand a task before an AI agent does it.
+Pathfinder is a piece of software that makes sure you understand a task before an AI agent does it.
 
 ## How it differs from a coding agent
 
 A coding agent does the work and explains afterwards. The explanation sounds right, you move on, and most of the time you can't judge if the result is right or how it works.
 
-Pathfinder has its own agent, which edits your files, but only the parts you hand it explicitly. Designed to avoid the reasoning exposure from AI as much as possible.
+Pathfinder has its own agent (available as a cross-harness skill+plugin bundle), which edits your files, but only the parts you hand it explicitly. Designed to avoid the reasoning exposure from AI as much as possible.
 
 - **Not a chatbot.** Ask a question and you get where your files or sources online address it. You do the reading and reasoning. `/tell` gives an answer when you want one. This is recorded as `told`.
 - **Sharpen your judgement.** Explain something in your own words, then judge a short explanation that is either right or has one real mistake. This tracks your understanding.
