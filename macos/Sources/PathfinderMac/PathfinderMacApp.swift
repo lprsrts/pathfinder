@@ -173,39 +173,19 @@ private struct ContentView: View {
             SidebarView(state: state)
                 .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
         } detail: {
-            // Native 50/50 ratio split for center thread + right side pane;
-            // automatically re-orients to 50/50 whenever the native sidebar toggles.
-            GeometryReader { geo in
-                let remainingW = geo.size.width
-                let rightW: CGFloat = state.isRightPaneVisible
-                    ? min(max(300, remainingW * CGFloat(state.rightPaneRatio)), max(300, remainingW - 360))
-                    : 0
-                let centerW = max(360, remainingW - rightW - (state.isRightPaneVisible ? 1 : 0))
-
-                HStack(spacing: 0) {
-                    Group {
-                        if let thread = state.activeThread {
-                            ThreadView(state: state, thread: thread)
-                        } else {
-                            EmptySessionView(state: state)
-                        }
-                    }
-                    .frame(width: centerW)
-                    .frame(maxHeight: .infinity)
-
-                    if state.isRightPaneVisible {
-                        PaneSplitDivider { dx in
-                            guard remainingW > 0 else { return }
-                            let newRightW = rightW - dx
-                            state.rightPaneRatio = min(0.75, max(0.25, Double(newRightW / remainingW)))
-                        }
-
-                        RightPaneView(state: state)
-                            .frame(width: rightW)
-                            .frame(maxHeight: .infinity)
-                    }
+            // Native AppKit NSSplitViewController: maintains 50/50 split automatically
+            // on window resize & sidebar toggle, and persists per-thread ratios on drag.
+            NativeTwoPaneSplit(
+                isTrailingVisible: state.isRightPaneVisible,
+                trailingRatio: $state.rightPaneRatio
+            ) {
+                if let thread = state.activeThread {
+                    ThreadView(state: state, thread: thread)
+                } else {
+                    EmptySessionView(state: state)
                 }
-                .frame(width: remainingW, height: geo.size.height, alignment: .leading)
+            } trailing: {
+                RightPaneView(state: state)
             }
         }
         .navigationTitle(state.activeThread?.displayTitle ?? "Pathfinder")
@@ -254,40 +234,6 @@ private struct ContentView: View {
                 .help("Toggle Side Pane (⌘\\)")
             }
         }
-    }
-}
-
-private struct PaneSplitDivider: View {
-    let onDrag: (CGFloat) -> Void
-    @State private var isHovered = false
-    @State private var lastDragX: CGFloat?
-
-    var body: some View {
-        Rectangle()
-            .fill(isHovered ? Color.accentColor.opacity(0.5) : Color(nsColor: .separatorColor))
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle().inset(by: -3))
-            .onHover { inside in
-                isHovered = inside
-                if inside {
-                    NSCursor.resizeLeftRight.push()
-                } else {
-                    NSCursor.pop()
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        if let last = lastDragX {
-                            onDrag(value.location.x - last)
-                        }
-                        lastDragX = value.location.x
-                    }
-                    .onEnded { _ in
-                        lastDragX = nil
-                    }
-            )
     }
 }
 

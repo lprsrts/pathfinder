@@ -54,13 +54,13 @@ struct MarkdownBlockView: View {
 
         case .orderedList(let items):
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(item.number).")
+                        Text("\(idx + 1).")
                             .font(.system(size: 13.5).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 22, alignment: .trailing)
-                        InlineMarkdownText(text: item.text, fontSize: 14)
+                        InlineMarkdownText(text: item, fontSize: 14)
                             .lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
@@ -87,6 +87,9 @@ struct MarkdownBlockView: View {
 
         case .codeBlock(let language, let code):
             CodeBlockView(language: language, code: code)
+
+        case .table(let headers, let rows):
+            TableBlockView(headers: headers, rows: rows)
 
         case .horizontalRule:
             Rectangle()
@@ -278,9 +281,43 @@ private struct CodeBlockView: View {
             : Color.black.opacity(0.08)
     }
 
-    private func copyToPasteboard(_ text: String) {
+        private func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// Renders a native GFM Markdown table parsed by `Foundation` `PresentationIntent`.
+private struct TableBlockView: View {
+    let headers: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                if !headers.isEmpty {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
+                            InlineMarkdownText(text: h, fontSize: 13, weight: .semibold)
+                        }
+                    }
+                    Divider()
+                }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                            InlineMarkdownText(text: cell, fontSize: 13)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+        )
     }
 }
 

@@ -37,12 +37,12 @@ final class MarkdownParserTests: XCTestCase {
         let blocks = MarkdownParser.parse(md)
         XCTAssertEqual(blocks, [
             .bulletList([
-                "First bullet\ncontinued here",
+                "First bullet continued here",
                 "Second bullet",
             ]),
             .orderedList([
-                OrderedListItem(number: 1, text: "Step one"),
-                OrderedListItem(number: 2, text: "Step two\nwith extra detail"),
+                "Step one",
+                "Step two with extra detail",
             ]),
         ])
     }
@@ -61,7 +61,7 @@ final class MarkdownParserTests: XCTestCase {
         XCTAssertEqual(blocks, [
             .paragraph("Where to look:"),
             .blockquote([
-                .paragraph("**FUB_Folien1.pdf p.19 l.1-13**\nA linear operator satisfies T(ax + by) = aT(x) + bT(y)."),
+                .paragraph("**FUB_Folien1.pdf p.19 l.1-13** A linear operator satisfies T(ax + by) = aT(x) + bT(y)."),
                 .bulletList(["Check homogeneity", "Check additivity"]),
             ]),
         ])

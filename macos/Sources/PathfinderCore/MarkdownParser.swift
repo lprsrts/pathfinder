@@ -1,328 +1,312 @@
 import Foundation
 
-/// A single item inside an ordered Markdown list.
-public struct OrderedListItem: Equatable, Hashable, Sendable {
-    public let number: Int
-    public let text: String
-
-    public init(number: Int, text: String) {
-        self.number = number
-        self.text = text
-    }
-}
-
-/// Block-level AST node produced by `MarkdownParser`.
-public enum MarkdownBlock: Equatable, Hashable, Sendable {
+public enum MarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(String)
     case bulletList([String])
-    case orderedList([OrderedListItem])
+    case orderedList([String])
     case blockquote([MarkdownBlock])
     case codeBlock(language: String?, code: String)
+    case table(headers: [String], rows: [[String]])
     case horizontalRule
 }
 
-/// Result of parsing an assistant reply, separating any trailing `Next:` callout.
-public struct ParsedReply: Equatable, Hashable, Sendable {
+public struct ParsedReply: Equatable, Sendable {
     public let blocks: [MarkdownBlock]
     public let nextCallout: String?
 
-    public init(blocks: [MarkdownBlock], nextCallout: String?) {
+    public init(blocks: [MarkdownBlock], nextCallout: String? = nil) {
         self.blocks = blocks
         self.nextCallout = nextCallout
     }
 }
 
-/// Lightweight, pure-Swift block-level Markdown parser tailored for Pathfinder threads.
+/// Native Apple `Foundation` CommonMark/GFM Markdown parser built on
+/// `AttributedString(markdown:options: .init(interpretedSyntax: .full))`
+/// and `PresentationIntent`.
 public enum MarkdownParser {
-    /// Parse Markdown text into block-level elements.
     public static func parse(_ markdown: String) -> [MarkdownBlock] {
-        let normalized = markdown
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        return parseLines(lines)
+        // Handle an unclosed streaming fenced code block cleanly so live streaming
+        // still renders a code block before the closing ``` arrives.
+        let normalized = closeUnclosedFenceIfNeeded(markdown)
+
+        let options = AttributedString.MarkdownParsingOptions(
+            allowsExtendedAttributes: false,
+            interpretedSyntax: .full,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        guard let attributed = try? AttributedString(markdown: normalized, options: options) else {
+            let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [.paragraph(trimmed)]
+        }
+
+        return extractBlocks(from: attributed)
     }
 
-    /// Parse an assistant reply and extract a trailing `Next:` callout if present.
+    /// Parses a Pathfinder assistant reply and extracts a trailing `Next: ...`
+    /// line or paragraph (outside fenced code blocks) so the UI can highlight it distinctly.
     public static func parseReply(_ markdown: String) -> ParsedReply {
-        var blocks = parse(markdown)
-        guard let last = blocks.last, case .paragraph(let paragraphText) = last else {
-            return ParsedReply(blocks: blocks, nextCallout: nil)
-        }
-
-        // Case 1: Entire final paragraph is a `Next:` callout.
-        if let callout = extractNextPrefix(from: paragraphText) {
-            blocks.removeLast()
-            return ParsedReply(blocks: blocks, nextCallout: callout)
-        }
-
-        // Case 2: Final line of the final paragraph starts with `Next:`.
-        let lines = paragraphText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        if lines.count > 1, let lastLine = lines.last, let callout = extractNextPrefix(from: lastLine) {
-            let remaining = lines.dropLast().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            blocks.removeLast()
-            if !remaining.isEmpty {
-                blocks.append(.paragraph(remaining))
+        let lines = markdown.components(separatedBy: "\n")
+        // Track whether the final non-empty line is inside a fenced code block.
+        var inFence = false
+        var lastNonEmptyIdx: Int?
+        var lastLineInFence = false
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
             }
-            return ParsedReply(blocks: blocks, nextCallout: callout)
+            if !trimmed.isEmpty {
+                lastNonEmptyIdx = idx
+                lastLineInFence = inFence
+            }
         }
 
-        return ParsedReply(blocks: blocks, nextCallout: nil)
+        if let idx = lastNonEmptyIdx, !lastLineInFence {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+            if let extracted = extractNextPrefix(from: trimmed) {
+                let body = lines[..<idx].joined(separator: "\n")
+                return ParsedReply(blocks: parse(body), nextCallout: extracted)
+            }
+        }
+
+        return ParsedReply(blocks: parse(markdown), nextCallout: nil)
     }
 
-    // MARK: - Block Parsing
+    // MARK: - PresentationIntent Extraction
 
-    private static func parseLines(_ lines: [String]) -> [MarkdownBlock] {
+    private struct RawLeaf {
+        let intent: PresentationIntent?
+        let markdownText: String
+    }
+
+    private static func extractBlocks(from attributed: AttributedString) -> [MarkdownBlock] {
+        // Group consecutive runs by their full `PresentationIntent` identity chain.
+        var leaves: [RawLeaf] = []
+        var currentIntent: PresentationIntent?
+        var currentText = ""
+
+        func flushLeaf() {
+            guard !currentText.isEmpty || currentIntent != nil else { return }
+            leaves.append(RawLeaf(intent: currentIntent, markdownText: currentText))
+            currentText = ""
+            currentIntent = nil
+        }
+
+        for run in attributed.runs {
+            let intent = run.presentationIntent
+            let piece = reconstructInlineMarkdown(attributed[run.range], run: run)
+            if leaves.isEmpty && currentText.isEmpty && currentIntent == nil {
+                currentIntent = intent
+                currentText = piece
+            } else if intent == currentIntent {
+                currentText += piece
+            } else {
+                flushLeaf()
+                currentIntent = intent
+                currentText = piece
+            }
+        }
+        flushLeaf()
+
+        return buildBlocks(from: leaves)
+    }
+
+    private static func buildBlocks(from leaves: [RawLeaf]) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var i = 0
-        let count = lines.count
 
-        while i < count {
-            let line = lines[i]
-
-            // Skip blank lines
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+        while i < leaves.count {
+            let leaf = leaves[i]
+            guard let intent = leaf.intent, !intent.components.isEmpty else {
+                let t = leaf.markdownText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { blocks.append(.paragraph(t)) }
                 i += 1
                 continue
             }
 
-            // 1. Fenced code block (``` or ~~~)
-            if let fence = parseFenceOpen(line) {
-                var codeLines: [String] = []
-                i += 1
-                while i < count {
-                    if isFenceClose(lines[i], char: fence.char, minLength: fence.length) {
-                        i += 1
-                        break
-                    }
-                    codeLines.append(lines[i])
-                    i += 1
+            // Outermost block component is the LAST element in `intent.components`
+            // (Foundation orders components innermost -> outermost).
+            let outermost = intent.components.last!
+
+            switch outermost.kind {
+            case .header(let level):
+                let t = leaf.markdownText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty {
+                    blocks.append(.heading(level: min(3, max(1, level)), text: t))
                 }
-                let code = codeLines.joined(separator: "\n")
-                blocks.append(.codeBlock(language: fence.language, code: code))
-                continue
-            }
+                i += 1
 
-            // 2. Horizontal rule (---, ***, ___) — check before bullet lists
-            if isHorizontalRule(line) {
+            case .thematicBreak:
                 blocks.append(.horizontalRule)
                 i += 1
-                continue
-            }
 
-            // 3. ATX Heading (# .. ######)
-            if let heading = parseHeading(line) {
-                blocks.append(.heading(level: heading.level, text: heading.text))
+            case .codeBlock(let lang):
+                // Collect any adjacent leaves with the same codeBlock identity
+                var code = leaf.markdownText
+                let targetId = outermost.identity
                 i += 1
-                continue
-            }
-
-            // 4. Blockquote (> ...)
-            if isBlockquoteLine(line) {
-                var innerLines: [String] = []
-                while i < count, isBlockquoteLine(lines[i]) {
-                    innerLines.append(stripBlockquotePrefix(lines[i]))
-                    i += 1
-                }
-                let nested = parseLines(innerLines)
-                if !nested.isEmpty {
-                    blocks.append(.blockquote(nested))
-                }
-                continue
-            }
-
-            // 5. Unordered bullet list (-, *, +)
-            if parseBulletItem(line) != nil {
-                var items: [String] = []
-                while i < count, let itemText = parseBulletItem(lines[i]) {
-                    var current = itemText
-                    i += 1
-                    // Continuation lines indented under the list item
-                    while i < count, isListContinuation(lines[i]) {
-                        current += "\n" + lines[i].trimmingCharacters(in: .whitespaces)
-                        i += 1
-                    }
-                    items.append(current)
-                }
-                blocks.append(.bulletList(items))
-                continue
-            }
-
-            // 6. Ordered list (1. or 1))
-            if parseOrderedItem(line) != nil {
-                var items: [OrderedListItem] = []
-                while i < count, let item = parseOrderedItem(lines[i]) {
-                    var current = item.text
-                    i += 1
-                    while i < count, isListContinuation(lines[i]) {
-                        current += "\n" + lines[i].trimmingCharacters(in: .whitespaces)
-                        i += 1
-                    }
-                    items.append(OrderedListItem(number: item.number, text: current))
-                }
-                blocks.append(.orderedList(items))
-                continue
-            }
-
-            // 7. Paragraph: collect until blank line or another block starter
-            var paraLines: [String] = [line]
-            i += 1
-            while i < count {
-                let next = lines[i]
-                if next.trimmingCharacters(in: .whitespaces).isEmpty
-                    || startsNewBlock(next)
+                while i < leaves.count,
+                      leaves[i].intent?.components.last?.identity == targetId
                 {
-                    break
+                    code += leaves[i].markdownText
+                    i += 1
                 }
-                paraLines.append(next)
+                if code.hasSuffix("\n") { code.removeLast() }
+                let cleanLang = lang?.trimmingCharacters(in: .whitespacesAndNewlines)
+                blocks.append(.codeBlock(language: cleanLang?.isEmpty == false ? cleanLang : nil, code: code))
+
+            case .blockQuote:
+                let quoteId = outermost.identity
+                var innerLeaves: [RawLeaf] = []
+                while i < leaves.count,
+                      let comps = leaves[i].intent?.components,
+                      comps.last?.identity == quoteId
+                {
+                    let stripped = Array(comps.dropLast())
+                    let innerIntent = stripped.isEmpty ? nil : PresentationIntent(types: stripped)
+                    innerLeaves.append(RawLeaf(intent: innerIntent, markdownText: leaves[i].markdownText))
+                    i += 1
+                }
+                let innerBlocks = buildBlocks(from: innerLeaves)
+                if !innerBlocks.isEmpty {
+                    blocks.append(.blockquote(innerBlocks))
+                }
+
+            case .unorderedList, .orderedList:
+                let isOrdered: Bool = if case .orderedList = outermost.kind { true } else { false }
+                let listId = outermost.identity
+                var items: [String] = []
+                while i < leaves.count,
+                      let comps = leaves[i].intent?.components,
+                      comps.last?.identity == listId
+                {
+                    // Find the listItem component right inside this list
+                    let listItemId = comps.dropLast().last?.identity
+                    var itemParts: [String] = []
+                    while i < leaves.count,
+                          let c2 = leaves[i].intent?.components,
+                          c2.last?.identity == listId,
+                          c2.dropLast().last?.identity == listItemId
+                    {
+                        let txt = leaves[i].markdownText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !txt.isEmpty { itemParts.append(txt) }
+                        i += 1
+                    }
+                    let joined = itemParts.joined(separator: "\n")
+                    if !joined.isEmpty { items.append(joined) }
+                }
+                if !items.isEmpty {
+                    blocks.append(isOrdered ? .orderedList(items) : .bulletList(items))
+                }
+
+            case .table:
+                let tableId = outermost.identity
+                var headers: [String] = []
+                var rows: [[String]] = []
+                while i < leaves.count,
+                      let comps = leaves[i].intent?.components,
+                      comps.last?.identity == tableId
+                {
+                    let isHeader = comps.contains {
+                        if case .tableHeaderRow = $0.kind { return true }
+                        return false
+                    }
+                    let rowId = comps.first {
+                        switch $0.kind {
+                        case .tableHeaderRow, .tableRow: return true
+                        default: return false
+                        }
+                    }?.identity
+                    var cells: [String] = []
+                    while i < leaves.count,
+                          let c2 = leaves[i].intent?.components,
+                          c2.last?.identity == tableId,
+                          c2.first(where: {
+                              switch $0.kind {
+                              case .tableHeaderRow, .tableRow: return true
+                              default: return false
+                              }
+                          })?.identity == rowId
+                    {
+                        cells.append(leaves[i].markdownText.trimmingCharacters(in: .whitespacesAndNewlines))
+                        i += 1
+                    }
+                    if isHeader {
+                        headers = cells
+                    } else if !cells.isEmpty {
+                        rows.append(cells)
+                    }
+                }
+                if !headers.isEmpty || !rows.isEmpty {
+                    blocks.append(.table(headers: headers, rows: rows))
+                }
+
+            default:
+                let t = leaf.markdownText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty {
+                    blocks.append(.paragraph(t))
+                }
                 i += 1
             }
-            let text = paraLines.joined(separator: "\n")
-            blocks.append(.paragraph(text))
         }
 
         return blocks
     }
 
-    // MARK: - Line Recognizers
-
-    private static func startsNewBlock(_ line: String) -> Bool {
-        parseFenceOpen(line) != nil
-            || isHorizontalRule(line)
-            || parseHeading(line) != nil
-            || isBlockquoteLine(line)
-            || parseBulletItem(line) != nil
-            || parseOrderedItem(line) != nil
-    }
-
-    private struct FenceInfo {
-        let char: Character
-        let length: Int
-        let language: String?
-    }
-
-    private static func parseFenceOpen(_ line: String) -> FenceInfo? {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let rest = line.dropFirst(leadingSpaces)
-        guard let first = rest.first, first == "`" || first == "~" else { return nil }
-
-        let fenceLen = rest.prefix { $0 == first }.count
-        guard fenceLen >= 3 else { return nil }
-
-        let afterFence = rest.dropFirst(fenceLen).trimmingCharacters(in: .whitespaces)
-        // Backtick info strings cannot contain backticks (CommonMark)
-        if first == "`", afterFence.contains("`") {
-            return nil
+    private static func reconstructInlineMarkdown(
+        _ slice: AttributedSubstring,
+        run: AttributedString.Runs.Run
+    ) -> String {
+        let raw = String(slice.characters)
+        // Inside code blocks, preserve raw verbatim text without inline markdown wrapping.
+        if let intent = run.presentationIntent,
+           intent.components.contains(where: { if case .codeBlock = $0.kind { return true }; return false })
+        {
+            return raw
         }
-        let lang = afterFence.split(separator: " ").first.map(String.init)
-        return FenceInfo(
-            char: first,
-            length: fenceLen,
-            language: (lang?.isEmpty == false) ? lang : nil
-        )
-    }
 
-    private static func isFenceClose(_ line: String, char: Character, minLength: Int) -> Bool {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return false }
-        let rest = line.dropFirst(leadingSpaces)
-        let run = rest.prefix { $0 == char }.count
-        guard run >= minLength else { return false }
-        return rest.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private static func isHorizontalRule(_ line: String) -> Bool {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return false }
-        let compact = line.dropFirst(leadingSpaces).filter { $0 != " " && $0 != "\t" }
-        guard compact.count >= 3, let first = compact.first else { return false }
-        guard first == "-" || first == "*" || first == "_" else { return false }
-        return compact.allSatisfy { $0 == first }
-    }
-
-    private static func parseHeading(_ line: String) -> (level: Int, text: String)? {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let rest = line.dropFirst(leadingSpaces)
-        let hashes = rest.prefix { $0 == "#" }.count
-        guard (1...6).contains(hashes) else { return nil }
-        let afterHashes = rest.dropFirst(hashes)
-        guard let firstAfter = afterHashes.first, firstAfter == " " || firstAfter == "\t" else {
-            return nil
-        }
-        var content = afterHashes.trimmingCharacters(in: .whitespaces)
-        // Strip optional closing ` ###`
-        if content.hasSuffix("#") {
-            let withoutTrailingHashes = content.reversed().drop { $0 == "#" }
-            if withoutTrailingHashes.isEmpty {
-                content = ""
-            } else if withoutTrailingHashes.first == " " || withoutTrailingHashes.first == "\t" {
-                content = String(withoutTrailingHashes.reversed()).trimmingCharacters(in: .whitespaces)
+        var out = raw
+        if let inline = run.inlinePresentationIntent {
+            if inline.contains(.code) {
+                out = "`\(out)`"
+            } else {
+                if inline.contains(.stronglyEmphasized) {
+                    out = "**\(out)**"
+                }
+                if inline.contains(.emphasized) {
+                    out = "*\(out)*"
+                }
+                if inline.contains(.strikethrough) {
+                    out = "~~\(out)~~"
+                }
             }
         }
-        return (hashes, content)
-    }
-
-    private static func isBlockquoteLine(_ line: String) -> Bool {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return false }
-        return line.dropFirst(leadingSpaces).first == ">"
-    }
-
-    private static func stripBlockquotePrefix(_ line: String) -> String {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        var rest = line.dropFirst(leadingSpaces + 1) // drop `>`
-        if rest.first == " " {
-            rest = rest.dropFirst()
+        if let link = run.link {
+            out = "[\(out)](\(link.absoluteString))"
         }
-        return String(rest)
+        return out
     }
 
-    private static func parseBulletItem(_ line: String) -> String? {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let rest = line.dropFirst(leadingSpaces)
-        guard let marker = rest.first, marker == "-" || marker == "*" || marker == "+" else {
-            return nil
+    private static func closeUnclosedFenceIfNeeded(_ text: String) -> String {
+        var openFenceCount = 0
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                openFenceCount += 1
+            }
         }
-        let afterMarker = rest.dropFirst()
-        guard let space = afterMarker.first, space == " " || space == "\t" else {
-            return nil
+        if openFenceCount % 2 == 1 {
+            return text + "\n```"
         }
-        return afterMarker.dropFirst().trimmingCharacters(in: .whitespaces)
+        return text
     }
 
-    private static func parseOrderedItem(_ line: String) -> OrderedListItem? {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces <= 3 else { return nil }
-        let rest = line.dropFirst(leadingSpaces)
-        let digits = rest.prefix { $0.isASCII && $0.isNumber }
-        guard !digits.isEmpty, digits.count <= 9, let num = Int(digits) else { return nil }
-        let afterDigits = rest.dropFirst(digits.count)
-        guard let punct = afterDigits.first, punct == "." || punct == ")" else { return nil }
-        let afterPunct = afterDigits.dropFirst()
-        guard let space = afterPunct.first, space == " " || space == "\t" else { return nil }
-        let text = afterPunct.dropFirst().trimmingCharacters(in: .whitespaces)
-        return OrderedListItem(number: num, text: text)
-    }
-
-    private static func isListContinuation(_ line: String) -> Bool {
-        guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        guard leadingSpaces >= 2 || line.first == "\t" else { return false }
-        return !startsNewBlock(line)
-    }
-
-    /// Extracts the body of a `Next:` callout line (supports `Next:`, `**Next:**`, `**Next**:`).
     private static func extractNextPrefix(from text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefixes = ["**Next:**", "**Next**:", "Next:"]
-        for prefix in prefixes {
-            if trimmed.hasPrefix(prefix) {
-                let body = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-                return body.isEmpty ? nil : body
+        for prefix in ["**Next:**", "**Next**:", "Next:"] {
+            if text.hasPrefix(prefix) {
+                let rest = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty { return rest }
             }
         }
         return nil

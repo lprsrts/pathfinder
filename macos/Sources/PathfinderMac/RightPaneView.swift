@@ -6,37 +6,18 @@ struct RightPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Stock macOS segmented Picker for open right-pane tabs + native close button
+            // Safari-style macOS 27 Liquid Glass tab strip:
+            // equal-width tabs, vertical hairlines between inactive tabs,
+            // Liquid Glass capsule on the active tab, hover-revealed leading close button.
             if !state.openRightTabs.isEmpty {
-                HStack(spacing: 8) {
-                    Picker(
-                        "Open Panels",
-                        selection: Binding(
-                            get: { state.activeRightTabId ?? state.openRightTabs.first?.id ?? "" },
-                            set: { state.activeRightTabId = $0 }
-                        )
-                    ) {
-                        ForEach(state.openRightTabs) { tab in
-                            Label(tab.title, systemImage: tab.systemImage)
-                                .tag(tab.id)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-
-                    if let activeId = state.activeRightTabId {
-                        Button {
-                            state.closeRightTab(activeId)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Close Tab")
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                SafariTabBar(
+                    tabs: state.openRightTabs,
+                    activeTabId: state.activeRightTabId,
+                    onSelect: { state.activeRightTabId = $0 },
+                    onClose: { state.closeRightTab($0) }
+                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
 
                 Divider()
             }
@@ -111,6 +92,102 @@ struct RightPaneView: View {
                 }
                 .buttonStyle(.bordered)
             }
+        }
+    }
+}
+
+// MARK: - Safari-style macOS 27 Liquid Glass Tab Bar
+
+private struct SafariTabBar: View {
+    let tabs: [RightTabItem]
+    let activeTabId: String?
+    let onSelect: (String) -> Void
+    let onClose: (String) -> Void
+
+    var body: some View {
+        GlassEffectContainer(spacing: 4) {
+            HStack(spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                    let isActive = activeTabId == tab.id
+                    let nextIsActive = idx + 1 < tabs.count && tabs[idx + 1].id == activeTabId
+
+                    SafariTabItemView(
+                        tab: tab,
+                        isActive: isActive,
+                        onSelect: { onSelect(tab.id) },
+                        onClose: { onClose(tab.id) }
+                    )
+
+                    if idx + 1 < tabs.count && !isActive && !nextIsActive {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor))
+                            .frame(width: 1, height: 14)
+                    }
+                }
+            }
+        }
+        .frame(height: 28)
+    }
+}
+
+private struct SafariTabItemView: View {
+    let tab: RightTabItem
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // Centered icon + title (Safari style)
+            Button(action: onSelect) {
+                HStack(spacing: 6) {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isActive ? .primary : .secondary)
+                    Text(tab.title)
+                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(isActive ? .primary : .secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 24)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            // Hover-revealed leading close button (Safari style)
+            if isHovered {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 8)
+                .help("Close Tab")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+        .modifier(SafariTabSurface(isActive: isActive, isHovered: isHovered))
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct SafariTabSurface: ViewModifier {
+    let isActive: Bool
+    let isHovered: Bool
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content.glassEffect(.regular, in: .capsule)
+        } else if isHovered {
+            content.background(Color.primary.opacity(0.06), in: Capsule())
+        } else {
+            content
         }
     }
 }

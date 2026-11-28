@@ -360,7 +360,7 @@ struct ThreadView: View {
                     .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
                 }
 
-                // Native Liquid Glass floating composer card
+                // Siri-style macOS 27 Liquid Glass capsule composer
                 VStack(alignment: .leading, spacing: 8) {
                     if !state.attachedFiles.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -378,45 +378,53 @@ struct ThreadView: View {
                             .foregroundStyle(Color.accentColor)
                     }
 
-                    HStack(alignment: .bottom, spacing: 8) {
-                        Button {
-                            state.pickAttachments()
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Attach files")
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Button {
+                                state.pickAttachments()
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .frame(width: 34, height: 34)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular, in: .circle)
+                            .help("Attach files")
 
-                        TextField(
-                            "Ask a question, drop files, or type / for commands…",
-                            text: $state.composerText,
-                            axis: .vertical
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.body)
-                        .lineLimit(1...6)
-                        .focused($isComposerFocused)
-                        .padding(.vertical, 3)
-                        .onSubmit {
-                            state.sendMessage()
-                        }
+                            HStack(spacing: 8) {
+                                TextField(
+                                    "Ask Pathfinder, drop files, or type /…",
+                                    text: $state.composerText,
+                                    axis: .vertical
+                                )
+                                .textFieldStyle(.plain)
+                                .font(.body)
+                                .lineLimit(1...5)
+                                .focused($isComposerFocused)
+                                .onSubmit {
+                                    state.sendMessage()
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 34)
+                            .glassEffect(.regular, in: .capsule)
 
-                        Button {
-                            state.sendMessage()
-                        } label: {
-                            Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
-                                .font(.system(size: state.isStreaming ? 10 : 12, weight: .semibold))
+                            Button {
+                                state.sendMessage()
+                            } label: {
+                                Image(systemName: state.isStreaming ? "stop.fill" : "arrow.up")
+                                    .font(.system(size: state.isStreaming ? 10 : 13, weight: .semibold))
+                                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
+                                    .frame(width: 34, height: 34)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular, in: .circle)
+                            .disabled(!canSend)
+                            .help(state.isStreaming ? "Streaming response" : "Send message")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.circle)
-                        .controlSize(.small)
-                        .disabled(!canSend)
-                        .help(state.isStreaming ? "Streaming response" : "Send message")
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleFileDrop(providers)
                 }
