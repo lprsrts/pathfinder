@@ -35,7 +35,16 @@ Understanding checks use isolated subagents on your harness’s model. You don�
 - **An honest record.** `/why` shows what you demonstrated, claimed, or were told, so you know which parts you can vouch for.
 
 ### Demo
+
+**Everyday tasks** — someone works out why their bill went up from quoted lines, judges an explanation, and has the agent draft a letter asking for a real meter reading:
+
 <img src="collector/public/pathfinder-demo.gif" alt="A standalone terminal session: someone works out why their electricity bill went up from quoted lines in the bill, judges an explanation, then has the agent draft a letter asking for a real meter reading">
+
+**Frontier research** — a researcher works through a preprint on Gaussian mixtures, catches a flawed candidate, reviews staged Python diffs, and delegates the rest:
+
+<img src="collector/public/pathfinder-demo-research.gif" alt="A standalone terminal session: a scientist works through a preprint on Gaussian mixtures, catches a flawed candidate, reviews staged Python code, and runs the resulting fusion_check.py script">
+
+</details>
 
 ## Run Pathfinder standalone
 
