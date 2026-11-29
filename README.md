@@ -4,35 +4,40 @@
 
 <br clear="left">
 
-Pathfinder is a piece of software that makes sure you understand a task before an AI agent does it.
+Pathfinder helps you understand a task before you hand it to an AI agent. Use it inside Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, or Pi. It also runs as a standalone terminal app.
 
-## How it differs from a coding agent
+## Start in your harness
 
-A coding agent does the work and explains afterwards. The explanation sounds right, you move on, and most of the time you can't judge if the result is right or how it works.
+1. Install the Pathfinder binary.
 
-Pathfinder has its own agent (available as a cross-harness skill+plugin bundle), which edits your files, but only the parts you hand it explicitly. Designed to avoid the reasoning exposure from AI as much as possible.
+   macOS or Linux:
 
-- **Not a chatbot.** Ask a question and you get where your files or sources online address it. You do the reading and reasoning. `/tell` gives an answer when you want one. This is recorded as `told`.
+   ```sh
+   curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   irm https://pathfinder.lprsrts.com/install.ps1 | iex
+   ```
+
+2. Set up your harness. For example, run `pathfinder setup codex` for Codex. The [plugin guide](docs/plugins.md#per-harness-installation) has the command and any extra steps for each harness, including the Claude Desktop MCP setup.
+3. Open your working folder in your harness and ask **“Start a Pathfinder session on this folder.”** When you’re done, ask to end the session.
+
+Understanding checks use isolated subagents on your harness’s model. You don’t need separate model credentials in Pathfinder. [The plugin guide](docs/plugins.md#honest-boundaries-in-host-harnesses-14) explains how edit protection and answer gating depend on the host.
+
+## How it works
+
+- **Verified sources.** Ask a question and Pathfinder points to where your files or online sources address it. You do the reading and reasoning. `/tell` gives an answer when you want one and records it as `told`.
 - **Sharpen your judgement.** Explain something in your own words, then judge a short explanation that is either right or has one real mistake. This tracks your understanding.
 - **Decide what the agent does for you.** Hand off a part you understand and review the result. Hand off one you don't, and the record is tracked either way.
-- **An honest record.** `/why` shows what you proved, only claimed, or were told, so you know which parts you can vouch for.
-
-> ### NOTICE
->
-> This is *NOT* an autonomous coding agent. It asks more of you by design. The workflow is slow and requires patience, which is absent in today's most used agent harnesses.
+- **An honest record.** `/why` shows what you demonstrated, claimed, or were told, so you know which parts you can vouch for.
 
 ### Demo
-<img src="collector/public/pathfinder-demo.gif" alt="A real session: someone works out why their electricity bill went up from quoted lines in the bill, judges an explanation, then has the agent draft a letter asking for a real meter reading">
+<img src="collector/public/pathfinder-demo.gif" alt="A standalone terminal session: someone works out why their electricity bill went up from quoted lines in the bill, judges an explanation, then has the agent draft a letter asking for a real meter reading">
 
-## Install
-
-It's an invite-only [beta](docs/beta.md) that runs without an invite.
-
-```sh
-curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
-```
-
-## Start
+## Run Pathfinder standalone
 
 ```sh
 pathfinder auth login     # ChatGPT plan, Anthropic or OpenAI key, or your own server
@@ -42,27 +47,16 @@ pathfinder
 
 Talk in plain language; commands are shortcuts. F1 shows the keys.
 
-While you judge, a gate hides replies that would give the answer away. It needs a decision key (TypeSafe, OpenAI or Gemini) or the beta's shared one.
-
-## Use in another agent
-
-You can also use Pathfinder inside Claude Code, Antigravity, OpenAI Codex, Cursor, Gemini CLI, OpenCode, or Pi via its cross-harness skill, MCP server, and session-gated hooks:
-
-```sh
-npx skills add lprsrts/pathfinder
-pathfinder setup <claude|antigravity|codex|gemini|cursor|opencode|pi|all>
-```
-
-Hooks stay dormant during normal work and activate only during a Pathfinder session. Zero external LLM API keys are needed in Pathfinder—Examiner and Judge run via fresh isolated subagents on your host harness's own model (with optional decision-model keys for upgraded gating and hunk tagging). See [docs/plugins.md](docs/plugins.md) for per-harness install flows and §14 boundaries compared to the standalone app.
+The standalone app can hold back replies that would reveal the answer while you judge. This uses a decision key (TypeSafe, OpenAI or Gemini) or the shared gate in the [invite-only beta](docs/beta.md).
 
 ## Your data
 
-Your messages and the files the model reads go to your model provider and decision service. Search terms go to OpenAlex, arXiv or Brave. My server sees update checks and, if you join the beta, your sign-in and what you choose to share. Nothing else leaves your computer ([privacy notice](https://pathfinder.lprsrts.com/privacy/)).
+When you use a plugin, your harness and model provider handle the conversation under your account. In the standalone app, your messages and the files the model reads go to your configured model provider, and gate checks can use your configured decision service. Searches can go to OpenAlex, arXiv or Brave. My server sees update checks and, if you join the beta, your sign-in and what you choose to share. See the [privacy notice](https://pathfinder.lprsrts.com/privacy/).
 
 ## More
 
-- [Guide](docs/guide.md): a session, step by step
-- [Plugins](docs/plugins.md): using Pathfinder in Claude Code, Antigravity, Codex, Cursor, Gemini CLI, OpenCode, and Pi
+- [Plugin guide](docs/plugins.md) for setup, sessions, and host-specific behavior
+- [Standalone guide](docs/guide.md) for a terminal session, step by step
 - [Reference](docs/reference.md): every command and setting
 - [Theory](docs/theory.md): why it works this way
 - [Beta](docs/beta.md), [contributing](CONTRIBUTING.md), [changelog](CHANGELOG.md), [security](SECURITY.md)

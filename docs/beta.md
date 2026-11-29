@@ -2,6 +2,8 @@
 
 Thanks for trying Pathfinder. It's in a closed beta: it works but I need testers that can bring real use cases with real problems.
 
+This guide covers the standalone terminal app and its shared gate. To use Pathfinder inside your own harness, follow the [plugin guide](plugins.md). Plugin setup works without a beta invite and uses your harness’s model account.
+
 ## What you need
 
 - Access to AI models. Either API keys, a subscription, or your own server.
@@ -13,7 +15,13 @@ Thanks for trying Pathfinder. It's in a closed beta: it works but I need testers
 curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
 ```
 
-This installs `pathfinder` into `~/.local/bin` (or `$XDG_BIN_HOME`, or `$PATHFINDER_BIN_DIR`). On a Mac it is signed and notarised by Apple. If the installer says the folder isn't on your PATH, run the line it prints for your shell.
+On Windows, use PowerShell:
+
+```powershell
+irm https://pathfinder.lprsrts.com/install.ps1 | iex
+```
+
+On macOS and Linux, the installer puts `pathfinder` in `~/.local/bin` by default. On a Mac it is signed and notarised by Apple. If the installer says the folder isn't on your PATH, run the line it prints for your shell.
 
 ## Start
 

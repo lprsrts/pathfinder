@@ -1,6 +1,6 @@
-# Using Pathfinder
+# Using the standalone terminal app
 
-This is one session, from start to finish. Everything here works in plain words. Commands are shortcuts if you want them.
+This guide follows a session in Pathfinder’s terminal app. To start from Codex, Claude Code, Cursor, or another supported harness, open the [plugin guide](plugins.md). You can speak in plain words throughout the session. Commands are shortcuts.
 
 ## Open it in your folder
 

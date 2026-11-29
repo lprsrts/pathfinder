@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pathfinder</title>
-<meta name="description" content="Pathfinder makes sure you understand the work you do with AI. It points you to where your sources answer a question, checks you at the moments that matter, and keeps an honest record of what you understood.">
+<meta name="description" content="Understand the work you hand to AI with Pathfinder, an open-source skill and plugin for Claude Code, Codex, Cursor, and other agent harnesses.">
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="/icon-16.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <meta property="og:title" content="Pathfinder">
-<meta property="og:description" content="Make sure you understand the work you do with AI.">
+<meta property="og:description" content="Understand the work you hand to AI, inside the agent harness you already use.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://pathfinder.lprsrts.com/">
 <meta property="og:image" content="https://pathfinder.lprsrts.com/icon-512.png">
@@ -37,44 +37,35 @@
 <body>
 <main>
 <header><img src="/icon-180.png" alt="" width="40" height="40"><h1>Pathfinder</h1></header>
-<p class="lead">Pathfinder makes sure you understand the work you do with AI. It points you to where your sources answer a question, checks you at the moments that matter, and keeps an honest record of what you understood, what you only claimed, and what you handed off.</p>
-<p>It runs in your terminal, on your own computer, with your own model account. It’s free and open source: anyone can install it and use it with their own keys.</p>
+<p class="lead">Pathfinder helps you understand a task before you hand it to an AI agent. It gives you passages to read, checks what you understood, and records what you handed off.</p>
+<p>Use this open-source skill and plugin in Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, or Pi. Pathfinder runs on your computer and uses your harness’s model account.</p>
+
+<h2 id="setup">Start in your harness</h2>
+<p>Install the Pathfinder binary on macOS or Linux:</p>
+<pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre>
+<p>On Windows, run this in PowerShell:</p>
+<pre><code>irm https://pathfinder.lprsrts.com/install.ps1 | iex</code></pre>
+<p>Run the <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/plugins.md#per-harness-installation">setup command for your harness</a>, such as <code>pathfinder setup codex</code>. Follow its instructions to reload the harness or approve hooks. In the folder you’re working in, ask <strong>“Start a Pathfinder session on this folder.”</strong> Ask to end the session when you’re done.</p>
+<p class="meta">The plugin uses your harness’s model for understanding checks. You do not need a separate API key or beta invite. The <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/plugins.md">plugin guide</a> covers Claude Desktop’s MCP setup, host-specific hook support, and what the plugin can verify.</p>
 
 <h2>How it works</h2>
 <ul>
 <li><strong>Sources and pointers.</strong> Ask about the folder you’re working in (code, papers, notes, PDFs) and Pathfinder shows where it addresses your question, with a short line quoted from there and checked against the file. Nothing in the folder? It searches OpenAlex, arXiv and the web the same way. You do the reading. <code>/tell</code> gives a real answer when you want one, recorded as <em>told</em>.</li>
 <li><strong>Say when something has clicked.</strong> You get a short candidate that is either right or has exactly one real mistake, and you say which and why. Passing is the only thing that counts as understanding.</li>
-<li><strong>While you judge, nothing gives it away.</strong> A gate checks every reply against the answer before you see it.</li>
-<li><strong>Hand work to the agent</strong> when you understand it, and review the result. <code>/why</code> shows your record.</li>
+<li><strong>Choose what to hand off.</strong> Hand over a part you understand and review the result, or delegate a part you’re comfortable leaving to the agent. Ask for <code>/why</code> to see what you showed, claimed, or were told.</li>
 </ul>
 
 <figure>
 <video src="/pathfinder-demo.mp4" poster="/pathfinder-demo-poster.png" controls muted playsinline preload="metadata" style="width:100%;height:auto;border-radius:10px;background:#16181d"></video>
-<figcaption class="meta">A real session: someone works out why their electricity bill went up. Pathfinder points to the lines in the bill and tariff sheet, they judge an explanation that could have been wrong, then the agent drafts a letter asking for a real meter reading. The waits for replies are shortened.</figcaption>
+<figcaption class="meta">A session in Pathfinder’s standalone terminal app. Someone works out why their electricity bill went up, judges an explanation, then asks the agent to draft a letter requesting a meter reading. The waits for replies are shortened.</figcaption>
 </figure>
 
-<h2>What you need</h2>
-<ul>
-<li>A Mac (Apple silicon or Intel). On Linux, build it from <a href="https://github.com/lprsrts/pathfinder">source</a>.</li>
-<li>Access to models, connected with <code>pathfinder auth login</code>. Pathfinder’s use counts against that account.</li>
-<li>For the gate (what keeps an answer from slipping out while you judge it): a decision key from TypeSafe, OpenAI or Google. <code>pathfinder auth set typesafe</code> adds one.</li>
-</ul>
-<p class="meta">There’s also a small invite-only beta, with a shared gate so you don’t need a decision key, for people helping me test it.</p>
-
-<h2>Install</h2>
-<pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre>
-<p class="meta">One program, <code>pathfinder</code>, in <code>~/.local/bin</code> by default (<code>PATHFINDER_BIN_DIR</code> or <code>XDG_BIN_HOME</code> choose another folder), signed and notarised by Apple.</p>
-
-<h2>Start</h2>
-<ol>
-<li>Connect your models: <code>pathfinder auth login</code></li>
-<li>In the folder you’re working in, start Pathfinder: <code>pathfinder</code></li>
-<li>Join the beta with your email. Sharing usage data is a separate, optional choice.</li>
-</ol>
-<p>The <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/beta.md">beta guide</a> has what to try and the known issues. <code>/bug what happened</code> reports a problem, after showing you everything it would send.</p>
+<h2 id="standalone">Run Pathfinder standalone</h2>
+<p>Connect a model with <code>pathfinder auth login</code>, then run <code>pathfinder</code> in your working folder. The terminal app can hold back replies that would give away the answer while you judge. It uses a decision key from TypeSafe, OpenAI, or Google, or the shared gate in the invite-only beta.</p>
+<p><a href="https://github.com/lprsrts/pathfinder/blob/main/docs/guide.md">Standalone guide</a> · <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/beta.md">Beta guide</a></p>
 
 <h2>Your data</h2>
-<p>Your messages and files go to your model provider, under your account. Usage events, if you share them, are counts and timings, never your messages. A thread is shared only when you type <code>/share</code> in it and confirm. <code>pathfinder data</code> shows your settings, <code>pathfinder data off</code> stops sending, and <code>pathfinder data delete</code> erases what was sent. <a href="/privacy/">Privacy notice</a></p>
+<p>In a host harness, your harness and model provider handle the conversation under your account. In the standalone app, any usage events you choose to share contain counts and timings. To share a thread, type <code>/share</code> and confirm. <code>pathfinder data</code> shows your settings, <code>pathfinder data off</code> stops sending, and <code>pathfinder data delete</code> erases what was sent. <a href="/privacy/">Privacy notice</a></p>
 
 <p class="meta">Built by Alper Sarıtaş · <a href="https://github.com/lprsrts/pathfinder">Source</a> (AGPL-3.0) · <a href="https://github.com/lprsrts/pathfinder/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/lprsrts/pathfinder/blob/main/SECURITY.md">Security</a></p>
 </main>

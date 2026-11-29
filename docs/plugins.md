@@ -1,44 +1,38 @@
-# Using Pathfinder in Other Agent Harnesses
+# Use Pathfinder in your harness
 
-Pathfinder runs standalone in your terminal (`pathfinder`), and it also ships as a cross-harness **Agent Skill** and **plugin bundle** so you can use it inside Claude Code, Claude Desktop (Cowork / Code), Antigravity IDE, OpenAI Codex (CLI & Desktop app), Cursor, Gemini CLI, OpenCode (CLI & Desktop), and Pi.
+Use Pathfinder from Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, or Pi to work through code, papers, documents, or plans. Claude Desktop (Cowork / Code) can connect to the Pathfinder MCP server. The same binary also runs the [standalone terminal app](guide.md).
 
-Pathfinder is for general work — code, papers, documents, study, analysis, and plans — not only coding.
+## Quick start
+
+1. Install the `pathfinder` binary.
+
+   macOS or Linux:
+
+   ```sh
+   curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   irm https://pathfinder.lprsrts.com/install.ps1 | iex
+   ```
+
+2. Run the [setup command for your harness](#per-harness-installation), such as `pathfinder setup codex`. Follow the instructions it prints to reload your harness or approve hooks where applicable.
+3. Open your working folder in the harness and ask **“Start a Pathfinder session on this folder.”**
+
+Setup defaults to user scope. Run `pathfinder setup --help` for project scope, dry runs, and removal. The binary includes a built-in skill for setups that install one. To install the full Agent Skill and its references separately, run `npx skills add lprsrts/pathfinder` after installing the binary.
+
+User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, and `APPDATA` (Windows) when set. For Claude Desktop, Antigravity IDE, and Cursor, it uses an absolute binary path so those apps can find Pathfinder without your shell’s `PATH`.
 
 ## How it works
 
 The plugin keeps the model's job and the harness's job separate, backed by the same `pathfinder` Rust binary and local SQLite database as the standalone app:
 
 - **MCP server (`pathfinder mcp`)** and **CLI fallback (`pathfinder tool <name> --stdin`)** expose 20 deterministic tools for sessions, validated maps, verified file/PDF quoting, web paper search, append-only understanding records, checks/gating, handoff/delegate grants, and hash-chained provenance coverage.
-- **Session-gated hooks (`pathfinder hook <harness>`)** stay **completely dormant** during normal work. Only while a Pathfinder session is active in a workspace (`pathfinder_session_start` until `pathfinder_session_end`) do hooks block edits without an explicit `/handoff` or `/delegate` grant and protect Pathfinder's SQLite database and config directory.
+- **Session-gated hooks (`pathfinder hook <harness>`)**, where installed and supported, activate during a Pathfinder session in a workspace. They guard edits that lack a `/handoff` or `/delegate` grant and protect Pathfinder’s SQLite database and config directory.
 - **Zero API keys required (`host_subagent` mode):** You do not need to configure separate LLM API keys inside Pathfinder. Examiner and Judge always run as fresh, isolated subagents on your host harness's own model/subscription, backed by Pathfinder's SQLite secret vault.
 - **Optional decision model:** Adding a decision-model key (TypeSafe Jev, OpenAI Decisions, or Gemini Decision 1) upgrades `pathfinder_gate_check` leak/info-gain scoring and `pathfinder_work_finish` hunk tagging. Without one, Pathfinder works out of the box using deterministic `precheck_hit` and part-concept tagging.
-
-## Prerequisites
-
-Install the `pathfinder` binary:
-
-```sh
-curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
-```
-
-No API keys are required in Pathfinder to use the plugin. (If you want calibrated decision-model leak gating and hunk tagging, you can optionally configure a TypeSafe, OpenAI Decisions, or Gemini Decision 1 key.)
-
-## Quick install
-
-Install the universal Agent Skill into any supported harness:
-
-```sh
-npx skills add lprsrts/pathfinder
-```
-
-Wire MCP, session-gated hooks, and skills automatically for one or all harnesses:
-
-```sh
-pathfinder setup <claude|claude-desktop|antigravity|codex|gemini|cursor|opencode|pi|all>
-# Optional flags: --scope user|project, --dry-run, --uninstall
-```
-
-User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, and `APPDATA` (Windows) when set. For GUI desktop apps that do not inherit interactive shell `PATH` entries like `~/.local/bin` (Claude Desktop, Antigravity IDE, and Cursor), user-scope setup writes the resolved absolute path to the `pathfinder` binary.
 
 ## Per-harness installation
 
@@ -54,7 +48,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
 - **Automated setup:** `pathfinder setup claude`
 
 ### Claude Desktop (Cowork / Code)
-- **Automated setup:** `pathfinder setup claude-desktop` (user-scoped only; included in `pathfinder setup all` and skipped cleanly for `--scope project`).
+- **MCP setup:** `pathfinder setup claude-desktop`, then quit and reopen Claude Desktop. This user-scoped command registers the MCP server. Use the Claude Code plugin for the Agent Skill and session-gated hooks in Claude Code.
 - **Config location:**
   - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
   - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -85,7 +79,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
 - **Automated setup:** `pathfinder setup gemini`
 
 ### OpenCode (CLI & Desktop)
-- **Automated setup:** `pathfinder setup opencode` (OpenCode Desktop shares `$XDG_CONFIG_HOME/opencode/opencode.json` — fallback `~/.config/opencode/opencode.json` — and skills with OpenCode CLI/TUI, so this covers both).
+- **Automated setup:** `pathfinder setup opencode` installs the skill and MCP server for OpenCode CLI and Desktop. For session-gated hooks, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` or `~/.config/opencode/plugins/` and restart OpenCode.
 - **Manual:** Merge `plugins/opencode/opencode.json` into your `opencode.json`, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` (or `~/.config/opencode/plugins/`), and install the skill (`npx skills add lprsrts/pathfinder`).
 
 ### Pi (`pi-coding-agent`)
@@ -94,7 +88,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
   pi install ./plugins/pi
   ```
   Registers all 20 Pathfinder tools natively via `pathfinder tool` (no MCP extension required) plus session-gated edit protection.
-- **Automated setup:** `pathfinder setup pi`
+- **Skill setup:** `pathfinder setup pi`, then `/reload` in Pi. Install the Pi package above for native tools and edit hooks.
 
 ## Starting and ending a session
 
