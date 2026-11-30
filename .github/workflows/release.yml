@@ -151,7 +151,10 @@ jobs:
   macos:
     needs: decide
     if: needs.decide.outputs.build == 'true'
-    runs-on: macos-latest
+    # The maintainer's Apple Silicon Mac, running as a separate account with no
+    # access to anything else on it. Only builds of main run here, never pull
+    # requests; while it sleeps the job waits, and the 6-hourly run retries.
+    runs-on: [self-hosted, macOS, ARM64, pathfinder-release]
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && (secrets.APPLE_API_KEY != '' || secrets.APPLE_ID != '') }}
     steps:
@@ -159,6 +162,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      # The macOS tests, natively, before anything is signed: CI's hosted
+      # macOS checks don't block merges, so this is where macOS is proven.
+      - name: Test on macOS
+        working-directory: app
+        run: cargo test --locked
       - name: Build a universal binary
         working-directory: app
         run: |
