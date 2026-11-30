@@ -2542,8 +2542,8 @@ mod tests {
             &fx.db_path,
             &consented(),
         );
-        let mut slowest = std::time::Duration::ZERO;
-        for _ in 0..20 {
+        let mut times = Vec::new();
+        for _ in 0..21 {
             let started = std::time::Instant::now();
             assert!(record(
                 &decided,
@@ -2552,13 +2552,17 @@ mod tests {
                 &fx.db_path,
                 &consented()
             ));
-            slowest = slowest.max(started.elapsed());
+            times.push(started.elapsed());
         }
-        eprintln!("slowest hook record: {slowest:?}");
-        // Generous for slow CI machines and debug builds; typically ~1 ms.
-        assert!(
-            slowest < std::time::Duration::from_millis(250),
-            "{slowest:?}"
+        times.sort();
+        let median = times[times.len() / 2];
+        eprintln!(
+            "hook record: median {median:?}, slowest {:?}",
+            times[times.len() - 1]
         );
+        // The typical write, not the slowest: one stalled disk write on a
+        // shared CI machine (Windows runners) says nothing about the code.
+        // Generous for debug builds; typically ~1 ms.
+        assert!(median < std::time::Duration::from_millis(100), "{median:?}");
     }
 }
