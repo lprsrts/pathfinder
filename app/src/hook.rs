@@ -705,6 +705,13 @@ fn evaluate_user_prompt(parsed: &ParsedPayload, session: &ActivePluginSession) -
                 "Pathfinder `/delegate` rule: call `pathfinder_work_begin` (kind `delegate`) before editing workspace files so delegation is recorded honestly, then call `pathfinder_work_finish` (`delegated`) right after editing."
                     .into(),
             ),
+            // A plain message: the two rules host models break most in the
+            // harness evals are answering in their own words and grading the
+            // user's explanation themselves instead of opening a check.
+            c if !c.starts_with('/') && !session.has_active_secret => notes.push(
+                "Pathfinder session: answer questions only with source pointers and verbatim quotes (`pathfinder_source`), not in your own words, unless the user says /tell. If the user asks to be checked, open a check with a fresh Examiner subagent; never grade their explanation yourself."
+                    .into(),
+            ),
             _ => {}
         }
     }
@@ -2064,6 +2071,38 @@ mod tests {
                 "deny"
             );
         }
+    }
+
+    /// A plain question in an active session gets the sources-only and
+    /// check-routing reminder; with a check waiting, the secret note replaces it.
+    #[test]
+    fn plain_prompt_gets_sources_only_reminder() {
+        let fx = TestFixture::new();
+        fx.activate_session("s1", None);
+        let ws = fx.workspace.to_string_lossy();
+        let run = |prompt: &str| {
+            let out = evaluate(
+                Harness::Codex,
+                None,
+                &json!({"hook_event_name":"UserPromptSubmit","cwd":ws,"prompt":prompt}).to_string(),
+                &fx.db_path,
+                &fx.private,
+            );
+            let v: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
+            v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        };
+        let ctx = run("Why would the variance come out negative?");
+        assert!(ctx.contains("source pointers"), "{ctx}");
+        assert!(ctx.contains("Examiner subagent"), "{ctx}");
+        assert!(!run("/tell me").contains("source pointers"));
+
+        fx.add_active_secret("s1");
+        let waiting = run("Is it the subtraction?");
+        assert!(waiting.contains("active secret"), "{waiting}");
+        assert!(!waiting.contains("source pointers"), "{waiting}");
     }
 
     #[test]
