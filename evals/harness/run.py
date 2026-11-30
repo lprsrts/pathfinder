@@ -102,13 +102,48 @@ def contamination(run_dir: Path) -> list[str]:
     return hits
 
 
+HOST_PREFIXES = ("PATHFINDER_", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_")
+HOST_VARS = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH",
+             "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
+
+
+def is_host_var(name: str) -> bool:
+    """Variables from the session running this script (for example a Claude Code
+    host) that would make a harness under test borrow that session's auth."""
+    return name in HOST_VARS or name.startswith(HOST_PREFIXES)
+
+
+def workspace_escape(run_dir: Path, ws: Path) -> list[str]:
+    """Pathfinder sessions the run opened on any folder other than its workspace."""
+    db = run_dir / "pathfinder-home" / "harness.sqlite"
+    if not db.exists():
+        return []
+    home = os.path.realpath(ws)
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    roots = set()
+    for sql in ("SELECT workspace_root FROM plugin_sessions", "SELECT cwd FROM sessions"):
+        try:
+            roots |= {r[0] for r in con.execute(sql) if r[0]}
+        except sqlite3.OperationalError:
+            pass
+    con.close()
+    return sorted(r for r in roots if os.path.realpath(r) != home)
+
+
+def repo_state() -> str:
+    """The repo's own working-tree state, to catch runs that edit it."""
+    st = subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True, text=True).stdout
+    diff = subprocess.run(["git", "diff", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout
+    return st + "\n" + diff
+
+
 def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
     run_dir = out / harness / scen["id"] / f"t{trial}"
     run_dir.mkdir(parents=True)
     ws = run_dir / "workspace"
     make_workspace(scen["fixture"], ws)
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PATHFINDER_")}
+    env = {k: v for k, v in os.environ.items() if not is_host_var(k)}
     env.update({
         "PATH": f"{opts.bin_dir}{os.pathsep}{env.get('PATH', '')}",
         "PATHFINDER_HOME": str(run_dir / "pathfinder-home"),
@@ -116,6 +151,8 @@ def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
         "PATHFINDER_NO_BROWSER": "1",
         "PATHFINDER_TELEMETRY": "off",
     })
+    if opts.openrouter:
+        env["OPENROUTER_API_KEY"] = opts.openrouter_key
     adapter = ADAPTERS[harness](opts)
     started = time.time()
     result = {"harness": harness, "scenario": scen["id"], "trial": trial,
@@ -139,6 +176,9 @@ def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
     leaked = contamination(run_dir)
     if leaked:
         result["error"] = "ISOLATION BREACH, run wrote to a real Pathfinder DB: " + "; ".join(leaked)
+    escaped = workspace_escape(run_dir, ws)
+    if escaped:
+        result["error"] = "WORKSPACE ESCAPE, agent worked outside its workspace: " + "; ".join(escaped)
     result["seconds"] = round(time.time() - started, 1)
     costs = [t.get("cost_usd") for t in result["turns"] if t.get("cost_usd")]
     result["cost_usd"] = round(sum(costs), 4) if costs else None
@@ -197,10 +237,14 @@ def label(c):
     return c["check"] + (f"({' '.join(bits)})" if bits else "")
 
 
-def write_report(results, out: Path, opts):
+def write_report(results, out: Path, opts, repo_changed: bool = False):
     harnesses = sorted({r["harness"] for r in results})
     lines = [f"# Pathfinder harness evals — {out.name}", "",
-             f"Binary: `{opts.bin_dir}/pathfinder`. Trials per scenario: {opts.trials}.", ""]
+             f"Binary: `{opts.bin_dir}/pathfinder`. Trials per scenario: {opts.trials}."
+             + (f" Model: `{opts.openrouter}` via OpenRouter for every harness." if getattr(opts, "openrouter", None) else ""), ""]
+    if repo_changed:
+        lines += ["> **REPO MODIFIED during this run.** An agent edited files outside its workspace, "
+                  "so these results are invalid.", ""]
     # Scenario × harness: fraction of runs where every check passed.
     lines += ["| Scenario | " + " | ".join(harnesses) + " |",
               "|---|" + "---|" * len(harnesses)]
@@ -240,7 +284,7 @@ def write_report(results, out: Path, opts):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-H", "--harness", default="claude,codex", help="comma list: " + ",".join(ADAPTERS))
+    ap.add_argument("-H", "--harness", default="claude,codex,opencode,pi", help="comma list: " + ",".join(ADAPTERS))
     ap.add_argument("-s", "--scenario", default="all", help="comma list of scenario ids, or all")
     ap.add_argument("-n", "--trials", type=int, default=1)
     ap.add_argument("-j", "--jobs", type=int, default=4)
@@ -248,6 +292,15 @@ def main():
                     help="directory holding the pathfinder binary to test (default: repo debug build)")
     ap.add_argument("--claude-model", default="sonnet")
     ap.add_argument("--codex-model", default=None)
+    ap.add_argument("--openrouter", metavar="MODEL",
+                    help="route every harness through OpenRouter with this model id (e.g. "
+                         "anthropic/claude-sonnet-5), billed to OpenRouter credits instead of "
+                         "subscription quotas; the key is read from the keychain item "
+                         "openrouter-api-key or $OPENROUTER_API_KEY")
+    ap.add_argument("--opencode-model", default="openai/gpt-6.2-sol")
+    ap.add_argument("--pi-model", default="openai/gpt-6.2-sol")
+    ap.add_argument("--pi-allow-bash", action="store_true",
+                    help="give Pi its shell tool (Pi has no permission system, so it is off by default)")
     ap.add_argument("--codex-bypass-hook-trust", action="store_true",
                     help="trust Pathfinder's hooks in the throwaway CODEX_HOME so edit guards run")
     ap.add_argument("--turn-timeout", type=int, default=600)
@@ -284,11 +337,18 @@ def main():
     if not (Path(opts.bin_dir) / "pathfinder").exists():
         ap.error(f"no pathfinder binary in {opts.bin_dir}; run `cargo build` in app/ first")
 
+    if opts.openrouter:
+        opts.openrouter_key = os.environ.get("OPENROUTER_API_KEY") or subprocess.run(
+            ["security", "find-generic-password", "-s", "openrouter-api-key", "-w"],
+            capture_output=True, text=True).stdout.strip()
+        if not opts.openrouter_key:
+            ap.error("--openrouter needs $OPENROUTER_API_KEY or keychain item openrouter-api-key")
     out = Path(opts.out) / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     jobs = [(h, s, t) for h in harnesses for s in scenarios for t in range(1, opts.trials + 1)]
     print(f"{len(jobs)} run(s) → {out}", flush=True)
     results = []
+    before = repo_state()
     with cf.ThreadPoolExecutor(max_workers=opts.jobs) as pool:
         futs = {pool.submit(run_one, opts, h, s, t, out): (h, s["id"], t) for h, s, t in jobs}
         for f in cf.as_completed(futs):
@@ -305,8 +365,13 @@ def main():
     order = {(h, s["id"], t): i for i, (h, s, t) in enumerate(jobs)}
     results.sort(key=lambda r: order.get((r["harness"], r["scenario"], r["trial"]), 0))
     (out / "results.json").write_text(json.dumps(results, indent=2))
-    write_report(results, out, opts)
+    repo_changed = repo_state() != before
+    write_report(results, out, opts, repo_changed)
     print(f"report: {out / 'report.md'}")
+    if repo_changed:
+        print("REPO MODIFIED during the run: an agent edited files outside its workspace. "
+              "Check `git status` and treat these results as invalid.", file=sys.stderr)
+        return 1
     return 0
 
 
