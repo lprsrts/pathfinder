@@ -648,10 +648,14 @@ fn setup_codex(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
                 .codex_home
                 .clone()
                 .unwrap_or_else(|| env.home.join(".codex"));
+            let skills_root = env
+                .codex_home
+                .clone()
+                .unwrap_or_else(|| env.home.join(".agents"));
             (
                 codex_dir.join("config.toml"),
                 codex_dir.join("hooks.json"),
-                env.home.join(".agents").join("skills").join("pathfinder"),
+                skills_root.join("skills").join("pathfinder"),
             )
         }
         Scope::Project => (
@@ -1870,9 +1874,7 @@ mod tests {
         assert!(rendered.contains(&codex_dir.join("hooks.json").display().to_string()));
         assert!(
             rendered.contains(
-                &fx.env
-                    .home
-                    .join(".agents")
+                &codex_dir
                     .join("skills")
                     .join("pathfinder")
                     .display()
@@ -1952,12 +1954,8 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap())
                 .unwrap();
         assert!(codex_hooks["hooks"]["PreToolUse"].is_array());
-        assert!(
-            fx.env
-                .home
-                .join(".agents/skills/pathfinder/SKILL.md")
-                .is_file()
-        );
+        assert!(codex_dir.join("skills/pathfinder/SKILL.md").is_file());
+        assert!(!fx.env.home.join(".agents").exists());
         assert!(!fx.env.home.join(".codex").exists());
 
         assert!(pi_dir.join("skills/pathfinder/SKILL.md").is_file());
@@ -2033,7 +2031,8 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap())
                 .unwrap();
         assert!(codex_hooks_after.get("hooks").is_none());
-        assert!(!fx.env.home.join(".agents/skills/pathfinder").exists());
+        assert!(!codex_dir.join("skills/pathfinder").exists());
+        assert!(!fx.env.home.join(".agents").exists());
 
         assert!(!pi_dir.join("skills/pathfinder").exists());
 

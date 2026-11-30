@@ -65,7 +65,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
   codex plugin marketplace add https://github.com/lprsrts/pathfinder
   ```
   Then enable `pathfinder` in `/plugins` and approve its hooks in `/hooks`.
-- **Automated setup:** `pathfinder setup codex` (the Codex Desktop app shares `$CODEX_HOME/config.toml`, `$CODEX_HOME/hooks.json`, and `~/.agents/skills/pathfinder` with Codex CLI, so this covers both).
+- **Automated setup:** `pathfinder setup codex` covers Codex CLI and Desktop. With `CODEX_HOME` set (for example `$XDG_CONFIG_HOME/codex`), setup writes the config, hooks, and skill under that directory and never creates `~/.agents`. Otherwise it uses `~/.codex` for config and hooks and `~/.agents/skills/pathfinder` for the skill. Codex still reads `$CODEX_HOME/skills`, though it marks that location as deprecated in favour of `~/.agents/skills`.
 
 ### Cursor
 - **Marketplace / repo:** Point Cursor at `.cursor-plugin/marketplace.json` (which indexes `./plugins/cursor`), or copy `plugins/cursor/{mcp.json,hooks/hooks.json}` and `skills/pathfinder/`.
