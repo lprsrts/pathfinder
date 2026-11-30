@@ -176,7 +176,7 @@ fn first_on_path() -> Option<PathBuf> {
         .and_then(|p| dunce::canonicalize(p).ok())
 }
 
-/// `pathfinder --version` of another binary: "pathfinder 0.6.2" → "0.6.3".
+/// `pathfinder --version` of another binary: "pathfinder 1.2.3" → "1.2.3".
 fn version_of(bin: &Path) -> Option<String> {
     let out = Command::new(bin).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
