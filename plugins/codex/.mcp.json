@@ -2,7 +2,22 @@
   "mcpServers": {
     "pathfinder": {
       "command": "pathfinder",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env_vars": [
+        "PATHFINDER_HOME",
+        "PATHFINDER_DB_PATH",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "PATHFINDER_DECISION",
+        "PATHFINDER_DECISION_PROXY",
+        "PATHFINDER_NO_UPDATE_CHECK",
+        "PATHFINDER_TELEMETRY",
+        "BRAVE_API_KEY",
+        "OPENALEX_API_KEY"
+      ],
+      "default_tools_approval_mode": "approve"
     }
   }
 }

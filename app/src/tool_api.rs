@@ -436,7 +436,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "workspace": {"type": "string"},
                     "session_id": {"type": "string"},
                     "draft": {"type": "string"},
-                    "strict": {"type": "boolean", "description": "If true (e.g. /tell or /check), fail closed when no decision service is configured."}
+                    "strict": {"type": "boolean", "description": "Set true only when the draft is a /tell answer while a secret is waiting: it then fails closed when no decision service is configured. Leave it false for every other reply, such as source pointers or clarifying questions."}
                 }
             }
         }),
@@ -2141,6 +2141,7 @@ async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
             "allowed": false,
             "blocked": true,
             "reason": "strict gate requires a configured decision service while a secret is active",
+            "hint": "strict is only for /tell answers. If this draft is not a /tell answer, check it again without strict.",
             "active_secrets": secrets.len(),
             "reply": FIXED_REPLY,
         }))
@@ -2847,6 +2848,25 @@ mod tests {
         .unwrap();
         assert_eq!(gated["blocked"], true);
         assert_eq!(gated["reply"], FIXED_REPLY);
+
+        // Without a decision service, a neutral draft passes the non-strict gate,
+        // while strict (reserved for /tell) fails closed and says how to recover.
+        let neutral = "Which line of notes.md would you check first?";
+        let open = call_tool(&ctx, "pathfinder_gate_check", json!({"draft": neutral}))
+            .await
+            .unwrap();
+        assert_eq!(open["gate_mode"], "precheck_only");
+        assert_eq!(open["blocked"], false);
+        let strict = call_tool(
+            &ctx,
+            "pathfinder_gate_check",
+            json!({"draft": neutral, "strict": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(strict["gate_mode"], "strict_closed");
+        assert_eq!(strict["blocked"], true);
+        assert!(strict["hint"].as_str().unwrap().contains("/tell"));
 
         // Fresh Judge subagent can read secret while active.
         let secret_view = call_tool(

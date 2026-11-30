@@ -1112,8 +1112,32 @@ fn is_pathfinder_hook_value(val: &Value) -> bool {
     }
 }
 
+/// Variables the Pathfinder MCP server reads. Codex starts MCP servers with
+/// only `HOME`, `PATH`, `USER` and a few others, so without this list the
+/// server would ignore `PATHFINDER_HOME` and `XDG_*_HOME` and open a different
+/// database from the hooks, which run with the full environment.
+const CODEX_MCP_ENV_VARS: &[&str] = &[
+    "PATHFINDER_HOME",
+    "PATHFINDER_DB_PATH",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "PATHFINDER_DECISION",
+    "PATHFINDER_DECISION_PROXY",
+    "PATHFINDER_NO_UPDATE_CHECK",
+    "PATHFINDER_TELEMETRY",
+    "BRAVE_API_KEY",
+    "OPENALEX_API_KEY",
+];
+
 /// Updates or removes `[mcp_servers.pathfinder]` in Codex's `config.toml`
 /// while preserving all other TOML sections and comments verbatim.
+///
+/// Pathfinder's tools only read the workspace and write Pathfinder's own
+/// database, so they are pre-approved: under approval policy `never`
+/// (`codex exec`) Codex otherwise refuses every call, and interactive
+/// sessions would prompt on each one.
 fn update_codex_toml(
     path: &Path,
     binary: &str,
@@ -1130,8 +1154,13 @@ fn update_codex_toml(
     let after = if uninstall {
         remove_toml_section(&before, "mcp_servers.pathfinder")
     } else {
+        let env_vars = CODEX_MCP_ENV_VARS
+            .iter()
+            .map(|v| toml_quote(v))
+            .collect::<Vec<_>>()
+            .join(", ");
         let block = format!(
-            "[mcp_servers.pathfinder]\ncommand = {}\nargs = [\"mcp\"]\n",
+            "[mcp_servers.pathfinder]\ncommand = {}\nargs = [\"mcp\"]\nenv_vars = [{env_vars}]\ndefault_tools_approval_mode = \"approve\"\n",
             toml_quote(binary)
         );
         upsert_toml_section(&before, "mcp_servers.pathfinder", &block)
@@ -1707,6 +1736,21 @@ mod tests {
         assert!(updated.contains("[mcp_servers.other]"));
         assert!(updated.contains("[mcp_servers.pathfinder]"));
         assert!(updated.contains("args = [\"mcp\"]"));
+        // Codex filters the MCP server's environment and refuses unapproved
+        // calls under `codex exec`, so both settings must be written.
+        assert!(updated.contains("default_tools_approval_mode = \"approve\""));
+        let env_line = updated
+            .lines()
+            .find(|l| l.starts_with("env_vars = ["))
+            .expect("env_vars line");
+        for var in [
+            "PATHFINDER_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            assert!(env_line.contains(&format!("\"{var}\"")), "{var} missing");
+        }
 
         let hooks_v: Value = serde_json::from_str(
             &fs::read_to_string(fx.env.home.join(".codex/hooks.json")).unwrap(),
@@ -1737,6 +1781,8 @@ mod tests {
         let after = fs::read_to_string(&toml_path).unwrap();
         assert!(after.contains("[mcp_servers.other]"));
         assert!(!after.contains("[mcp_servers.pathfinder]"));
+        assert!(!after.contains("env_vars"));
+        assert!(!after.contains("default_tools_approval_mode"));
     }
 
     #[test]

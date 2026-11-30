@@ -61,10 +61,11 @@ When the user summarizes a part or asks to be checked/examined:
 ### Active-secret discipline
 While a candidate/exam secret is waiting:
 - Never hint at, confirm, deny, or evaluate the candidate in chat.
-- Before sending any follow-up reply (including source pointers or `/tell`), call `pathfinder_gate_check` on your draft. Deterministic key-echo pre-checking always runs; an optional decision-model key upgrades leak/info-gain scoring. If blocked—or if `strict: true` blocks `/tell`—reply only: `That's what you're judging. Verdict first.`
+- Before sending any follow-up reply (including source pointers or `/tell`), call `pathfinder_gate_check` on your draft. Deterministic key-echo pre-checking always runs; an optional decision-model key upgrades leak/info-gain scoring. Pass `strict: true` only for a `/tell` answer; every other draft goes without it. If blocked, reply only: `That's what you're judging. Verdict first.`
+- The one exception is the verdict confirmation below. It repeats only the user's own words and adds nothing, so send it without `pathfinder_gate_check`. A user who is right often echoes the key, and gating the confirmation would block them.
 
 ### Judging a verdict
-Confirm plain-language verdicts in one line before judging (a judged verdict is permanent):
+Confirm plain-language verdicts in one line before judging (a judged verdict is permanent). The confirmation restates the user's verdict and reason in their words, with no comment on whether they are right:
 - Spawn a **fresh, tool-restricted Judge subagent** (prompt in [references/protocol.md](references/protocol.md)). It fetches the hidden key with `pathfinder_check_secret_for_judge(secret_id)`, grades the user's verdict strictly against the key, records it via `pathfinder_check_judge(subagent=true, ...)` (retiring the secret atomically), and returns only `{is_judgment, pass, feedback}`. Relay `feedback` verbatim.
 
 ## 5. Handoff, Delegate, and Provenance
