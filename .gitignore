@@ -17,3 +17,6 @@
 # docs/ is tracked here even where a global ignore drops it.
 !/docs/
 /docs/tmp/
+
+# Harness eval run output
+/evals/harness/results/

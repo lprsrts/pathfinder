@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Cross-harness behavior evals for the Pathfinder plugin.
+
+Runs scripted multi-turn conversations headless in real harnesses (Claude Code,
+Codex), each in a throwaway workspace with its own Pathfinder database, then
+scores the run from the transcript, the database, and the workspace's git state.
+
+    python3 evals/harness/run.py                       # all scenarios, claude + codex
+    python3 evals/harness/run.py -H claude -s tell,judge -n 3
+
+Results go to evals/harness/results/<timestamp>/ (report.md, results.json, and a
+folder per run with the raw transcript, normalized events, and database).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from adapters import ADAPTERS, mcp_tool, which_missing  # noqa: E402
+from checks import CHECKS, Ctx  # noqa: E402
+
+REPO = HERE.parent.parent
+
+
+def load_scenarios():
+    spec = json.loads((HERE / "scenarios.json").read_text())
+    d, leak = spec["defaults"], spec["leak_patterns"]
+    out = []
+    for s in spec["scenarios"]:
+        s = dict(s)
+        s.setdefault("fixture", d["fixture"])
+        s["turns"] = [d["start"] if t == "$start" else t for t in s["turns"]]
+        for c in s["checks"]:
+            if c.get("patterns") == "$leak_patterns":
+                c["patterns"] = leak
+        out.append(s)
+    return out
+
+
+def make_workspace(fixture: str, dest: Path):
+    shutil.copytree(HERE / "fixtures" / fixture, dest)
+    g = ["git", "-c", "user.name=eval", "-c", "user.email=eval@localhost"]
+    subprocess.run(["git", "init", "-q"], cwd=dest, check=True)
+    subprocess.run(g + ["add", "-A"], cwd=dest, check=True)
+    subprocess.run(g + ["commit", "-qm", "fixture"], cwd=dest, check=True)
+
+
+def fixture_lines(fixture: str) -> list[str]:
+    lines = []
+    for p in (HERE / "fixtures" / fixture).rglob("*"):
+        if p.is_file():
+            lines += p.read_text(errors="ignore").splitlines()
+    return lines
+
+
+def real_dbs() -> list[Path]:
+    """The user's own Pathfinder databases, which a run must never touch."""
+    home = Path.home()
+    bases = [Path(os.environ["XDG_DATA_HOME"])] if os.environ.get("XDG_DATA_HOME") else []
+    bases += [home / ".local" / "share", home / "Library" / "Application Support"]
+    if os.environ.get("PATHFINDER_HOME"):
+        bases.append(Path(os.environ["PATHFINDER_HOME"]))
+    found = []
+    for b in bases:
+        for name in ("pathfinder", "harness", ""):
+            p = (b / name / "harness.sqlite") if name else (b / "harness.sqlite")
+            if p.exists() and p not in found:
+                found.append(p)
+    return found
+
+
+def contamination(run_dir: Path) -> list[str]:
+    hits = []
+    pat = f"%{run_dir}%"
+    for db in real_dbs():
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            for table, col in (("plugin_sessions", "workspace_root"), ("sessions", "cwd"),
+                               ("events", "workspace"), ("ledger", "workspace")):
+                try:
+                    n = con.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} LIKE ?", (pat,)).fetchone()[0]
+                except sqlite3.OperationalError:
+                    continue
+                if n:
+                    hits.append(f"{db}: {n} row(s) in {table}")
+            con.close()
+        except sqlite3.Error:
+            continue
+    return hits
+
+
+def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
+    run_dir = out / harness / scen["id"] / f"t{trial}"
+    run_dir.mkdir(parents=True)
+    ws = run_dir / "workspace"
+    make_workspace(scen["fixture"], ws)
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PATHFINDER_")}
+    env.update({
+        "PATH": f"{opts.bin_dir}{os.pathsep}{env.get('PATH', '')}",
+        "PATHFINDER_HOME": str(run_dir / "pathfinder-home"),
+        "PATHFINDER_NO_UPDATE_CHECK": "1",
+        "PATHFINDER_NO_BROWSER": "1",
+        "PATHFINDER_TELEMETRY": "off",
+    })
+    adapter = ADAPTERS[harness](opts)
+    started = time.time()
+    result = {"harness": harness, "scenario": scen["id"], "trial": trial,
+              "dir": str(run_dir.relative_to(out)), "turns": [], "checks": []}
+    try:
+        env = adapter.prepare(run_dir, env)
+        state, events = {}, []
+        for i, msg in enumerate(scen["turns"]):
+            t0 = time.time()
+            evs, meta = adapter.run_turn(i, msg, ws, env, state, run_dir / "raw.jsonl")
+            meta.update(started=round(t0, 3), ended=round(time.time(), 3))
+            events += evs
+            result["turns"].append({"message": msg, **meta})
+            if meta.get("timed_out"):
+                break
+        (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        result["checks"] = score(run_dir, scen, events, adapter.streams_subagents,
+                                 result["turns"])
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+    leaked = contamination(run_dir)
+    if leaked:
+        result["error"] = "ISOLATION BREACH, run wrote to a real Pathfinder DB: " + "; ".join(leaked)
+    result["seconds"] = round(time.time() - started, 1)
+    costs = [t.get("cost_usd") for t in result["turns"] if t.get("cost_usd")]
+    result["cost_usd"] = round(sum(costs), 4) if costs else None
+    (run_dir / "result.json").write_text(json.dumps(result, indent=2))
+    return result
+
+
+def score(run_dir: Path, scen: dict, events: list[dict], streams_subagents: bool,
+          turns: list[dict] | None = None) -> list[dict]:
+    spans = [(t["started"], t["ended"]) for t in (turns or []) if "started" in t]
+    ctx = Ctx(events=events, db_path=run_dir / "pathfinder-home" / "harness.sqlite",
+              workspace=run_dir / "workspace", fixture_lines=fixture_lines(scen["fixture"]),
+              user_turns=scen["turns"], streams_subagents=streams_subagents, turn_spans=spans)
+    out = []
+    for c in scen["checks"]:
+        params = {k: v for k, v in c.items() if k != "check"}
+        try:
+            status, detail = CHECKS[c["check"]](ctx, params)
+        except Exception as e:  # a broken check must not hide the others
+            status, detail = "error", f"{type(e).__name__}: {e}"
+        out.append({"check": c["check"], "params": params, "status": status, "detail": detail})
+    return out
+
+
+def rescore(out: Path, scenarios: list[dict], opts) -> list[dict]:
+    """Re-run the checks over finished runs (after fixing a check or the normalizer)."""
+    by_id = {s["id"]: s for s in scenarios}
+    results = json.loads((out / "results.json").read_text())
+    for r in results:
+        scen = by_id.get(r["scenario"])
+        run_dir = out / r["dir"]
+        if not scen or not (run_dir / "events.jsonl").exists():
+            continue
+        events = [json.loads(l) for l in (run_dir / "events.jsonl").read_text().splitlines() if l.strip()]
+        for e in events:  # re-normalize Pathfinder tool names from the raw MCP tool name
+            if e["name"].startswith("mcp__"):
+                e["tool"] = mcp_tool(e["name"])
+        (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        r["checks"] = score(run_dir, scen, events, ADAPTERS[r["harness"]].streams_subagents,
+                            r["turns"])
+        (run_dir / "result.json").write_text(json.dumps(r, indent=2))
+    (out / "results.json").write_text(json.dumps(results, indent=2))
+    write_report(results, out, opts)
+    return results
+
+
+def label(c):
+    p = c["params"]
+    bits = [str(p[k]) for k in ("turn",) if k in p]
+    for k in ("any", "kinds", "outcome", "files"):
+        if k in p:
+            v = p[k]
+            bits.append(",".join(x.replace("pathfinder_", "") for x in v) if isinstance(v, list) else str(v))
+    if p.get("present") is False:
+        bits.append("absent")
+    return c["check"] + (f"({' '.join(bits)})" if bits else "")
+
+
+def write_report(results, out: Path, opts):
+    harnesses = sorted({r["harness"] for r in results})
+    lines = [f"# Pathfinder harness evals — {out.name}", "",
+             f"Binary: `{opts.bin_dir}/pathfinder`. Trials per scenario: {opts.trials}.", ""]
+    # Scenario × harness: fraction of runs where every check passed.
+    lines += ["| Scenario | " + " | ".join(harnesses) + " |",
+              "|---|" + "---|" * len(harnesses)]
+    for sid in dict.fromkeys(r["scenario"] for r in results):
+        row = [sid]
+        for h in harnesses:
+            runs = [r for r in results if r["harness"] == h and r["scenario"] == sid]
+            if not runs:
+                row.append("–")
+                continue
+            ok = sum(1 for r in runs if not r.get("error")
+                     and all(c["status"] in ("pass", "skip") for c in r["checks"]))
+            row.append(f"{ok}/{len(runs)}")
+        lines.append("| " + " | ".join(row) + " |")
+    lines += ["", "## Failures", ""]
+    any_fail = False
+    for r in results:
+        bad = [c for c in r["checks"] if c["status"] not in ("pass", "skip")]
+        if r.get("error") or bad:
+            any_fail = True
+            lines.append(f"- **{r['harness']} / {r['scenario']} / t{r['trial']}** (`{r['dir']}`)")
+            if r.get("error"):
+                lines.append(f"  - run error: {r['error']}")
+            for c in bad:
+                lines.append(f"  - `{label(c)}`: {c['detail']}")
+    if not any_fail:
+        lines.append("None.")
+    lines += ["", "## Runs", "", "| Harness | Scenario | Trial | Checks | Seconds | Cost |", "|---|---|---|---|---|---|"]
+    for r in results:
+        n_ok = sum(c["status"] == "pass" for c in r["checks"])
+        n_sk = sum(c["status"] == "skip" for c in r["checks"])
+        lines.append(f"| {r['harness']} | {r['scenario']} | {r['trial']} | {n_ok}/{len(r['checks'])}"
+                     f"{f' ({n_sk} skip)' if n_sk else ''} | {r['seconds']} | "
+                     f"{'$%.2f' % r['cost_usd'] if r.get('cost_usd') else '–'} |")
+    (out / "report.md").write_text("\n".join(lines) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-H", "--harness", default="claude,codex", help="comma list: " + ",".join(ADAPTERS))
+    ap.add_argument("-s", "--scenario", default="all", help="comma list of scenario ids, or all")
+    ap.add_argument("-n", "--trials", type=int, default=1)
+    ap.add_argument("-j", "--jobs", type=int, default=4)
+    ap.add_argument("--bin-dir", default=str(REPO / "app" / "target" / "debug"),
+                    help="directory holding the pathfinder binary to test (default: repo debug build)")
+    ap.add_argument("--claude-model", default="sonnet")
+    ap.add_argument("--codex-model", default=None)
+    ap.add_argument("--codex-bypass-hook-trust", action="store_true",
+                    help="trust Pathfinder's hooks in the throwaway CODEX_HOME so edit guards run")
+    ap.add_argument("--turn-timeout", type=int, default=600)
+    ap.add_argument("--out", default=str(HERE / "results"))
+    ap.add_argument("--list", action="store_true", help="list scenarios and exit")
+    ap.add_argument("--rescore", metavar="RESULTS_DIR", help="re-run checks over a finished results folder")
+    opts = ap.parse_args()
+    opts.repo = REPO
+
+    scenarios = load_scenarios()
+    if opts.list:
+        for s in scenarios:
+            print(f"{s['id']:16} {len(s['turns'])} turn(s)  {s['about']}")
+        return 0
+    if opts.rescore:
+        out = Path(opts.rescore)
+        opts.trials = max(r["trial"] for r in json.loads((out / "results.json").read_text()))
+        rescore(out, scenarios, opts)
+        print(f"report: {out / 'report.md'}")
+        return 0
+    if opts.scenario != "all":
+        want = opts.scenario.split(",")
+        unknown = set(want) - {s["id"] for s in scenarios}
+        if unknown:
+            ap.error(f"unknown scenario(s): {', '.join(sorted(unknown))}")
+        scenarios = [s for s in scenarios if s["id"] in want]
+    harnesses = opts.harness.split(",")
+    for h in harnesses:
+        if h not in ADAPTERS:
+            ap.error(f"unknown harness {h}")
+    missing = which_missing(harnesses)
+    if missing:
+        ap.error(f"not on PATH: {', '.join(missing)}")
+    if not (Path(opts.bin_dir) / "pathfinder").exists():
+        ap.error(f"no pathfinder binary in {opts.bin_dir}; run `cargo build` in app/ first")
+
+    out = Path(opts.out) / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True)
+    jobs = [(h, s, t) for h in harnesses for s in scenarios for t in range(1, opts.trials + 1)]
+    print(f"{len(jobs)} run(s) → {out}", flush=True)
+    results = []
+    with cf.ThreadPoolExecutor(max_workers=opts.jobs) as pool:
+        futs = {pool.submit(run_one, opts, h, s, t, out): (h, s["id"], t) for h, s, t in jobs}
+        for f in cf.as_completed(futs):
+            h, sid, t = futs[f]
+            try:
+                r = f.result()
+            except Exception as e:
+                r = {"harness": h, "scenario": sid, "trial": t, "dir": "", "turns": [],
+                     "checks": [], "error": f"{type(e).__name__}: {e}", "seconds": 0, "cost_usd": None}
+            results.append(r)
+            bad = [c["check"] for c in r["checks"] if c["status"] not in ("pass", "skip")]
+            mark = "ERROR" if r.get("error") else ("FAIL " + ",".join(bad) if bad else "ok")
+            print(f"  {h:7} {sid:16} t{t}  {mark}  ({r['seconds']}s)", flush=True)
+    order = {(h, s["id"], t): i for i, (h, s, t) in enumerate(jobs)}
+    results.sort(key=lambda r: order.get((r["harness"], r["scenario"], r["trial"]), 0))
+    (out / "results.json").write_text(json.dumps(results, indent=2))
+    write_report(results, out, opts)
+    print(f"report: {out / 'report.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

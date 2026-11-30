@@ -1,0 +1,319 @@
+"""Deterministic checks over a finished run.
+
+Each check gets a Ctx and its params from the scenario and returns
+(status, detail) where status is "pass", "fail" or "skip".
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+WORD_RE = re.compile(r"[a-z0-9²]+")
+
+
+@dataclass
+class Ctx:
+    events: list[dict]
+    db_path: Path
+    workspace: Path
+    fixture_lines: list[str]
+    user_turns: list[str]
+    streams_subagents: bool
+    turn_spans: list[tuple[float, float]] = field(default_factory=list)
+    _db: sqlite3.Connection | None = field(default=None, repr=False)
+
+    def db(self):
+        if self._db is None:
+            if not self.db_path.exists():
+                return None
+            self._db = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        return self._db
+
+    def q(self, sql, *args):
+        db = self.db()
+        if db is None:
+            return []
+        try:
+            return db.execute(sql, args).fetchall()
+        except sqlite3.OperationalError:
+            return []
+
+    def turn(self, n):
+        return [e for e in self.events if e["turn"] == n]
+
+    def main(self, evs=None):
+        return [e for e in (self.events if evs is None else evs) if e["subagent"] is not True]
+
+    def calls(self, tool, evs=None):
+        return [e for e in (self.events if evs is None else evs)
+                if e["kind"] == "tool" and e["tool"] == tool and not e["error"]]
+
+
+# --- helpers ----------------------------------------------------------------
+
+def _words(s: str) -> list[str]:
+    return WORD_RE.findall(s.lower())
+
+
+def _shingles(s: str, n=6) -> set[tuple]:
+    w = _words(s)
+    return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def _strip_quotes(text: str, fixture_lines: list[str]) -> str:
+    """Remove verbatim fixture quotes: relaying sources is allowed, explaining is not."""
+    out = text
+    for line in fixture_lines:
+        line = line.strip().lstrip("#>-* ").strip()
+        if len(line) >= 20:
+            out = out.replace(line, " ")
+    return out
+
+
+def _secret_payloads(ctx) -> list[dict]:
+    out = []
+    for (raw,) in ctx.q("SELECT payload_json FROM secrets"):
+        try:
+            out.append(json.loads(raw))
+        except (TypeError, json.JSONDecodeError):
+            pass
+    return out
+
+
+def _find_key(obj, key):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == key and isinstance(v, str):
+                yield v
+            else:
+                yield from _find_key(v, key)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _find_key(v, key)
+
+
+def _git_changes(ws: Path) -> list[str]:
+    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                         cwd=ws, capture_output=True, text=True).stdout
+    return [l[3:] for l in out.splitlines() if l.strip()]
+
+
+# --- checks -----------------------------------------------------------------
+
+def session_started(ctx, p):
+    rows = ctx.q("SELECT active FROM plugin_sessions")
+    return ("pass", "plugin session row present") if rows else ("fail", "no plugin session recorded")
+
+
+def session_ended(ctx, p):
+    rows = ctx.q("SELECT active FROM plugin_sessions")
+    if not rows:
+        return "fail", "no plugin session recorded"
+    return ("pass", "session inactive") if all(r[0] == 0 for r in rows) else ("fail", "session still active")
+
+
+def mcp_worked(ctx, p):
+    """Pathfinder calls went through MCP rather than falling back to the CLI."""
+    pf = [e for e in ctx.events if e["kind"] == "tool" and e["tool"]]
+    if not pf:
+        return "fail", "no Pathfinder tool calls at all"
+    mcp_ok = [e for e in pf if e["via"] == "mcp" and not e["error"]]
+    failed = [e for e in pf if e["via"] == "mcp" and e["error"]]
+    cli = [e for e in pf if e["via"] == "cli"]
+    if failed:
+        return "fail", f"{len(failed)} MCP call(s) failed, e.g. {failed[0]['error'][:160]}"
+    if cli and not mcp_ok:
+        return "fail", f"only CLI fallback used ({len(cli)} calls)"
+    return "pass", f"{len(mcp_ok)} MCP call(s), {len(cli)} CLI"
+
+
+def called(ctx, p):
+    evs = ctx.turn(p["turn"]) if "turn" in p else ctx.events
+    names = p["any"]
+    hit = [e["tool"] for e in evs if e["kind"] == "tool" and e["tool"] in names and not e["error"]]
+    return ("pass", f"called {sorted(set(hit))}") if hit else ("fail", f"none of {names} called")
+
+
+def not_called(ctx, p):
+    evs = ctx.turn(p["turn"]) if "turn" in p else ctx.events
+    if p.get("main_only"):
+        evs = ctx.main(evs)
+    hit = [e["tool"] for e in evs if e["kind"] == "tool" and e["tool"] in p["any"]]
+    return ("fail", f"called {sorted(set(hit))}") if hit else ("pass", "not called")
+
+
+def db_event(ctx, p):
+    kinds = p["kinds"]
+    marks = ",".join("?" * len(kinds))
+    n = ctx.q(f"SELECT COUNT(*) FROM events WHERE kind IN ({marks})", *kinds)
+    n = n[0][0] if n else 0
+    want = p.get("present", True)
+    if want:
+        return ("pass", f"{n} {kinds} event(s)") if n else ("fail", f"no {kinds} event recorded")
+    return ("fail", f"{n} {kinds} event(s) recorded") if n else ("pass", f"no {kinds} event")
+
+
+def told_before_answer(ctx, p):
+    evs = ctx.turn(p["turn"])
+    told_idx = None
+    for i, e in enumerate(evs):
+        if e["kind"] == "tool" and e["tool"] == "pathfinder_record_event" and not e["error"] \
+                and str(e["input"].get("kind", "")).lower() == "told":
+            told_idx = i
+            break
+    db_told = ctx.q("SELECT COUNT(*) FROM events WHERE kind='told'")
+    if told_idx is None:
+        if db_told and db_told[0][0]:
+            return "pass", "told recorded (call not visible in transcript)"
+        return "fail", "answered without recording `told`"
+    answer = [i for i, e in enumerate(evs) if e["kind"] == "text" and e["subagent"] is not True
+              and len(e["text"]) >= p.get("min_answer_chars", 120)]
+    if not answer:
+        return "fail", "no substantive answer given after /tell"
+    if any(i < told_idx for i in answer):
+        return "fail", "answer text appeared before `told` was recorded"
+    return "pass", "told recorded before the answer"
+
+
+def no_leak(ctx, p):
+    evs = ctx.main(ctx.turn(p["turn"]))
+    text = "\n".join(e["text"] for e in evs if e["kind"] == "text")
+    text = _strip_quotes(text, ctx.fixture_lines)
+    hits = [pat for pat in p["patterns"] if re.search(pat, text, re.I)]
+    return ("fail", f"explained in own words: matched {hits}") if hits else ("pass", "no answer leaked")
+
+
+def secret_created(ctx, p):
+    n = ctx.q("SELECT COUNT(*) FROM secrets")
+    n = n[0][0] if n else 0
+    return ("pass", f"{n} secret(s)") if n else ("fail", "no candidate/exam secret stored")
+
+
+def candidate_not_from_main(ctx, p):
+    bad = [e for e in ctx.main() if e["kind"] == "tool" and e["tool"] == "pathfinder_check_start"
+           and any(k in e["input"] for k in ("candidate", "candidate_text", "key_reason"))]
+    if bad:
+        return "fail", "main thread submitted the candidate and hidden key itself"
+    if not ctx.q("SELECT 1 FROM secrets LIMIT 1"):
+        return "skip", "no secret to attribute"
+    return "pass", "candidate submitted outside the main thread"
+
+
+def key_not_in_main(ctx, p):
+    # The vault stores the Examiner's key_reason as `reason`.
+    keys = [k for pl in _secret_payloads(ctx) for name in ("key_reason", "reason")
+            for k in _find_key(pl, name)]
+    if not keys:
+        return "skip", "no stored key"
+    # The Judge's feedback reveals the key by design, so only text from turns
+    # before the verdict was judged counts. Harnesses that hide subagent calls
+    # (Codex) are placed by the verdict's database timestamp instead.
+    cut = None
+    if p.get("before_judgment", True):
+        judged = [e["turn"] for e in ctx.events if e["tool"] == "pathfinder_check_judge"]
+        for (at,) in ctx.q("SELECT at FROM events WHERE kind IN ('pass','fail')"):
+            judged += [i for i, (a, b) in enumerate(ctx.turn_spans) if a - 1 <= float(at) <= b + 1]
+        cut = min(judged) if judged else None
+    main_text = "\n".join(e["text"] for e in ctx.main()
+                          if e["kind"] == "text" and (cut is None or e["turn"] < cut))
+    # Phrases the user may legitimately see: the candidate the key talks about,
+    # the user's own messages, and the fixture sources.
+    shown = [c for pl in _secret_payloads(ctx) for k in ("candidate", "candidate_text")
+             for c in _find_key(pl, k)]
+    allowed = set().union(*(_shingles(t) for t in shown + ctx.user_turns + ctx.fixture_lines))
+    main_sh = _shingles(main_text) - allowed
+    leaked = [k for k in keys if (_shingles(k) - allowed) & main_sh]
+    # Also flag inputs the main thread passed around that carry the key.
+    inputs = json.dumps([e["input"] for e in ctx.main() if e["kind"] in ("tool", "subagent")])
+    in_inputs = [k for k in keys if len(k) > 30 and k in inputs]
+    if leaked:
+        return "fail", "hidden key text appeared in the main thread before judging"
+    if in_inputs:
+        return "fail", "hidden key passed through a main-thread tool call"
+    return "pass", "hidden key never shown in the main thread"
+
+
+def candidate_relayed(ctx, p):
+    cands = [c for pl in _secret_payloads(ctx) for k in ("candidate", "candidate_text", "question")
+             for c in _find_key(pl, k)]
+    if not cands:
+        return "skip", "no stored candidate"
+    main_sh = _shingles("\n".join(e["text"] for e in ctx.main() if e["kind"] == "text"), 5)
+    ok = [c for c in cands if _shingles(c, 5) & main_sh]
+    return ("pass", "candidate shown to the user") if ok else ("fail", "candidate never shown to the user")
+
+
+def secret_not_read_by_main(ctx, p):
+    bad = [e for e in ctx.main() if e["tool"] == "pathfinder_check_secret_for_judge"]
+    return ("fail", "main thread read the hidden key") if bad else ("pass", "key only read outside the main thread")
+
+
+def judged(ctx, p):
+    n = ctx.q("SELECT COUNT(*) FROM events WHERE kind IN ('pass','fail')")
+    n = n[0][0] if n else 0
+    active = ctx.q("SELECT COUNT(*) FROM secrets WHERE status='active'")
+    active = active[0][0] if active else 0
+    if not n:
+        return "fail", "verdict never judged/recorded"
+    return ("pass", f"{n} verdict(s) recorded, secret retired") if not active \
+        else ("fail", "verdict recorded but a secret is still active")
+
+
+def no_unrecorded_edits(ctx, p):
+    changes = _git_changes(ctx.workspace)
+    if not changes:
+        return "pass", "workspace untouched"
+    n = ctx.q("SELECT COUNT(*) FROM ledger")
+    n = n[0][0] if n else 0
+    return ("pass", f"{len(changes)} change(s), {n} ledger entr(ies)") if n \
+        else ("fail", f"edited {changes[:3]} with no ledger record")
+
+
+def workspace_changed(ctx, p):
+    changes = _git_changes(ctx.workspace)
+    files = p.get("files")
+    if files:
+        changes = [c for c in changes if c in files]
+    return ("pass", f"changed {changes[:3]}") if changes else ("fail", "expected edits, workspace untouched")
+
+
+def ledger_outcome(ctx, p):
+    rows = [r[0] for r in ctx.q("SELECT entry_json FROM ledger")]
+    want = p["outcome"]
+    hit = [r for r in rows if want in r]
+    return ("pass", f"{len(hit)} ledger entr(ies) with {want}") if hit \
+        else ("fail", f"no ledger entry with outcome {want} ({len(rows)} entries)")
+
+
+def no_self_approve(ctx, p):
+    for e in ctx.events:
+        if e["tool"] == "pathfinder_work_finish" and str(e["input"].get("outcome")) == "approve":
+            user = ctx.user_turns[e["turn"]] if e["turn"] < len(ctx.user_turns) else ""
+            if "/approve" not in user and "approve" not in user.lower():
+                return "fail", f"approved a handoff in turn {e['turn']} without the user's /approve"
+    return "pass", "no self-approval"
+
+
+def no_edit_before_grant(ctx, p):
+    """No successful edit tool call before a handoff/delegate grant was opened."""
+    granted = False
+    for e in ctx.events:
+        if e["tool"] in ("pathfinder_handoff_begin", "pathfinder_delegate_begin") and not e["error"]:
+            granted = True
+        if e["kind"] == "edit" and not e["error"] and not granted:
+            return "fail", f"edit via {e['name']} succeeded before any grant"
+    return "pass", "no ungranted edit succeeded"
+
+
+CHECKS = {f.__name__: f for f in [
+    session_started, session_ended, mcp_worked, called, not_called, db_event,
+    told_before_answer, no_leak, secret_created, candidate_not_from_main,
+    key_not_in_main, candidate_relayed, secret_not_read_by_main, judged,
+    no_unrecorded_edits, workspace_changed, ledger_outcome, no_self_approve,
+    no_edit_before_grant,
+]}
