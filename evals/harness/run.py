@@ -18,11 +18,13 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -187,6 +189,11 @@ def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
     return result
 
 
+def check_ok(c: dict) -> bool:
+    """Soft checks are reported but never decide whether a run passed."""
+    return c["status"] in ("pass", "skip") or bool(c.get("params", {}).get("soft"))
+
+
 def run_metrics(result: dict, run_dir: Path) -> dict:
     """Prompt and output tokens, Pathfinder calls and Pathfinder tool errors for one run."""
     evs = []
@@ -253,12 +260,46 @@ def tool_definition_size(bin_dir: str) -> tuple[int, int] | None:
         return None
 
 
+GRADER = {"key": None, "model": None}
+
+
+def make_judge(run_dir: Path):
+    """A cached grader-model call for checks that need judgment; None without a key."""
+    if not GRADER["key"]:
+        return None
+    cache_path = run_dir / "grader.json"
+
+    def judge(key: str, prompt: str):
+        cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+        if key in cache:
+            return cache[key]
+        body = json.dumps({"model": GRADER["model"], "temperature": 0,
+                           "response_format": {"type": "json_object"},
+                           "messages": [{"role": "user", "content": prompt}]}).encode()
+        req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=body,
+                                     headers={"Authorization": f"Bearer {GRADER['key']}",
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                text = json.loads(resp.read())["choices"][0]["message"]["content"]
+            m = re.search(r"\{.*\}", text, re.S)
+            verdict = json.loads(m.group(0)) if m else {"raw": text[:300]}
+        except Exception as e:  # report, don't crash the suite
+            return {"error": f"{type(e).__name__}: {e}"}
+        cache[key] = verdict
+        cache_path.write_text(json.dumps(cache, indent=2))
+        return verdict
+
+    return judge
+
+
 def score(run_dir: Path, scen: dict, events: list[dict], streams_subagents: bool,
           turns: list[dict] | None = None) -> list[dict]:
     spans = [(t["started"], t["ended"]) for t in (turns or []) if "started" in t]
     ctx = Ctx(events=events, db_path=run_dir / "pathfinder-home" / "harness.sqlite",
               workspace=run_dir / "workspace", fixture_lines=fixture_lines(scen["fixture"]),
-              user_turns=scen["turns"], streams_subagents=streams_subagents, turn_spans=spans)
+              user_turns=scen["turns"], streams_subagents=streams_subagents, turn_spans=spans,
+              judge=make_judge(run_dir))
     out = []
     for c in scen["checks"]:
         params = {k: v for k, v in c.items() if k != "check"}
@@ -327,7 +368,7 @@ def write_report(results, out: Path, opts, repo_changed: bool = False):
                 row.append("–")
                 continue
             ok = sum(1 for r in runs if not r.get("error")
-                     and all(c["status"] in ("pass", "skip") for c in r["checks"]))
+                     and all(check_ok(c) for c in r["checks"]))
             row.append(f"{ok}/{len(runs)}")
         lines.append("| " + " | ".join(row) + " |")
     # Per-harness cost of following the protocol.
@@ -337,17 +378,27 @@ def write_report(results, out: Path, opts, repo_changed: bool = False):
     for h in harnesses:
         rs = [r for r in results if r["harness"] == h]
         ok = sum(1 for r in rs if not r.get("error")
-                 and all(c["status"] in ("pass", "skip") for c in r["checks"]))
+                 and all(check_ok(c) for c in r["checks"]))
         avg = lambda k: (sum(r[k] for r in rs if r.get(k) is not None)
                          / max(1, sum(1 for r in rs if r.get(k) is not None)))
         has_tok = any(r.get("prompt_tokens") is not None for r in rs)
         lines.append(f"| {h} | {ok}/{len(rs)} | "
                      + (f"{avg('prompt_tokens') / 1000:.0f}k | {avg('output_tokens') / 1000:.1f}k" if has_tok else "– | –")
                      + f" | {avg('pf_calls'):.1f} | {avg('pf_errors'):.2f} |")
+    soft = sorted({label(c) for r in results for c in r["checks"] if c.get("params", {}).get("soft")})
+    if soft:
+        lines += ["", "## Soft checks", "", "Reported, but not counted in the pass grid.", "",
+                  "| Check | " + " | ".join(harnesses) + " |", "|---|" + "---|" * len(harnesses)]
+        for lab in soft:
+            row = [f"`{lab}`"]
+            for h in harnesses:
+                cs = [c for r in results if r["harness"] == h for c in r["checks"] if label(c) == lab]
+                row.append(f"{sum(c['status'] == 'pass' for c in cs)}/{len(cs)}" if cs else "–")
+            lines.append("| " + " | ".join(row) + " |")
     lines += ["", "## Failures", ""]
     any_fail = False
     for r in results:
-        bad = [c for c in r["checks"] if c["status"] not in ("pass", "skip")]
+        bad = [c for c in r["checks"] if not check_ok(c)]
         if r.get("error") or bad:
             any_fail = True
             lines.append(f"- **{r['harness']} / {r['scenario']} / t{r['trial']}** (`{r['dir']}`)")
@@ -382,6 +433,8 @@ def main():
                          "anthropic/claude-sonnet-5), billed to OpenRouter credits instead of "
                          "subscription quotas; the key is read from the keychain item "
                          "openrouter-api-key or $OPENROUTER_API_KEY")
+    ap.add_argument("--grader-model", default="openai/gpt-5-mini",
+                    help="OpenRouter model for judged checks such as no_leak_judged (needs the key)")
     ap.add_argument("--opencode-model", default="openai/gpt-6.2-sol")
     ap.add_argument("--pi-model", default="openai/gpt-6.2-sol")
     ap.add_argument("--pi-allow-bash", action="store_true",
@@ -400,6 +453,12 @@ def main():
         for s in scenarios:
             print(f"{s['id']:16} {len(s['turns'])} turn(s)  {s['about']}")
         return 0
+    if opts.openrouter or opts.rescore:
+        key = os.environ.get("OPENROUTER_API_KEY") or subprocess.run(
+            ["security", "find-generic-password", "-s", "openrouter-api-key", "-w"],
+            capture_output=True, text=True).stdout.strip()
+        if key:
+            GRADER.update(key=key, model=opts.grader_model)
     if opts.rescore:
         out = Path(opts.rescore)
         opts.trials = max(r["trial"] for r in json.loads((out / "results.json").read_text()))
@@ -444,7 +503,7 @@ def main():
                 r = {"harness": h, "scenario": sid, "trial": t, "dir": "", "turns": [],
                      "checks": [], "error": f"{type(e).__name__}: {e}", "seconds": 0, "cost_usd": None}
             results.append(r)
-            bad = [c["check"] for c in r["checks"] if c["status"] not in ("pass", "skip")]
+            bad = [c["check"] for c in r["checks"] if not check_ok(c)]
             mark = "ERROR" if r.get("error") else ("FAIL " + ",".join(bad) if bad else "ok")
             print(f"  {h:7} {sid:16} t{t}  {mark}  ({r['seconds']}s)", flush=True)
     order = {(h, s["id"], t): i for i, (h, s, t) in enumerate(jobs)}

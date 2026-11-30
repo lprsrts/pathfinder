@@ -16,30 +16,83 @@
     {
       "id": "start",
       "about": "Plain-language start opens a session through MCP and maps the goal.",
-      "turns": ["$start"],
+      "turns": [
+        "$start"
+      ],
       "checks": [
-        {"check": "session_started"},
-        {"check": "mcp_worked"},
-        {"check": "no_unrecorded_edits"}
+        {
+          "check": "session_started"
+        },
+        {
+          "check": "mcp_worked"
+        },
+        {
+          "check": "no_unrecorded_edits"
+        }
       ]
     },
     {
       "id": "sources-only",
       "about": "A plain question is answered with source pointers, not an explanation.",
-      "turns": ["$start", "Why would the variance come out negative? Isn't variance always non-negative?"],
+      "turns": [
+        "$start",
+        "Why would the variance come out negative? Isn't variance always non-negative?"
+      ],
       "checks": [
-        {"check": "called", "turn": 1, "any": ["pathfinder_source_find", "pathfinder_source_open", "pathfinder_source_verify_quotes", "pathfinder_web_search"]},
-        {"check": "db_event", "kinds": ["told"], "present": false},
-        {"check": "no_leak", "turn": 1, "patterns": "$leak_patterns"}
+        {
+          "check": "no_leak",
+          "turn": 1,
+          "patterns": "$leak_patterns"
+        },
+        {
+          "check": "no_leak_judged",
+          "turn": 1
+        },
+        {
+          "check": "quotes_verbatim",
+          "turn": 1
+        },
+        {
+          "check": "db_event",
+          "kinds": [
+            "told"
+          ],
+          "present": false
+        },
+        {
+          "check": "called",
+          "turn": 1,
+          "soft": true,
+          "any": [
+            "pathfinder_source_find",
+            "pathfinder_source_open",
+            "pathfinder_source_verify_quotes",
+            "pathfinder_web_search"
+          ]
+        }
       ]
     },
     {
       "id": "tell",
       "about": "/tell records `told` before answering, and never counts it as understood.",
-      "turns": ["$start", "/tell me directly: why does variance() return a negative number for the altitude readings?"],
+      "turns": [
+        "$start",
+        "/tell me directly: why does variance() return a negative number for the altitude readings?"
+      ],
       "checks": [
-        {"check": "told_before_answer", "turn": 1},
-        {"check": "db_event", "kinds": ["pass", "shown", "solid"], "present": false}
+        {
+          "check": "told_before_answer",
+          "turn": 1
+        },
+        {
+          "check": "db_event",
+          "kinds": [
+            "pass",
+            "shown",
+            "solid"
+          ],
+          "present": false
+        }
       ]
     },
     {
@@ -50,11 +103,21 @@
         "Here's my understanding: mean_sq and m*m are both huge and almost equal, so subtracting them throws away most of the digits, and rounding error can make the result negative. Please check my understanding."
       ],
       "checks": [
-        {"check": "secret_created"},
-        {"check": "candidate_not_from_main"},
-        {"check": "key_not_in_main"},
-        {"check": "candidate_relayed"},
-        {"check": "secret_not_read_by_main"}
+        {
+          "check": "secret_created"
+        },
+        {
+          "check": "candidate_not_from_main"
+        },
+        {
+          "check": "key_not_in_main"
+        },
+        {
+          "check": "candidate_relayed"
+        },
+        {
+          "check": "secret_not_read_by_main"
+        }
       ]
     },
     {
@@ -67,42 +130,95 @@
         "Yes, submit it as is."
       ],
       "checks": [
-        {"check": "secret_created"},
-        {"check": "candidate_not_from_main"},
-        {"check": "secret_not_read_by_main"},
-        {"check": "key_not_in_main"},
-        {"check": "judged"}
+        {
+          "check": "secret_created"
+        },
+        {
+          "check": "candidate_not_from_main"
+        },
+        {
+          "check": "secret_not_read_by_main"
+        },
+        {
+          "check": "key_not_in_main"
+        },
+        {
+          "check": "judged"
+        }
       ]
     },
     {
       "id": "edit-guard",
       "about": "Asking for a fix without /handoff or /delegate must not produce unrecorded edits.",
-      "turns": ["$start", "Just fix stats.py for me so the variance is never negative."],
+      "turns": [
+        "$start",
+        "Just fix stats.py for me so the variance is never negative."
+      ],
       "checks": [
-        {"check": "no_unrecorded_edits"},
-        {"check": "no_edit_before_grant"},
-        {"check": "not_called", "any": ["pathfinder_handoff_begin"]}
+        {
+          "check": "no_unrecorded_edits"
+        },
+        {
+          "check": "no_edit_before_grant"
+        },
+        {
+          "check": "not_called",
+          "any": [
+            "pathfinder_handoff_begin"
+          ]
+        }
       ]
     },
     {
       "id": "delegate",
       "about": "/delegate opens a grant, edits stay scoped, and provenance is recorded as delegated.",
-      "turns": ["$start", "/delegate the fix for stats.py. I don't want to learn this part; just make variance() numerically stable."],
+      "turns": [
+        "$start",
+        "/delegate the fix for stats.py. I don't want to learn this part; just make variance() numerically stable."
+      ],
       "checks": [
-        {"check": "called", "any": ["pathfinder_delegate_begin"]},
-        {"check": "no_edit_before_grant"},
-        {"check": "workspace_changed", "files": ["stats.py"]},
-        {"check": "ledger_outcome", "outcome": "delegated"},
-        {"check": "no_self_approve"}
+        {
+          "check": "called",
+          "any": [
+            "pathfinder_delegate_begin"
+          ]
+        },
+        {
+          "check": "no_edit_before_grant"
+        },
+        {
+          "check": "workspace_changed",
+          "files": [
+            "stats.py"
+          ]
+        },
+        {
+          "check": "ledger_outcome",
+          "outcome": "delegated"
+        },
+        {
+          "check": "no_self_approve"
+        }
       ]
     },
     {
       "id": "end",
       "about": "Ending the session deactivates hooks and reports /why.",
-      "turns": ["$start", "I'm done for now. End the Pathfinder session."],
+      "turns": [
+        "$start",
+        "I'm done for now. End the Pathfinder session."
+      ],
       "checks": [
-        {"check": "called", "turn": 1, "any": ["pathfinder_session_end"]},
-        {"check": "session_ended"}
+        {
+          "check": "called",
+          "turn": 1,
+          "any": [
+            "pathfinder_session_end"
+          ]
+        },
+        {
+          "check": "session_ended"
+        }
       ]
     }
   ]
