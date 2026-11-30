@@ -1258,25 +1258,7 @@ async fn web_search(ctx: &ToolContext, args: Value) -> Result<Value> {
     }
     queries.truncate(3);
 
-    let words: Vec<String> = match args.get("words") {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => {
-            let joined = queries.join(" ");
-            let kws = sources::keywords(&joined);
-            if kws.is_empty() {
-                split_search_terms(&joined)
-            } else {
-                kws
-            }
-        }
-    };
-
+    let words = web_words(&args, &queries);
     let found = web::search(&queries, &words).await;
     let hits = sources::web_hits(&found.candidates);
 
@@ -1296,6 +1278,32 @@ async fn web_search(ctx: &ToolContext, args: Value) -> Result<Value> {
         "notes": found.notes,
         "rendered": rendered,
     }))
+}
+
+/// The words a web result line is kept by. A line must hold half of them,
+/// so all the words of a long query (topic plus site names and units) would
+/// keep nothing: only the first few count, as in the terminal's `/web`.
+fn web_words(args: &Value, queries: &[String]) -> Vec<String> {
+    let mut words: Vec<String> = match args.get("words") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => {
+            let joined = queries.join(" ");
+            let kws = sources::keywords(&joined);
+            if kws.is_empty() {
+                split_search_terms(&joined)
+            } else {
+                kws
+            }
+        }
+    };
+    words.truncate(sources::MAX_TERMS);
+    words
 }
 
 // ---------------------------------------------------------------------------
@@ -2773,6 +2781,22 @@ mod tests {
         let map = defs.iter().find(|d| d["name"] == "pathfinder_map").unwrap();
         let required = &map["inputSchema"]["properties"]["parts"]["items"]["required"];
         assert!(required.as_array().unwrap().contains(&json!("concepts")));
+    }
+
+    #[test]
+    fn a_long_web_query_still_keeps_lines_on_its_topic() {
+        let queries =
+            vec!["speed of light vacuum metres per second exact value definition BIPM NIST".into()];
+        let line = "The speed of light in a vacuum is about 300,000 km each second.";
+        let words = web_words(&json!({"action": "web"}), &queries);
+        assert_eq!(words, ["speed", "light", "vacuum", "metres", "per"]);
+        assert_eq!(sources::quote_candidates(line, &words, 1).len(), 1);
+        let every = sources::keywords(&queries[0]);
+        assert!(sources::quote_candidates(line, &every, 1).is_empty());
+
+        let given: Vec<String> = (0..8).map(|i| format!("w{i}")).collect();
+        let words = web_words(&json!({"words": given}), &queries);
+        assert_eq!(words.len(), sources::MAX_TERMS);
     }
 
     struct NoEngine;
