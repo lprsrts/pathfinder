@@ -40,7 +40,7 @@ On macOS and Linux, the installer puts `pathfinder` in `~/.local/bin` by default
 
 3. The first start asks two separate things:
    - **Joining the beta.** Press Enter and sign in with the email address you gave me: your browser opens, Cloudflare emails you a code, and you check that the page shows the same code as your terminal before you press *Link this computer*. Joining turns on the shared gate, the check that keeps a candidate's answer from slipping out while you judge it.
-   - **Sharing data**, which is optional: usage events (counts and timings, never your messages), and threads you choose to share with `/share`.
+   - **Sharing data**, which is optional: usage events (counts and timings, never your messages; they also count Pathfinder used from other harnesses), threads you choose to share with `/share`, and, only if you pick it, your session histories (sent automatically, content included).
 
 F1 shows the keys. The [guide](guide.md) walks through a session.
 
@@ -66,6 +66,7 @@ F1 shows the keys. The [guide](guide.md) walks through a session.
 |---|---|
 | What would be sent right now | `pathfinder data show` |
 | Your settings | `pathfinder data` |
+| Start or stop sending session histories | `pathfinder data history on` / `off` |
 | Stop sending | `pathfinder data off` |
 | Erase everything already sent | `pathfinder data delete` |
 | Where Pathfinder keeps its files | `pathfinder paths` |

@@ -293,10 +293,21 @@ pub async fn run(args: &[String]) -> Result<()> {
 /// Brings every harness Pathfinder is set up for to the new version: the new
 /// binary carries the new skill, plugin and hooks, so it runs the refresh.
 fn refresh_setups(exe: &Path) {
-    let ok = std::process::Command::new(exe)
-        .args(["setup", "--refresh"])
-        .status()
-        .is_ok_and(|s| s.success());
+    // `--after-update` only tells the new binary's usage event what started
+    // the refresh; it counts the outcome itself.
+    let status = std::process::Command::new(exe)
+        .args(["setup", "--refresh", "--after-update"])
+        .status();
+    if status.is_err() {
+        // It never ran, so it couldn't count that.
+        crate::telemetry::emit(pathfinder_schema::Event::Refresh {
+            trigger: pathfinder_schema::RefreshTrigger::Update,
+            set_up: 0,
+            updated: 0,
+            ok: false,
+        });
+    }
+    let ok = status.is_ok_and(|s| s.success());
     if !ok {
         println!(
             "Couldn't refresh your harness setups; run `pathfinder doctor` to see what's out of date."

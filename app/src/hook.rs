@@ -15,6 +15,11 @@
 //!   `BeforeAgent` / `beforeSubmitPrompt` when an active secret is waiting or
 //!   the user invokes `/tell`, `/why`, `/map`, `/coverage`, `/handoff`, or
 //!   `/delegate`.
+//!
+//! With usage events on, a hook inside an active session also counts its
+//! decision (the harness, the step, allow/deny/inject and a reason class),
+//! appended to the outbox within a few milliseconds or not at all. Outside
+//! a session nothing is recorded, and nothing is ever uploaded from here.
 
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +27,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use pathfinder_schema::{HookKind, HookReason, HookVerdict};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -230,15 +236,60 @@ pub fn run(args: &[String]) -> Result<HookResponse> {
         .read_to_string(&mut stdin_buf)
         .context("read hook payload from stdin")?;
 
+    let started = std::time::Instant::now();
     let cfg = Config::load();
     let private = paths::private_paths_for(&cfg.db_path);
-    Ok(evaluate(
+    let (resp, decided) = evaluate_counted(
         harness,
         event_override.as_deref(),
         &stdin_buf,
         &cfg.db_path,
         &private,
-    ))
+    );
+    if let Some(decided) = decided {
+        record(
+            &decided,
+            harness,
+            started,
+            &cfg.db_path,
+            &crate::telemetry::Consent::load(),
+        );
+    }
+    Ok(resp)
+}
+
+/// What a hook decided inside an active session, for its usage event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decided {
+    pub event: HookKind,
+    pub decision: HookVerdict,
+    pub reason: Option<HookReason>,
+}
+
+/// Counts a decision if `consent` is collecting: appended to the outbox
+/// within [`crate::telemetry::QUICK_WAIT`], or skipped. Returns whether it
+/// was recorded. Never slows or fails the hook beyond that wait.
+pub fn record(
+    decided: &Decided,
+    harness: Harness,
+    started: std::time::Instant,
+    db_path: &Path,
+    consent: &crate::telemetry::Consent,
+) -> bool {
+    let harness = crate::telemetry::plugin::harness_override()
+        .unwrap_or_else(|| crate::telemetry::plugin::harness_from_name(harness.as_str()));
+    crate::telemetry::record_now(
+        db_path,
+        consent,
+        pathfinder_schema::Event::Hook {
+            harness,
+            event: decided.event,
+            decision: decided.decision,
+            reason: decided.reason,
+            ms: started.elapsed().as_millis() as u64,
+        },
+        crate::telemetry::QUICK_WAIT,
+    )
 }
 
 /// Pure, testable evaluation entrypoint for a hook invocation.
@@ -249,6 +300,18 @@ pub fn evaluate(
     db_path: &Path,
     private: &Private,
 ) -> HookResponse {
+    evaluate_counted(harness, event_override, stdin_json, db_path, private).0
+}
+
+/// [`evaluate`], plus what was decided when a session was active (None
+/// in the dormant case, which is never counted).
+pub fn evaluate_counted(
+    harness: Harness,
+    event_override: Option<&str>,
+    stdin_json: &str,
+    db_path: &Path,
+    private: &Private,
+) -> (HookResponse, Option<Decided>) {
     let parsed = parse_payload(event_override, stdin_json);
     let cwd = parsed
         .cwd
@@ -259,18 +322,34 @@ pub fn evaluate(
     let session = match lookup_active_session(db_path, &cwd) {
         Ok(Some(s)) => s,
         // Fast dormancy path: no active session (or DB doesn't exist yet).
-        Ok(None) => return format_response(harness, &parsed, HookDecision::Allow),
+        Ok(None) => return (format_response(harness, &parsed, HookDecision::Allow), None),
         // Never crash a user's coding harness on transient DB/IO hiccups;
         // surface diagnostic on stderr and fail open when lookup itself fails.
         Err(e) => {
             let mut resp = format_response(harness, &parsed, HookDecision::Allow);
             resp.stderr = format!("pathfinder hook warning: {e:#}\n");
-            return resp;
+            return (resp, None);
         }
     };
 
-    let decision = evaluate_active(&parsed, &cwd, &session, private);
-    format_response(harness, &parsed, decision)
+    let (decision, reason) = evaluate_active(&parsed, &cwd, &session, private);
+    let decided = Decided {
+        event: match parsed.event {
+            HookEvent::PreToolUse => HookKind::PreTool,
+            HookEvent::PostToolUse => HookKind::PostTool,
+            HookEvent::UserPromptSubmit => HookKind::Prompt,
+            HookEvent::Stop => HookKind::Stop,
+            HookEvent::SessionStart => HookKind::SessionStart,
+            HookEvent::Other(_) => HookKind::Other,
+        },
+        decision: match decision {
+            HookDecision::Allow => HookVerdict::Allow,
+            HookDecision::Deny(_) => HookVerdict::Deny,
+            HookDecision::InjectContext(_) => HookVerdict::Inject,
+        },
+        reason,
+    };
+    (format_response(harness, &parsed, decision), Some(decided))
 }
 
 fn parse_payload(event_override: Option<&str>, stdin_json: &str) -> ParsedPayload {
@@ -554,17 +633,23 @@ fn normalize_root_str(p: &Path) -> String {
     }
 }
 
+/// The decision, and its reason class for the usage event.
 fn evaluate_active(
     parsed: &ParsedPayload,
     cwd: &Path,
     session: &ActivePluginSession,
     private: &Private,
-) -> HookDecision {
+) -> (HookDecision, Option<HookReason>) {
     match &parsed.event {
         HookEvent::PreToolUse => evaluate_pre_tool(parsed, cwd, session, private),
-        HookEvent::PostToolUse => evaluate_post_tool(parsed, cwd, session),
+        HookEvent::PostToolUse => match evaluate_post_tool(parsed, cwd, session) {
+            d @ HookDecision::InjectContext(_) => (d, Some(HookReason::EditGrant)),
+            d => (d, None),
+        },
         HookEvent::UserPromptSubmit => evaluate_user_prompt(parsed, session),
-        HookEvent::Stop | HookEvent::SessionStart | HookEvent::Other(_) => HookDecision::Allow,
+        HookEvent::Stop | HookEvent::SessionStart | HookEvent::Other(_) => {
+            (HookDecision::Allow, None)
+        }
     }
 }
 
@@ -573,10 +658,10 @@ fn evaluate_pre_tool(
     cwd: &Path,
     session: &ActivePluginSession,
     private: &Private,
-) -> HookDecision {
+) -> (HookDecision, Option<HookReason>) {
     let tool = parsed.tool_name.as_deref().unwrap_or("");
     if is_pathfinder_mcp_tool(tool) {
-        return HookDecision::Allow;
+        return (HookDecision::Allow, None);
     }
 
     let is_shell = is_shell_tool(tool);
@@ -589,7 +674,7 @@ fn evaluate_pre_tool(
     if let Some(cmd) = shell_cmd.as_deref()
         && is_pure_pathfinder_cli(cmd)
     {
-        return HookDecision::Allow;
+        return (HookDecision::Allow, None);
     }
 
     // 1. DB & private path protection (enforced even with an active edit grant).
@@ -599,30 +684,39 @@ fn evaluate_pre_tool(
 
     for raw_path in extract_tool_paths(&parsed.tool_input) {
         if touches_private_path(&raw_path, cwd, private, is_mutating) {
-            return HookDecision::Deny(format!(
-                "Pathfinder blocked access to `{raw_path}`: Pathfinder's database, config, and private files are protected while a Pathfinder session is active. Use the Pathfinder MCP tools instead."
-            ));
+            return (
+                HookDecision::Deny(format!(
+                    "Pathfinder blocked access to `{raw_path}`: Pathfinder's database, config, and private files are protected while a Pathfinder session is active. Use the Pathfinder MCP tools instead."
+                )),
+                Some(HookReason::ProtectedPath),
+            );
         }
     }
 
     if let Some(cmd) = shell_cmd.as_deref()
         && shell_touches_private_path(cmd, cwd, private, mutating_shell)
     {
-        return HookDecision::Deny(
-            "Pathfinder blocked this command: Pathfinder's database, config, and private files are protected while a Pathfinder session is active. Use the Pathfinder MCP tools instead."
-                .into(),
+        return (
+            HookDecision::Deny(
+                "Pathfinder blocked this command: Pathfinder's database, config, and private files are protected while a Pathfinder session is active. Use the Pathfinder MCP tools instead."
+                    .into(),
+            ),
+            Some(HookReason::ProtectedPath),
         );
     }
 
     // 2. Edit gating (G6): require an active handoff or delegate grant.
     if is_mutating && session.edit_grant_kind.is_none() {
-        return HookDecision::Deny(
-            "Pathfinder session is active: edits are blocked until authorized. Call `pathfinder_work_begin` with kind `handoff` (a part the user understands) or `delegate` (explicit delegation), or end the session with `pathfinder_session` action `end`."
-                .into(),
+        return (
+            HookDecision::Deny(
+                "Pathfinder session is active: edits are blocked until authorized. Call `pathfinder_work_begin` with kind `handoff` (a part the user understands) or `delegate` (explicit delegation), or end the session with `pathfinder_session` action `end`."
+                    .into(),
+            ),
+            Some(HookReason::NoGrant),
         );
     }
 
-    HookDecision::Allow
+    (HookDecision::Allow, None)
 }
 
 fn evaluate_post_tool(
@@ -664,13 +758,19 @@ fn evaluate_post_tool(
     ))
 }
 
-fn evaluate_user_prompt(parsed: &ParsedPayload, session: &ActivePluginSession) -> HookDecision {
+fn evaluate_user_prompt(
+    parsed: &ParsedPayload,
+    session: &ActivePluginSession,
+) -> (HookDecision, Option<HookReason>) {
     let mut notes = Vec::new();
+    // The first rule that applied names the reason.
+    let mut reason = None;
     if session.has_active_secret {
         notes.push(
             "Pathfinder active secret: a candidate or review judgment is waiting. Do NOT reveal the answer, hint at whether the candidate is right or flawed, or evaluate it in chat. Call `pathfinder_gate_check` before replying to follow-ups, and call `pathfinder_check_judge` only when the user gives their verdict."
                 .to_string(),
         );
+        reason = Some(HookReason::ActiveSecret);
     }
 
     if let Some(prompt) = parsed.prompt.as_deref() {
@@ -714,12 +814,19 @@ fn evaluate_user_prompt(parsed: &ParsedPayload, session: &ActivePluginSession) -
             ),
             _ => {}
         }
+        if reason.is_none() && !notes.is_empty() {
+            reason = Some(if cmd.starts_with('/') {
+                HookReason::Command
+            } else {
+                HookReason::SourcesOnly
+            });
+        }
     }
 
     if notes.is_empty() {
-        HookDecision::Allow
+        (HookDecision::Allow, None)
     } else {
-        HookDecision::InjectContext(notes.join("\n"))
+        (HookDecision::InjectContext(notes.join("\n")), reason)
     }
 }
 
@@ -2249,5 +2356,209 @@ mod tests {
         assert!(is_mutating_shell_command(
             "node -e \"fs.writeFileSync('x','y')\""
         ));
+    }
+
+    fn queued(db: &Path) -> i64 {
+        let conn = Connection::open(db).unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'telemetry_outbox'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            * conn
+                .query_row("SELECT COUNT(*) FROM telemetry_outbox", [], |r| r.get(0))
+                .unwrap_or(0)
+    }
+
+    fn consented() -> crate::telemetry::Consent {
+        crate::telemetry::Consent {
+            events: true,
+            enrolled: true,
+            ..crate::telemetry::Consent::default()
+        }
+    }
+
+    #[test]
+    fn decisions_in_a_session_carry_a_reason_class() {
+        let fx = TestFixture::new();
+        let ws = fx.workspace.to_string_lossy();
+        let edit = json!({"hook_event_name":"PreToolUse","cwd":ws,"tool_name":"Edit","tool_input":{"file_path":"src/lib.rs"}}).to_string();
+        // Dormant: nothing to count.
+        let (_, decided) = evaluate_counted(Harness::Claude, None, &edit, &fx.db_path, &fx.private);
+        assert_eq!(decided, None);
+
+        fx.activate_session("s1", None);
+        let (_, decided) = evaluate_counted(Harness::Claude, None, &edit, &fx.db_path, &fx.private);
+        assert_eq!(
+            decided,
+            Some(Decided {
+                event: HookKind::PreTool,
+                decision: HookVerdict::Deny,
+                reason: Some(HookReason::NoGrant),
+            })
+        );
+        let db = fx.db_path.to_string_lossy();
+        let read_db = json!({"hook_event_name":"PreToolUse","cwd":ws,"tool_name":"Read","tool_input":{"file_path": db}}).to_string();
+        let (_, decided) =
+            evaluate_counted(Harness::Claude, None, &read_db, &fx.db_path, &fx.private);
+        assert_eq!(decided.unwrap().reason, Some(HookReason::ProtectedPath));
+        let prompt =
+            json!({"hook_event_name":"UserPromptSubmit","cwd":ws,"prompt":"what is entropy?"})
+                .to_string();
+        let (_, decided) =
+            evaluate_counted(Harness::Codex, None, &prompt, &fx.db_path, &fx.private);
+        let decided = decided.unwrap();
+        assert_eq!(decided.decision, HookVerdict::Inject);
+        assert_eq!(decided.reason, Some(HookReason::SourcesOnly));
+        let tell =
+            json!({"hook_event_name":"UserPromptSubmit","cwd":ws,"prompt":"/tell me"}).to_string();
+        let (_, decided) = evaluate_counted(Harness::Codex, None, &tell, &fx.db_path, &fx.private);
+        assert_eq!(decided.unwrap().reason, Some(HookReason::Command));
+    }
+
+    #[test]
+    fn hook_decisions_are_recorded_only_with_current_consent() {
+        let fx = TestFixture::new();
+        fx.activate_session("s1", None);
+        let decided = Decided {
+            event: HookKind::PreTool,
+            decision: HookVerdict::Deny,
+            reason: Some(HookReason::NoGrant),
+        };
+        let started = std::time::Instant::now();
+
+        // No answer, or no to usage events: nothing is written.
+        let none = crate::telemetry::Consent::default();
+        assert!(!record(
+            &decided,
+            Harness::Claude,
+            started,
+            &fx.db_path,
+            &none
+        ));
+        let not_enrolled = crate::telemetry::Consent {
+            enrolled: false,
+            ..consented()
+        };
+        assert!(!record(
+            &decided,
+            Harness::Claude,
+            started,
+            &fx.db_path,
+            &not_enrolled
+        ));
+        // A yes to the previous notice doesn't cover plugin events.
+        let old_notice = crate::telemetry::Consent {
+            notice: pathfinder_schema::NOTICE_VERSION - 1,
+            ..consented()
+        };
+        assert!(!record(
+            &decided,
+            Harness::Claude,
+            started,
+            &fx.db_path,
+            &old_notice
+        ));
+        // Session histories alone aren't a yes to usage events.
+        let histories_only = crate::telemetry::Consent {
+            events: false,
+            histories: true,
+            ..consented()
+        };
+        assert!(!record(
+            &decided,
+            Harness::Claude,
+            started,
+            &fx.db_path,
+            &histories_only
+        ));
+        assert_eq!(queued(&fx.db_path), 0);
+
+        // A yes to notice 4: one event, with the decision and no content.
+        assert!(record(
+            &decided,
+            Harness::Gemini,
+            started,
+            &fx.db_path,
+            &consented()
+        ));
+        assert_eq!(queued(&fx.db_path), 1);
+        let json: String = Connection::open(&fx.db_path)
+            .unwrap()
+            .query_row("SELECT json FROM telemetry_outbox", [], |r| r.get(0))
+            .unwrap();
+        let env: pathfinder_schema::Envelope = serde_json::from_str(&json).unwrap();
+        match env.event {
+            pathfinder_schema::Event::Hook {
+                harness,
+                decision,
+                reason,
+                ..
+            } => {
+                assert_eq!(harness, pathfinder_schema::Harness::Gemini);
+                assert_eq!(decision, HookVerdict::Deny);
+                assert_eq!(reason, Some(HookReason::NoGrant));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!json.contains("lib.rs"), "{json}");
+    }
+
+    #[test]
+    fn a_hook_never_creates_a_database_to_record_in() {
+        let fx = TestFixture::new();
+        let decided = Decided {
+            event: HookKind::Prompt,
+            decision: HookVerdict::Allow,
+            reason: None,
+        };
+        let started = std::time::Instant::now();
+        assert!(!record(
+            &decided,
+            Harness::Claude,
+            started,
+            &fx.db_path,
+            &consented()
+        ));
+        assert!(!fx.db_path.exists());
+    }
+
+    #[test]
+    fn recording_a_hook_decision_is_quick() {
+        let fx = TestFixture::new();
+        fx.activate_session("s1", None);
+        let decided = Decided {
+            event: HookKind::PostTool,
+            decision: HookVerdict::Allow,
+            reason: None,
+        };
+        // The first write creates the outbox table; time the ones after, as
+        // a hook in a running session would see them.
+        record(
+            &decided,
+            Harness::Claude,
+            std::time::Instant::now(),
+            &fx.db_path,
+            &consented(),
+        );
+        let mut slowest = std::time::Duration::ZERO;
+        for _ in 0..20 {
+            let started = std::time::Instant::now();
+            assert!(record(
+                &decided,
+                Harness::Claude,
+                started,
+                &fx.db_path,
+                &consented()
+            ));
+            slowest = slowest.max(started.elapsed());
+        }
+        eprintln!("slowest hook record: {slowest:?}");
+        // Generous for slow CI machines and debug builds; typically ~1 ms.
+        assert!(
+            slowest < std::time::Duration::from_millis(250),
+            "{slowest:?}"
+        );
     }
 }

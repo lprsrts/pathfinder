@@ -29,6 +29,10 @@ pub struct Consent {
     pub events: bool,
     /// Allows sharing a thread you choose, after seeing what is sent.
     pub threads: bool,
+    /// Sends your session histories (content included) automatically: its
+    /// own question, off unless you choose it, never implied by `events`.
+    #[serde(default)]
+    pub histories: bool,
     /// Whether this install has an upload token.
     pub enrolled: bool,
     /// When you last answered, as Unix seconds.
@@ -43,6 +47,7 @@ impl Default for Consent {
             notice: NOTICE_VERSION,
             events: false,
             threads: false,
+            histories: false,
             enrolled: false,
             answered_at: None,
         }
@@ -82,11 +87,17 @@ impl Consent {
         self.events && self.enrolled && self.notice == NOTICE_VERSION
     }
 
+    /// Session histories are queued: you chose them yourself, for the
+    /// current notice, and the install is enrolled.
+    pub fn sharing_histories(&self) -> bool {
+        self.histories && self.enrolled && self.notice == NOTICE_VERSION
+    }
+
     /// Whether to show the consent screen: never answered, or answered
     /// for an older notice while saying yes to something.
     pub fn needs_answer(&self) -> bool {
         self.answered_at.is_none()
-            || (self.notice != NOTICE_VERSION && (self.events || self.threads))
+            || (self.notice != NOTICE_VERSION && (self.events || self.threads || self.histories))
     }
 
     pub fn may_share(&self) -> bool {

@@ -27,6 +27,12 @@ pub struct Finding {
 pub struct Report {
     pub lines: Vec<String>,
     pub findings: Vec<Finding>,
+    /// Harnesses set up, user and project scope together.
+    pub set_up: u32,
+    /// Of those, how many have files that differ from this version.
+    pub stale: u32,
+    /// Whether an older `pathfinder` comes first on PATH.
+    pub old_binary: bool,
 }
 
 /// `pathfinder doctor`.
@@ -42,6 +48,18 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let env = SetupEnv::detect()?;
     let report = check(&env)?;
+    // Counted (queued, never sent from here) if you share usage events:
+    // only how many of each finding, never which files or where.
+    if crate::telemetry::init_quick(
+        &crate::config::Config::load().db_path,
+        std::time::Duration::from_millis(500),
+    ) {
+        crate::telemetry::emit(pathfinder_schema::Event::Doctor {
+            set_up: report.set_up,
+            stale: report.stale,
+            old_binary: u32::from(report.old_binary),
+        });
+    }
     for line in &report.lines {
         println!("{line}");
     }
@@ -85,6 +103,7 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
         && let Some(v) = version_of(&on_path)
         && v != version
     {
+        r.old_binary = true;
         r.findings.push(Finding {
             what: format!(
                 "`pathfinder` on PATH is {v} at {}, so harnesses that run `pathfinder` start that one, not {version}",
@@ -111,6 +130,7 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
             }
         }
         for target in installed {
+            r.set_up += 1;
             let stale = setup::stale_files(env, target, scope)?;
             if stale.is_empty() {
                 r.lines
@@ -134,6 +154,7 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
             for a in &stale {
                 r.lines.push(format!("  {}", tilde(&env.home, &a.path)));
             }
+            r.stale += 1;
             r.findings.push(Finding {
                 what: format!("{} ({scope_name}) is out of date", target.label()),
                 fix: format!("pathfinder setup {}{flag}", cli_name(target)),

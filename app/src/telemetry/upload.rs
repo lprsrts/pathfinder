@@ -9,10 +9,15 @@ use pathfinder_schema::{
 };
 use reqwest::StatusCode;
 
-use super::{Consent, GLOBAL, clear, queued, sent_up_to};
+use super::{
+    Consent, GLOBAL, clear, clear_histories, history_sent, queued, queued_histories, sent_up_to,
+};
 
 /// Events per upload.
 const BATCH: usize = 500;
+
+/// Session histories per flush; the rest wait for the next one.
+const HISTORIES_PER_FLUSH: usize = 20;
 
 /// How long one request to the collector may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,6 +51,7 @@ pub async fn enroll(invite: &str, consent: &mut Consent) -> Result<()> {
         notice: NOTICE_VERSION,
         events: consent.events,
         threads: consent.threads,
+        histories: consent.histories,
     };
     let res = client()
         .post(format!("{}/v1/enroll", collector_url()))
@@ -86,6 +92,7 @@ pub async fn start_sign_in(consent: &Consent) -> Result<SignIn> {
             notice: NOTICE_VERSION,
             events: consent.events,
             threads: consent.threads,
+            histories: consent.histories,
         })
         .send()
         .await
@@ -160,6 +167,7 @@ pub async fn set_remote_consent(consent: &Consent) -> Result<()> {
             notice: consent.notice,
             events: consent.events,
             threads: consent.threads,
+            histories: consent.histories,
         })
         .send()
         .await
@@ -225,17 +233,39 @@ pub async fn share(consent: &Consent, thread: &SharedThread) -> Result<()> {
     Ok(())
 }
 
-/// Uploads what is queued, a batch at a time. A 410 means the collector
-/// has stopped collecting from this install: collection switches off and
-/// the queue is dropped.
+/// Uploads what is queued: usage events if you share them, then session
+/// histories if you chose that level. A 410 means the collector has
+/// stopped collecting from this install: collection switches off and the
+/// queues are dropped.
 pub async fn flush() -> Result<()> {
     let Some(t) = GLOBAL.get() else {
         return Ok(());
     };
-    if !super::enabled() {
+    let events = super::enabled();
+    let histories = super::histories_enabled();
+    if !events && !histories {
         return Ok(());
     }
     let Some(token) = t.consent.lock().unwrap().token() else {
+        return Ok(());
+    };
+    let sent = if events {
+        flush_events(&token).await
+    } else {
+        Ok(())
+    };
+    // Histories go even when the events' upload failed: they are separate.
+    let shared = if histories {
+        flush_histories(&token).await
+    } else {
+        Ok(())
+    };
+    sent.and(shared)
+}
+
+/// The usage events, a batch at a time.
+async fn flush_events(token: &str) -> Result<()> {
+    let Some(t) = GLOBAL.get() else {
         return Ok(());
     };
     loop {
@@ -252,7 +282,7 @@ pub async fn flush() -> Result<()> {
         );
         let res = client()
             .post(format!("{}/v1/events", collector_url()))
-            .bearer_auth(&token)
+            .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()
@@ -261,11 +291,7 @@ pub async fn flush() -> Result<()> {
         match res.status() {
             s if s.is_success() => sent_up_to(&t.db.lock().unwrap(), last)?,
             StatusCode::GONE => {
-                let mut c = t.consent.lock().unwrap();
-                c.events = false;
-                c.threads = false;
-                c.save().ok();
-                clear(&t.db.lock().unwrap())?;
+                stopped(t)?;
                 bail!("the collector stopped collecting from this install");
             }
             // A batch the collector can't read would block the queue
@@ -280,4 +306,60 @@ pub async fn flush() -> Result<()> {
             return Ok(());
         }
     }
+}
+
+/// The collector stopped this install: nothing more is queued or sent.
+fn stopped(t: &super::Telemetry) -> Result<()> {
+    let mut c = t.consent.lock().unwrap();
+    c.events = false;
+    c.threads = false;
+    c.histories = false;
+    c.save().ok();
+    let db = t.db.lock().unwrap();
+    clear(&db)?;
+    clear_histories(&db)
+}
+
+/// Session histories, one per request, oldest first.
+async fn flush_histories(token: &str) -> Result<()> {
+    let Some(t) = GLOBAL.get() else {
+        return Ok(());
+    };
+    let rows = queued_histories(&t.db.lock().unwrap(), HISTORIES_PER_FLUSH)?;
+    let http = client();
+    for (rowid, json) in rows {
+        let res = http
+            .post(format!("{}/v1/histories", collector_url()))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(json)
+            .send()
+            .await
+            .context("reaching the collector")?;
+        match res.status() {
+            s if s.is_success() => history_sent(&t.db.lock().unwrap(), rowid)?,
+            StatusCode::GONE => {
+                stopped(t)?;
+                bail!("the collector stopped collecting from this install");
+            }
+            // The collector has no yes for histories from this install:
+            // stop here too rather than keep content waiting.
+            StatusCode::FORBIDDEN => {
+                let mut c = t.consent.lock().unwrap();
+                c.histories = false;
+                c.save().ok();
+                clear_histories(&t.db.lock().unwrap())?;
+                bail!("the collector isn't taking session histories from this install");
+            }
+            // One it can't read or store would block the queue: drop it.
+            StatusCode::BAD_REQUEST
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::INSUFFICIENT_STORAGE => {
+                tracing::warn!("the collector refused a session history; dropping it");
+                history_sent(&t.db.lock().unwrap(), rowid)?;
+            }
+            s => bail!("the collector answered {s}"),
+        }
+    }
+    Ok(())
 }

@@ -2495,6 +2495,7 @@ fn modal(f: &mut Frame, app: &mut App, area: Rect) {
         Modal::Consent {
             events,
             threads,
+            histories,
             step,
             error,
             busy,
@@ -2503,8 +2504,7 @@ fn modal(f: &mut Frame, app: &mut App, area: Rect) {
             next_consent_max = consent(
                 f,
                 area,
-                *events,
-                *threads,
+                [*events, *threads, *histories],
                 step,
                 error.as_deref(),
                 *busy,
@@ -2818,8 +2818,7 @@ fn help_modal(f: &mut Frame, area: Rect, scroll: usize, query: &str) -> (usize, 
 fn consent(
     f: &mut Frame,
     area: Rect,
-    events: bool,
-    threads: bool,
+    [events, threads, histories]: [bool; 3],
     step: &super::ConsentStep,
     error: Option<&str>,
     busy: bool,
@@ -2890,12 +2889,30 @@ fn consent(
         )],
         7,
     );
+    push_wrapped(
+        &mut lines,
+        &[Span::styled(
+            format!(
+                "{} h  My session histories, sent automatically",
+                tick(histories)
+            ),
+            bold,
+        )],
+        7,
+    );
+    push_wrapped(
+        &mut lines,
+        &[Span::raw(
+            "       Content, not counts: every thread here, and from other harnesses each Pathfinder session's map, record, ledger and Pathfinder tool calls with what they returned. Paths are shortened and key-like strings removed. Off unless you pick it.",
+        )],
+        7,
+    );
     lines.push(Line::default());
 
     push_wrapped(
         &mut lines,
         &[Span::raw(format!(
-            "Kept on {name}'s server in Germany for up to 12 months, with your email. Bug reports (/bug) go only when you send one. `pathfinder data off` stops sharing; `pathfinder data delete` erases everything sent."
+            "Usage events also count Pathfinder used from other harnesses (tool calls, hook decisions, setup), never what they contain. Kept on {name}'s server in Germany for up to 12 months, with your email. Bug reports (/bug) go only when you send one. `pathfinder data off` stops sharing; `pathfinder data delete` erases everything sent."
         ))],
         0,
     );
@@ -2911,7 +2928,7 @@ fn consent(
 
     let hint = match step {
         ConsentStep::Choose => {
-            "e, t toggle · Enter: join with email · i: invite code · Esc: not now"
+            "e, t, h toggle · Enter: join with email · i: invite code · Esc: not now"
         }
         ConsentStep::Browser(None) => {
             push_wrapped(
@@ -3463,6 +3480,7 @@ mod tests {
         app.modal = Some(Modal::Consent {
             events: true,
             threads: false,
+            histories: false,
             step: super::super::ConsentStep::Invite("BETA-42".into()),
             error: Some("Invalid invite code".into()),
             busy: false,

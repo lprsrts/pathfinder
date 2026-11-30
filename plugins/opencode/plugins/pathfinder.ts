@@ -46,6 +46,8 @@ function runPathfinderHook(
     input: JSON.stringify({ cwd, hook_event_name: event, ...fields }),
     encoding: "utf8",
     timeout: 10_000,
+    // The hook speaks Claude Code's protocol; this says which harness it is.
+    env: { ...process.env, PATHFINDER_HARNESS: "opencode" },
   });
 
   if (res.error) {

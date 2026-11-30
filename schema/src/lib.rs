@@ -4,6 +4,9 @@
 //! text, file names or paths. The few strings (app version, model id,
 //! locale) are checked by [`Envelope::validate`], and both sides reject
 //! fields they don't know.
+//!
+//! The one exception is [`SharedHistory`], sent only with its own,
+//! separate yes: it carries a session's content and is never a usage event.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +18,7 @@ pub const VERSION: u32 = 1;
 
 /// The privacy notice version the consent was given for. Changing what is
 /// collected means a new notice, and asking again.
-pub const NOTICE_VERSION: u32 = 3;
+pub const NOTICE_VERSION: u32 = 4;
 
 /// One event with what every event carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +143,210 @@ pub enum Event {
     Update { outcome: UpdateOutcome },
     /// A first time: how far new users get.
     Milestone { step: Milestone },
+    /// A harness called one of Pathfinder's tools (notice 4).
+    ToolCall {
+        harness: Harness,
+        via: ToolVia,
+        tool: PluginTool,
+        action: PluginAction,
+        /// None: it worked.
+        #[serde(default)]
+        error: Option<ToolError>,
+        ms: u64,
+    },
+    /// A hook decided about a harness step while a Pathfinder session was
+    /// active (notice 4). Hooks outside a session record nothing.
+    Hook {
+        harness: Harness,
+        event: HookKind,
+        decision: HookVerdict,
+        /// Why, as a class; none for a plain allow.
+        #[serde(default)]
+        reason: Option<HookReason>,
+        ms: u64,
+    },
+    /// A harness's connection to `pathfinder mcp` closed (notice 4; it
+    /// opened with `SessionStart` and a `plugin` surface).
+    PluginSessionEnd {
+        harness: Harness,
+        secs: u64,
+        tool_calls: u32,
+    },
+    /// `pathfinder setup <harness>` finished (notice 4).
+    Setup {
+        target: Harness,
+        scope: SetupScope,
+        outcome: SetupOutcome,
+        /// Files written or removed.
+        files: u32,
+    },
+    /// `pathfinder doctor` finished (notice 4): how many of each finding.
+    Doctor {
+        /// Harnesses set up, user and project scope together.
+        set_up: u32,
+        /// Harnesses whose files differ from this version.
+        stale: u32,
+        /// An older `pathfinder` earlier on PATH (0 or 1).
+        old_binary: u32,
+    },
+    /// `pathfinder setup --refresh` finished, by hand or after an update
+    /// (notice 4).
+    Refresh {
+        trigger: RefreshTrigger,
+        /// Harnesses set up at user scope.
+        set_up: u32,
+        /// Of those, how many were brought up to date.
+        updated: u32,
+        ok: bool,
+    },
+}
+
+/// The harness a plugin event came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    Claude,
+    ClaudeDesktop,
+    Codex,
+    Cursor,
+    Gemini,
+    Antigravity,
+    Opencode,
+    Pi,
+    Other,
+}
+
+/// How a harness reached the tool: the MCP server or `pathfinder tool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolVia {
+    Mcp,
+    Cli,
+}
+
+/// Pathfinder's own tools (the 11 of 0.6), by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTool {
+    Session,
+    Map,
+    Source,
+    RecordEvent,
+    Report,
+    CheckStart,
+    CheckSecretForJudge,
+    CheckJudge,
+    GateCheck,
+    WorkBegin,
+    WorkFinish,
+    /// A tool name from 0.5, still accepted.
+    Legacy,
+    /// A name Pathfinder doesn't have.
+    Other,
+}
+
+/// The action, view or kind a tool call chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginAction {
+    /// The tool has no action.
+    None,
+    Start,
+    Status,
+    End,
+    Set,
+    Change,
+    Focus,
+    Find,
+    Open,
+    Verify,
+    Web,
+    Why,
+    Coverage,
+    Handoff,
+    Delegate,
+    Other,
+}
+
+/// Why a tool call failed, as a class. Only a code: messages can hold paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolError {
+    /// A missing or malformed argument.
+    BadInput,
+    /// No Pathfinder session for the workspace.
+    NoSession,
+    /// A part, secret or file that doesn't exist.
+    NotFound,
+    Network,
+    Timeout,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookKind {
+    PreTool,
+    PostTool,
+    Prompt,
+    Stop,
+    SessionStart,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookVerdict {
+    Allow,
+    Deny,
+    /// Allowed, with a note added for the model.
+    Inject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookReason {
+    /// An edit without a handoff or delegate grant.
+    NoGrant,
+    /// Pathfinder's database, config or private files.
+    ProtectedPath,
+    /// A candidate is waiting to be judged.
+    ActiveSecret,
+    /// The reminder after an edit under a grant.
+    EditGrant,
+    /// A slash command's rule (`/tell`, `/why`, …).
+    Command,
+    /// The sources-only rule on a plain message.
+    SourcesOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupScope {
+    User,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupOutcome {
+    /// Set up where it wasn't before.
+    Installed,
+    /// Was set up; some files changed.
+    Updated,
+    /// Was set up and already current.
+    Unchanged,
+    Uninstalled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshTrigger {
+    /// `pathfinder update` ran it with the new binary.
+    Update,
+    /// `pathfinder setup --refresh` by hand.
+    Manual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +384,8 @@ pub enum Surface {
     /// No longer sent (the Zed server was removed); kept so older clients'
     /// events still parse.
     Zed,
+    /// Pathfinder's MCP server, used from another harness (notice 4).
+    Plugin(Harness),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +509,10 @@ pub struct Enroll {
     /// Which data the user agreed to.
     pub events: bool,
     pub threads: bool,
+    /// Session histories, with their content (notice 4). Left out when
+    /// no, so a collector from before notice 4 still reads the rest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub histories: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +530,8 @@ pub struct LinkStart {
     pub notice: u32,
     pub events: bool,
     pub threads: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub histories: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -341,6 +556,12 @@ pub struct Consent {
     pub notice: u32,
     pub events: bool,
     pub threads: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub histories: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A bug report the user chose to send, after seeing exactly this.
@@ -374,6 +595,56 @@ pub struct SharedThread {
     pub note: String,
     /// The thread as the user saw it, paths made relative.
     pub transcript: serde_json::Value,
+}
+
+/// A session's history, sent automatically only when the user chose
+/// "share my session histories" (its own yes, off unless chosen). Unlike
+/// usage events it holds content: messages, the map, the understanding
+/// record, ledger entries and Pathfinder tool calls with their arguments
+/// and results, with paths shortened and secret-looking strings redacted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedHistory {
+    /// The session's id; a newer copy of the same session replaces the older.
+    pub id: String,
+    pub app: String,
+    pub kind: HistoryKind,
+    /// The harness, for a plugin session.
+    #[serde(default)]
+    pub harness: Option<Harness>,
+    pub content: serde_json::Value,
+}
+
+impl SharedHistory {
+    /// The most one history may hold, as JSON.
+    pub const MAX_BYTES: usize = 1 << 20;
+
+    pub fn validate(&self) -> Result<(), Invalid> {
+        let id_ok = (1..=64).contains(&self.id.len())
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !id_ok {
+            return Err(Invalid("bad id".into()));
+        }
+        if self.app.is_empty() || !is_token(&self.app, 32) {
+            return Err(Invalid("bad app version".into()));
+        }
+        if serde_json::to_string(&self.content).map_or(usize::MAX, |s| s.len()) > Self::MAX_BYTES {
+            return Err(Invalid("too large".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryKind {
+    /// A thread in the terminal app.
+    TuiThread,
+    /// A Pathfinder session run from another harness.
+    PluginSession,
 }
 
 /// The newest release, signed.
@@ -529,5 +800,154 @@ mod tests {
         let mut v = serde_json::to_value(turn()).unwrap();
         v["event"]["kind"] = "keystrokes".into();
         assert!(serde_json::from_value::<Envelope>(v).is_err());
+    }
+
+    fn with(event: Event) -> Envelope {
+        Envelope { event, ..turn() }
+    }
+
+    #[test]
+    fn plugin_events_round_trip() {
+        let events = [
+            Event::SessionStart {
+                surface: Surface::Plugin(Harness::ClaudeDesktop),
+            },
+            Event::ToolCall {
+                harness: Harness::Codex,
+                via: ToolVia::Mcp,
+                tool: PluginTool::Session,
+                action: PluginAction::Start,
+                error: None,
+                ms: 12,
+            },
+            Event::ToolCall {
+                harness: Harness::Pi,
+                via: ToolVia::Cli,
+                tool: PluginTool::Legacy,
+                action: PluginAction::Open,
+                error: Some(ToolError::NoSession),
+                ms: 3,
+            },
+            Event::Hook {
+                harness: Harness::Gemini,
+                event: HookKind::PreTool,
+                decision: HookVerdict::Deny,
+                reason: Some(HookReason::ProtectedPath),
+                ms: 2,
+            },
+            Event::PluginSessionEnd {
+                harness: Harness::Opencode,
+                secs: 600,
+                tool_calls: 14,
+            },
+            Event::Setup {
+                target: Harness::Antigravity,
+                scope: SetupScope::Project,
+                outcome: SetupOutcome::Updated,
+                files: 3,
+            },
+            Event::Doctor {
+                set_up: 2,
+                stale: 1,
+                old_binary: 0,
+            },
+            Event::Refresh {
+                trigger: RefreshTrigger::Update,
+                set_up: 3,
+                updated: 1,
+                ok: true,
+            },
+        ];
+        for event in events {
+            let e = with(event);
+            let json = serde_json::to_string(&e).unwrap();
+            let back: Envelope = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, e, "{json}");
+            back.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn old_events_still_parse() {
+        // As an app before notice 4 sent them.
+        let raw = r#"{"v":1,"id":"0b5d0f7e-6c2a-4b8e-9f00-1a2b3c4d5e6f","session":"7c1e2d3f-0000-4000-8000-123456789abc","at":1790000040,"app":"0.6.3","os":"macos","arch":"aarch64","locale":"","event":{"kind":"session_start","surface":"tui"}}"#;
+        let e: Envelope = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            e.event,
+            Event::SessionStart {
+                surface: Surface::Tui
+            }
+        );
+        let zed = raw.replace("\"tui\"", "\"zed\"");
+        assert!(serde_json::from_str::<Envelope>(&zed).is_ok());
+        let plugin = serde_json::to_value(Surface::Plugin(Harness::Cursor)).unwrap();
+        assert_eq!(plugin, serde_json::json!({"plugin": "cursor"}));
+    }
+
+    #[test]
+    fn plugin_events_refuse_content() {
+        let mut v = serde_json::to_value(with(Event::ToolCall {
+            harness: Harness::Claude,
+            via: ToolVia::Mcp,
+            tool: PluginTool::Source,
+            action: PluginAction::Find,
+            error: None,
+            ms: 1,
+        }))
+        .unwrap();
+        v["event"]["query"] = "entropy".into();
+        assert!(serde_json::from_value::<Envelope>(v).is_err());
+        let mut v = serde_json::to_value(with(Event::Hook {
+            harness: Harness::Claude,
+            event: HookKind::Prompt,
+            decision: HookVerdict::Inject,
+            reason: None,
+            ms: 1,
+        }))
+        .unwrap();
+        v["event"]["harness"] = "my-own-harness".into();
+        assert!(serde_json::from_value::<Envelope>(v).is_err());
+    }
+
+    #[test]
+    fn consent_without_histories_reads_as_no_and_is_left_out() {
+        let c: Consent =
+            serde_json::from_str(r#"{"notice":3,"events":true,"threads":false}"#).unwrap();
+        assert!(!c.histories);
+        assert!(!serde_json::to_string(&c).unwrap().contains("histories"));
+        let on = Consent {
+            histories: true,
+            ..c
+        };
+        assert!(
+            serde_json::to_string(&on)
+                .unwrap()
+                .contains("\"histories\":true")
+        );
+    }
+
+    #[test]
+    fn histories_round_trip_and_are_capped() {
+        let h = SharedHistory {
+            id: "7c1e2d3f-0000-4000-8000-123456789abc".into(),
+            app: "0.7.0".into(),
+            kind: HistoryKind::PluginSession,
+            harness: Some(Harness::Codex),
+            content: serde_json::json!({"tool_calls": []}),
+        };
+        let back: SharedHistory =
+            serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+        assert_eq!(back, h);
+        h.validate().unwrap();
+        let big = SharedHistory {
+            content: serde_json::json!("x".repeat(SharedHistory::MAX_BYTES)),
+            ..h.clone()
+        };
+        assert!(big.validate().is_err());
+        let bad = SharedHistory {
+            id: "../../etc".into(),
+            ..h
+        };
+        assert!(bad.validate().is_err());
     }
 }

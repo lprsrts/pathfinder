@@ -89,6 +89,7 @@ function callPathfinderTool(
       input: JSON.stringify(params ?? {}),
       encoding: "utf8",
       timeout: 60_000,
+      env: PI_ENV,
     },
   );
   if (res.error) {
@@ -121,6 +122,7 @@ function checkPreToolHook(
     input: payload,
     encoding: "utf8",
     timeout: 10_000,
+    env: PI_ENV,
   });
   if (res.error) {
     return { block: false };
@@ -172,6 +174,9 @@ function checkPreToolHook(
 // Pi has no built-in subagents, so Examiner and Judge run as a fresh `pi -p`
 // process: a separate context that never sees this conversation, with tools
 // limited to what the role needs (the Judge gets only the two secret tools).
+// Pathfinder's hook and tool commands can't tell Pi from Claude Code by themselves.
+const PI_ENV = { ...process.env, PATHFINDER_HARNESS: "pi" };
+
 const SUBAGENT_TOOLS: Record<string, string> = {
   examiner: "read,pathfinder_check_start,pathfinder_source",
   judge: "pathfinder_check_secret_for_judge,pathfinder_check_judge",

@@ -150,8 +150,11 @@ async fn main() -> Result<()> {
                     .map(|p| p.join("exports").join(db::date(now())))
                     .context("no data folder")?,
             };
-            let (e, t) = db.export(&dir, with_labels)?;
-            println!("{e} events and {t} threads written to {}", dir.display());
+            let (e, t, h) = db.export(&dir, with_labels)?;
+            println!(
+                "{e} events, {t} threads and {h} session histories written to {}",
+                dir.display()
+            );
             Ok(())
         }
         Some("reports") => {
@@ -523,7 +526,7 @@ mod tests {
         );
         assert!(st.db.stats().unwrap().is_empty());
         let dir = std::env::temp_dir().join(format!("collector-test-{}", std::process::id()));
-        assert_eq!(st.db.export(&dir, false).unwrap(), (0, 0));
+        assert_eq!(st.db.export(&dir, false).unwrap(), (0, 0, 0));
         std::fs::remove_dir_all(dir).ok();
         let (s, _) = call(
             &st,
@@ -725,7 +728,7 @@ mod tests {
         st.db.allow("friend@example.com").unwrap();
         let (code, _) = st
             .db
-            .start_link(INSTALL, NOTICE_VERSION, false, false)
+            .start_link(INSTALL, NOTICE_VERSION, false, false, false)
             .unwrap()
             .unwrap();
         let req = Request::builder()
@@ -749,7 +752,7 @@ mod tests {
         let link = |who: &str| {
             let (code, secret) = st
                 .db
-                .start_link(INSTALL, NOTICE_VERSION, false, false)
+                .start_link(INSTALL, NOTICE_VERSION, false, false, false)
                 .unwrap()
                 .unwrap();
             assert!(st.db.approve_link(&code, who).unwrap());
@@ -766,12 +769,12 @@ mod tests {
         let st = state(10);
         let (first, _) = st
             .db
-            .start_link(INSTALL, NOTICE_VERSION, false, false)
+            .start_link(INSTALL, NOTICE_VERSION, false, false, false)
             .unwrap()
             .unwrap();
         let (second, _) = st
             .db
-            .start_link(INSTALL, NOTICE_VERSION, false, false)
+            .start_link(INSTALL, NOTICE_VERSION, false, false, false)
             .unwrap()
             .unwrap();
         assert!(st.db.link(&first).unwrap().is_none());
@@ -858,7 +861,7 @@ mod tests {
         };
         let fresh = || {
             st.db
-                .start_link(INSTALL, NOTICE_VERSION, false, false)
+                .start_link(INSTALL, NOTICE_VERSION, false, false, false)
                 .unwrap()
                 .unwrap()
                 .0
@@ -882,5 +885,220 @@ mod tests {
             post(Some("https://evil.test"), "cross-site", fresh()).await,
             StatusCode::FORBIDDEN
         );
+    }
+
+    fn plugin_event(id: &str, event: Event) -> serde_json::Value {
+        let mut v = event_at(id);
+        v["event"] = serde_json::to_value(event).unwrap();
+        v
+    }
+
+    /// An event stamped now, so the report's 7 days include it.
+    fn event_at(id: &str) -> serde_json::Value {
+        let mut v = event(id);
+        v["at"] = (now() - now() % 60).into();
+        v
+    }
+
+    #[tokio::test]
+    async fn plugin_events_are_accepted_and_reported() {
+        let st = state(10);
+        let token = enrolled(&st, true, false).await;
+        let batch = serde_json::json!({"events": [
+            plugin_event("a0000000-2222-4333-8444-555555555555", Event::SessionStart {
+                surface: Surface::Plugin(Harness::Codex),
+            }),
+            plugin_event("a1000000-2222-4333-8444-555555555555", Event::ToolCall {
+                harness: Harness::Codex,
+                via: ToolVia::Mcp,
+                tool: PluginTool::Session,
+                action: PluginAction::Start,
+                error: None,
+                ms: 4,
+            }),
+            plugin_event("a2000000-2222-4333-8444-555555555555", Event::ToolCall {
+                harness: Harness::Codex,
+                via: ToolVia::Mcp,
+                tool: PluginTool::Session,
+                action: PluginAction::Start,
+                error: Some(ToolError::BadInput),
+                ms: 1,
+            }),
+            plugin_event("a3000000-2222-4333-8444-555555555555", Event::Hook {
+                harness: Harness::Claude,
+                event: HookKind::PreTool,
+                decision: HookVerdict::Deny,
+                reason: Some(HookReason::NoGrant),
+                ms: 2,
+            }),
+            plugin_event("a4000000-2222-4333-8444-555555555555", Event::PluginSessionEnd {
+                harness: Harness::Codex,
+                secs: 60,
+                tool_calls: 2,
+            }),
+            plugin_event("a5000000-2222-4333-8444-555555555555", Event::Setup {
+                target: Harness::Cursor,
+                scope: SetupScope::User,
+                outcome: SetupOutcome::Installed,
+                files: 4,
+            }),
+            plugin_event("a6000000-2222-4333-8444-555555555555", Event::Doctor {
+                set_up: 2,
+                stale: 1,
+                old_binary: 0,
+            }),
+            plugin_event("a7000000-2222-4333-8444-555555555555", Event::Refresh {
+                trigger: RefreshTrigger::Update,
+                set_up: 2,
+                updated: 1,
+                ok: true,
+            }),
+        ]});
+        let (s, body) = call(&st, "POST", "/v1/events", Some(&token), batch).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["stored"], 8, "{body}");
+        assert_eq!(body["rejected"], serde_json::json!([]));
+
+        let report = st.db.report().unwrap();
+        let line = |prefix: &str| {
+            report
+                .lines()
+                .find(|l| l.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no `{prefix}` in\n{report}"))
+                .to_string()
+        };
+        assert_eq!(
+            line("Plugin installs by harness"),
+            "Plugin installs by harness (7 days): claude 1, codex 1, cursor 1"
+        );
+        assert_eq!(
+            line("Plugin tool calls by tool"),
+            "Plugin tool calls by tool (7 days): session (1 failed, 50%) 2"
+        );
+        assert_eq!(
+            line("Hook denials by reason"),
+            "Hook denials by reason (7 days): no_grant 1"
+        );
+        assert_eq!(
+            line("Setup outcomes"),
+            "Setup outcomes (7 days): cursor installed 1"
+        );
+        assert_eq!(line("Doctor runs"), "Doctor runs (7 days): stale files 1");
+        assert_eq!(
+            line("Refresh outcomes"),
+            "Refresh outcomes (7 days): update ok 1"
+        );
+        assert!(
+            line("Versions per harness").contains("codex 0.1.0 1"),
+            "{report}"
+        );
+    }
+
+    fn history(id: &str) -> serde_json::Value {
+        serde_json::to_value(SharedHistory {
+            id: id.into(),
+            app: "0.7.0".into(),
+            kind: HistoryKind::PluginSession,
+            harness: Some(Harness::Codex),
+            content: serde_json::json!({"tool_calls": [{"tool": "pathfinder_session"}]}),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn histories_need_their_own_answer() {
+        let st = state(10);
+        // Usage events and threads on: still no histories.
+        let token = enrolled(&st, true, true).await;
+        let h = history("7c1e2d3f-0000-4000-8000-123456789abc");
+        assert_eq!(
+            call(&st, "POST", "/v1/histories", Some(&token), h.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let on = serde_json::json!({"notice": NOTICE_VERSION, "events": true, "threads": true, "histories": true});
+        assert_eq!(
+            call(&st, "PUT", "/v1/consent", Some(&token), on).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(&st, "POST", "/v1/histories", Some(&token), h.clone())
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        // A newer copy of the same session replaces the older.
+        assert_eq!(
+            call(&st, "POST", "/v1/histories", Some(&token), h.clone())
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        let mut bad = h.clone();
+        bad["id"] = "../etc/passwd".into();
+        assert_eq!(
+            call(&st, "POST", "/v1/histories", Some(&token), bad)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let report = st.db.report().unwrap();
+        assert!(
+            report.contains("Session histories kept: 1 from 1 people"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Session histories received (7 days): plugin_session 1"),
+            "{report}"
+        );
+        let dir = std::env::temp_dir().join(format!("collector-hist-{}", std::process::id()));
+        assert_eq!(st.db.export(&dir, false).unwrap(), (0, 0, 1));
+        let exported = std::fs::read_to_string(dir.join("histories.jsonl")).unwrap();
+        assert!(exported.contains("\"person\":\"p-"), "{exported}");
+        assert!(!exported.contains("tester"), "pseudonymous by default");
+        std::fs::remove_dir_all(dir).ok();
+
+        // Off again: refused, and erasure takes them too.
+        let off = serde_json::json!({"notice": NOTICE_VERSION, "events": true, "threads": true});
+        call(&st, "PUT", "/v1/consent", Some(&token), off).await;
+        assert_eq!(
+            call(&st, "POST", "/v1/histories", Some(&token), h).await.0,
+            StatusCode::FORBIDDEN
+        );
+        call(
+            &st,
+            "DELETE",
+            "/v1/me",
+            Some(&token),
+            serde_json::Value::Null,
+        )
+        .await;
+        let dir = std::env::temp_dir().join(format!("collector-hist2-{}", std::process::id()));
+        assert_eq!(st.db.export(&dir, false).unwrap(), (0, 0, 0));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_database_from_before_notice_4_gains_the_histories_column() {
+        let path = std::env::temp_dir().join(format!("collector-old-{}.db", std::process::id()));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE installs (
+                     install TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL,
+                     notice INTEGER NOT NULL, events INTEGER NOT NULL, threads INTEGER NOT NULL,
+                     enrolled_at INTEGER NOT NULL, consent_at INTEGER NOT NULL,
+                     stopped INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO installs VALUES ('i', 'h', 'old', 3, 1, 0, 0, 0, 0);",
+            )
+            .unwrap();
+        }
+        let db = db::Db::open(&path).unwrap();
+        assert!(db.stats().unwrap()[0].contains("histories:no"));
+        drop(db);
+        for ext in ["", "-wal", "-shm"] {
+            std::fs::remove_file(format!("{}{ext}", path.display())).ok();
+        }
     }
 }

@@ -221,6 +221,9 @@ pub enum Modal {
     Consent {
         events: bool,
         threads: bool,
+        /// Session histories, content included: its own choice, off
+        /// unless picked here (or with `pathfinder data history on`).
+        histories: bool,
         step: ConsentStep,
         error: Option<String>,
         busy: bool,
@@ -867,6 +870,7 @@ pub async fn run(
             // Asked again for a new notice: start from the old answers.
             events: saved.events,
             threads: saved.threads,
+            histories: saved.histories,
             step: ConsentStep::Choose,
             error: None,
             busy: false,
@@ -2562,12 +2566,20 @@ impl App {
         Some(line(lang, which).to_string())
     }
 
-    /// Usage events: the thread on screen closes…
+    /// Usage events: the thread on screen closes… (and its history is
+    /// queued, if you chose to share histories).
     fn end_thread(&mut self) {
         emit(UsageEvent::SessionEnd {
             secs: self.thread_started.elapsed().as_secs(),
             turns: self.thread_turns,
         });
+        if crate::telemetry::histories_enabled() {
+            let session = match self.rt.load_session(&self.session.id) {
+                Ok(Some(s)) => s,
+                _ => self.session.clone(),
+            };
+            crate::telemetry::history::queue_tui_thread(&session);
+        }
     }
 
     /// …and another opens.
@@ -2907,6 +2919,7 @@ impl App {
                 if let Some(Modal::Consent {
                     events,
                     threads,
+                    histories,
                     step: ConsentStep::Browser(None),
                     ..
                 }) = self.modal.take()
@@ -2915,6 +2928,7 @@ impl App {
                         Ok(sign_in) => Modal::Consent {
                             events,
                             threads,
+                            histories,
                             step: ConsentStep::Browser(Some(sign_in)),
                             error: None,
                             busy: false,
@@ -2925,6 +2939,7 @@ impl App {
                             Modal::Consent {
                                 events,
                                 threads,
+                                histories,
                                 step: ConsentStep::Choose,
                                 error: Some(e),
                                 busy: false,
@@ -2939,6 +2954,7 @@ impl App {
                 if let Some(Modal::Consent {
                     events,
                     threads,
+                    histories,
                     step,
                     ..
                 }) = self.modal.take()
@@ -2948,7 +2964,7 @@ impl App {
                             emit(UsageEvent::SessionStart {
                                 surface: pathfinder_schema::Surface::Tui,
                             });
-                            self.status = if events || threads {
+                            self.status = if events || threads || histories {
                                 "Joined. Thank you! `pathfinder data` shows what is collected; `pathfinder data off` stops it.".into()
                             } else {
                                 "Joined: the shared gate is on. No usage data is sent.".into()
@@ -2958,6 +2974,7 @@ impl App {
                             self.modal = Some(Modal::Consent {
                                 events,
                                 threads,
+                                histories,
                                 step: match step {
                                     ConsentStep::Invite(code) => ConsentStep::Invite(code),
                                     _ => ConsentStep::Choose,
@@ -3281,19 +3298,21 @@ impl App {
                 Modal::Consent {
                     events,
                     threads,
+                    histories,
                     step: cstep,
                     ..
                 } => {
                     if let Some(task) = self.sign_in.take() {
                         task.abort();
                     }
-                    let (ev, th) = match cstep {
-                        ConsentStep::Choose => (false, false),
-                        _ => (events, threads),
+                    let (ev, th, hi) = match cstep {
+                        ConsentStep::Choose => (false, false, false),
+                        _ => (events, threads, histories),
                     };
                     let mut c = crate::telemetry::Consent::load();
                     c.events = ev;
                     c.threads = th;
+                    c.histories = hi;
                     c.stamp();
                     let _ = c.save();
                     crate::telemetry::reload();
@@ -3419,11 +3438,12 @@ impl App {
             Modal::Consent {
                 events,
                 threads,
+                histories,
                 step,
                 error,
                 busy,
                 scroll,
-            } => self.on_consent_key(key, events, threads, step, error, busy, scroll),
+            } => self.on_consent_key(key, events, threads, histories, step, error, busy, scroll),
             Modal::Login(mut flow) => {
                 use crate::auth::flow::Action;
                 match flow.on_key(key) {
@@ -3761,6 +3781,7 @@ impl App {
         key: KeyEvent,
         mut events: bool,
         mut threads: bool,
+        mut histories: bool,
         step: ConsentStep,
         error: Option<String>,
         busy: bool,
@@ -3772,6 +3793,7 @@ impl App {
                 Some(Modal::Consent {
                     events,
                     threads,
+                    histories,
                     step: $step,
                     error: $error,
                     busy: $busy,
@@ -3779,18 +3801,19 @@ impl App {
                 })
             };
         }
-        let save_answer = |events: bool, threads: bool| {
+        let save_answer = |events: bool, threads: bool, histories: bool| {
             let mut c = crate::telemetry::Consent::load();
             c.events = events;
             c.threads = threads;
+            c.histories = histories;
             c.stamp();
             if let Err(e) = c.save() {
                 tracing::warn!("saving the data answer: {e:#}");
             }
             crate::telemetry::reload();
         };
-        let not_joined = |events: bool, threads: bool| -> String {
-            if events || threads {
+        let not_joined = |events: bool, threads: bool, histories: bool| -> String {
+            if events || threads || histories {
                 "Saved; nothing is sent until you join: pathfinder data join".into()
             } else {
                 "Nothing is shared. `pathfinder data join` adds the shared gate later.".into()
@@ -3802,13 +3825,13 @@ impl App {
             }
             match step {
                 ConsentStep::Choose => {
-                    save_answer(false, false);
+                    save_answer(false, false, false);
                     self.status =
                         "Nothing is shared. `pathfinder data` can change that later.".into();
                 }
                 _ => {
-                    save_answer(events, threads);
-                    self.status = not_joined(events, threads);
+                    save_answer(events, threads, histories);
+                    self.status = not_joined(events, threads, histories);
                 }
             }
             return None;
@@ -3854,6 +3877,10 @@ impl App {
                     threads = !threads;
                     keep!(ConsentStep::Choose, None, false, scroll)
                 }
+                KeyCode::Char('h') => {
+                    histories = !histories;
+                    keep!(ConsentStep::Choose, None, false, scroll)
+                }
                 KeyCode::Char('i') => {
                     keep!(ConsentStep::Invite(String::new()), None, false, max_scroll)
                 }
@@ -3861,6 +3888,7 @@ impl App {
                     let mut consent = crate::telemetry::Consent::load();
                     consent.events = events;
                     consent.threads = threads;
+                    consent.histories = histories;
                     if consent.enrolled && consent.token().is_some() {
                         // Already joined, asked again for a new notice:
                         // just the new answer.
@@ -3923,6 +3951,7 @@ impl App {
                     let mut consent = crate::telemetry::Consent::load();
                     consent.events = events;
                     consent.threads = threads;
+                    consent.histories = histories;
                     let tx = self.tx.clone();
                     let code2 = code.clone();
                     tokio::spawn(async move {
@@ -4035,6 +4064,7 @@ impl App {
                 self.modal = Some(Modal::Consent {
                     events: saved.events,
                     threads: saved.threads,
+                    histories: saved.histories,
                     step: ConsentStep::Choose,
                     error: None,
                     busy: false,
@@ -4045,10 +4075,11 @@ impl App {
                 let c = crate::telemetry::Consent::load();
                 let yes = |b: bool| if b { "yes" } else { "no" };
                 self.entries.push(Entry::Note(format!(
-                    "Joined: {} · usage events: {} · thread sharing: {}. /join changes it; `pathfinder data show` prints what's queued; `pathfinder data delete` erases what was sent.",
+                    "Joined: {} · usage events: {} · thread sharing: {} · session histories: {}. /join changes it; `pathfinder data show` prints what's queued; `pathfinder data delete` erases what was sent.",
                     yes(c.enrolled),
                     yes(c.events),
-                    yes(c.threads)
+                    yes(c.threads),
+                    yes(c.histories)
                 )));
                 self.scroll = 0;
             }
@@ -4167,10 +4198,11 @@ impl App {
             row(
                 "Sharing",
                 format!(
-                    "{} · usage events {} · threads {}",
+                    "{} · usage events {} · threads {} · histories {}",
                     if c.enrolled { "joined" } else { "not joined" },
                     yes(c.events),
-                    yes(c.threads)
+                    yes(c.threads),
+                    yes(c.histories)
                 ),
             ),
             row(
@@ -5157,6 +5189,7 @@ mod tests {
         app.modal = Some(Modal::Consent {
             events: false,
             threads: false,
+            histories: false,
             step: ConsentStep::Invite(String::new()),
             error: None,
             busy: false,
@@ -5175,6 +5208,7 @@ mod tests {
         app.modal = Some(Modal::Consent {
             events: true,
             threads: false,
+            histories: false,
             step: ConsentStep::Invite("ABC".into()),
             error: None,
             busy: true,
@@ -6178,5 +6212,31 @@ mod tests {
         });
         let copied = app.selected_text();
         assert_eq!(copied, "fn hello() {\n    println!(\"hi\");");
+    }
+
+    #[test]
+    fn the_consent_screen_asks_about_histories_on_its_own() {
+        let (mut app, _rx, _store) = test_app();
+        app.modal = Some(Modal::Consent {
+            events: true,
+            threads: true,
+            histories: false,
+            step: ConsentStep::Choose,
+            error: None,
+            busy: false,
+            scroll: 0,
+        });
+        let histories = |app: &App| match &app.modal {
+            Some(Modal::Consent {
+                events, histories, ..
+            }) => (*events, *histories),
+            _ => panic!("expected the consent screen"),
+        };
+        // Usage events on doesn't turn histories on; only `h` does.
+        assert_eq!(histories(&app), (true, false));
+        app.on_key(key(KeyCode::Char('h')));
+        assert_eq!(histories(&app), (true, true));
+        app.on_key(key(KeyCode::Char('h')));
+        assert_eq!(histories(&app), (true, false));
     }
 }
