@@ -387,11 +387,13 @@ mod tests {
 
         // A plugin session's history: the session, its tool calls with their
         // arguments, paths shortened and secrets redacted.
-        let id = crate::plugin_state::get(&store, &dir)
-            .unwrap()
-            .unwrap()
-            .session_id;
-        let args = json!({"action": "find", "query": format!("{}/notes.md", dir.display()), "api_key": "abc123secret"});
+        let session = crate::plugin_state::get(&store, &dir).unwrap().unwrap();
+        let id = session.session_id;
+        // The workspace as the session stores it (resolved: Windows' temp
+        // folder can come as an 8.3 short name like RUNNER~1), as an agent
+        // would pass it back.
+        let root = session.workspace_root;
+        let args = json!({"action": "find", "query": format!("{root}/notes.md"), "api_key": "abc123secret"});
         crate::telemetry::history::log_tool_call(
             &store,
             &id,
@@ -411,7 +413,7 @@ mod tests {
         assert_eq!(call["args"]["api_key"], "[redacted]");
         assert_eq!(call["args"]["query"], "./notes.md");
         assert!(!call["result"].to_string().contains("supersecretvalue"));
-        assert!(!h.content.to_string().contains(&dir.display().to_string()));
+        assert!(!h.content.to_string().contains(&root));
 
         std::fs::remove_dir_all(&dir).ok();
     }
