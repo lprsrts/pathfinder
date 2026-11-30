@@ -170,9 +170,10 @@ jobs:
       - name: Build a universal binary
         working-directory: app
         run: |
-          # Both targets explicitly, as scripts/release.sh does: a self-hosted Mac may use a rustup (Homebrew's)
-          # that installed only the native one.
+          # Both targets, and rustup's toolchain first on PATH, as scripts/release.sh does: a self-hosted Mac may
+          # have Homebrew's standalone Rust earlier on PATH, whose cargo has no cross targets.
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export PATH="$(dirname "$(rustup which rustc)"):$PATH"
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           mkdir -p ../pkg
