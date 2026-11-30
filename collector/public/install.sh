@@ -67,7 +67,7 @@ if [ -z "$path" ] || [ -z "$sha" ]; then
     exit 1
 fi
 
-echo "Downloading Pathfinder $version…"
+echo "Downloading Pathfinder ${version}…"
 curl -fsSL "$BASE/releases/$path" -o "$tmp/release.tar.gz" 2>/dev/null ||
     curl -fsSL "$MIRROR/download/v$version/$(basename "$path")" -o "$tmp/release.tar.gz"
 if command -v shasum >/dev/null 2>&1; then
