@@ -1,30 +1,32 @@
 import { spawnSync } from "node:child_process";
 
-interface OpenCodePluginContext {
-  directory?: string;
-  worktree?: string;
-}
-
-interface ToolBeforeInput {
+// OpenCode 2.x plugin API (`export default { id, setup }`), only the parts used here.
+interface ToolEvent {
   tool: string;
   sessionID?: string;
-  callID?: string;
+  input?: Record<string, unknown>;
+  result?: { content?: Array<{ type: string; text?: string }> };
 }
 
-interface ToolBeforeOutput {
-  args?: Record<string, unknown>;
+interface PromptEvent {
+  sessionID: string;
+  prompt?: { text?: string };
 }
 
-interface ToolAfterInput {
-  tool: string;
-  sessionID?: string;
-  callID?: string;
+interface ContextEvent {
+  sessionID: string;
+  messages: Array<{ role: string; content?: unknown }>;
 }
 
-interface ToolAfterOutput {
-  title?: string;
-  output?: string;
-  metadata?: Record<string, unknown>;
+interface PluginContext {
+  location?: { directory?: string };
+  session: {
+    hook(name: "prompt", fn: (e: PromptEvent) => void): unknown;
+    hook(name: "context", fn: (e: ContextEvent) => void): unknown;
+  };
+  tool: {
+    hook(name: "execute.before" | "execute.after", fn: (e: ToolEvent) => void): unknown;
+  };
 }
 
 interface HookResult {
@@ -33,21 +35,15 @@ interface HookResult {
   additionalContext?: string;
 }
 
-function runPathfinderHook(
-  event: "PreToolUse" | "PostToolUse",
-  cwd: string,
-  toolName: string,
-  toolInput: Record<string, unknown>,
-): HookResult {
-  const payload = JSON.stringify({
-    cwd,
-    hook_event_name: event,
-    tool_name: toolName,
-    tool_input: toolInput,
-  });
+type HookEventName = "PreToolUse" | "PostToolUse" | "UserPromptSubmit";
 
+function runPathfinderHook(
+  event: HookEventName,
+  cwd: string,
+  fields: Record<string, unknown>,
+): HookResult {
   const res = spawnSync("pathfinder", ["hook", "claude", "--event", event], {
-    input: payload,
+    input: JSON.stringify({ cwd, hook_event_name: event, ...fields }),
     encoding: "utf8",
     timeout: 10_000,
   });
@@ -102,61 +98,74 @@ function runPathfinderHook(
 }
 
 function isPathfinderTool(toolName: string): boolean {
-  return (
-    toolName.startsWith("pathfinder_") ||
-    toolName.includes("pathfinder_") ||
-    toolName.startsWith("mcp__pathfinder__")
-  );
+  return toolName.startsWith("pathfinder_") || toolName.includes("pathfinder_");
 }
 
 /**
- * OpenCode plugin for Pathfinder.
+ * OpenCode plugin for Pathfinder (OpenCode 2.x).
  *
- * Completely dormant during normal work (zero overhead when no Pathfinder
- * session is active for the workspace). When a Pathfinder session is active,
- * blocks unauthorized workspace edits and Pathfinder DB access until the user
- * authorizes `/handoff` or `/delegate`.
+ * Dormant outside a Pathfinder session: `pathfinder hook` returns nothing
+ * unless the workspace has an active session. During one it
+ * - blocks workspace edits without a `/handoff` or `/delegate` grant, and
+ *   access to Pathfinder's database and config,
+ * - adds the per-message Pathfinder rules (sources only unless `/tell`, open
+ *   checks with an Examiner, keep secrets) to the model's view of the user's
+ *   latest message, as Claude Code and Codex get from their prompt hook. The
+ *   note is added to each model request only; the saved message is unchanged.
  */
-export const PathfinderPlugin = async (ctx: OpenCodePluginContext = {}) => {
-  const workspaceDir = ctx.worktree || ctx.directory || process.cwd();
+const notes = new Map<string, string>();
 
-  return {
-    "tool.execute.before": async (
-      input: ToolBeforeInput,
-      output: ToolBeforeOutput,
-    ) => {
-      if (isPathfinderTool(input.tool)) {
+export default {
+  id: "pathfinder",
+  setup(ctx: PluginContext) {
+    const cwd = () => ctx.location?.directory || process.cwd();
+
+    ctx.session.hook("prompt", (e) => {
+      const verdict = runPathfinderHook("UserPromptSubmit", cwd(), {
+        prompt: e.prompt?.text ?? "",
+      });
+      if (verdict.additionalContext) {
+        notes.set(e.sessionID, verdict.additionalContext);
+      } else {
+        notes.delete(e.sessionID);
+      }
+    });
+
+    ctx.session.hook("context", (e) => {
+      const note = notes.get(e.sessionID);
+      if (!note) {
         return;
       }
-      const verdict = runPathfinderHook(
-        "PreToolUse",
-        workspaceDir,
-        input.tool,
-        output.args ?? {},
-      );
+      const last = [...e.messages].reverse().find((m) => m.role === "user");
+      if (last && Array.isArray(last.content)) {
+        last.content.push({ type: "text", text: `<pathfinder>\n${note}\n</pathfinder>` });
+      }
+    });
+
+    ctx.tool.hook("execute.before", (e) => {
+      if (isPathfinderTool(e.tool)) {
+        return;
+      }
+      const verdict = runPathfinderHook("PreToolUse", cwd(), {
+        tool_name: e.tool,
+        tool_input: e.input ?? {},
+      });
       if (!verdict.allow) {
         throw new Error(verdict.reason);
       }
-    },
+    });
 
-    "tool.execute.after": async (
-      input: ToolAfterInput,
-      output: ToolAfterOutput,
-    ) => {
-      if (isPathfinderTool(input.tool)) {
+    ctx.tool.hook("execute.after", (e) => {
+      if (isPathfinderTool(e.tool)) {
         return;
       }
-      const verdict = runPathfinderHook(
-        "PostToolUse",
-        workspaceDir,
-        input.tool,
-        {},
-      );
-      if (verdict.additionalContext && typeof output.output === "string") {
-        output.output = `${output.output}\n\n${verdict.additionalContext}`;
+      const verdict = runPathfinderHook("PostToolUse", cwd(), {
+        tool_name: e.tool,
+        tool_input: e.input ?? {},
+      });
+      if (verdict.additionalContext && Array.isArray(e.result?.content)) {
+        e.result.content.push({ type: "text", text: verdict.additionalContext });
       }
-    },
-  };
+    });
+  },
 };
-
-export default PathfinderPlugin;

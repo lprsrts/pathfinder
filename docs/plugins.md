@@ -79,7 +79,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
 - **Automated setup:** `pathfinder setup gemini`
 
 ### OpenCode (CLI & Desktop)
-- **Automated setup:** `pathfinder setup opencode` installs the skill and MCP server for OpenCode CLI and Desktop. For session-gated hooks, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` or `~/.config/opencode/plugins/` and restart OpenCode.
+- **Automated setup:** `pathfinder setup opencode` installs the skill, the MCP server, and the plugin (session-gated hooks and per-message rules) for OpenCode CLI and Desktop 2.x. Restart OpenCode afterwards.
 - **Manual:** Merge `plugins/opencode/opencode.json` into your `opencode.json`, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/` (or `~/.config/opencode/plugins/`), and install the skill (`npx skills add lprsrts/pathfinder`).
 
 ### Pi (`pi-coding-agent`)

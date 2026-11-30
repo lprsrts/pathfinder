@@ -2,6 +2,12 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## Unreleased
+
+- **The OpenCode plugin works again, and `pathfinder setup opencode` installs it.** OpenCode 2.x refused the plugin ("Plugin must export a default definition with an id and an effect or setup function"), so in OpenCode the edit guard and database protection never ran; the agent was only following the skill. The plugin is now written for OpenCode 2.x, and setup puts it in OpenCode's plugin folder instead of asking you to copy it. In a session with no grant, an edit is refused again.
+- **OpenCode gets the per-message rules too.** The plugin adds the same note to each message that Claude Code and Codex get from their prompt hook: sources only unless you say `/tell`, open checks with a fresh Examiner. The note reaches the model only, and your saved message stays as you wrote it. In the harness evals OpenCode explained the answer in its own words in 4 of 6 runs before, and in 1 of 8 after.
+- **The rules also say not to confirm or correct claims in a question.** The remaining leaks in the evals were replies that began "Mathematically, yes: a variance can't be below zero" before pointing to the sources.
+
 ## 0.6.0
 
 - **Pathfinder costs fewer tokens in other harnesses.** The 20 tools became 11: `pathfinder_session` (start, status, end), `pathfinder_map` (set, change, focus), `pathfinder_source` (find, open, verify, web), `pathfinder_report` (why, coverage) and `pathfinder_work_begin` (handoff, delegate) each replace several, and the check, gate, record and `pathfinder_work_finish` tools stay as they were. Descriptions are one line with what each tool returns, and each parameter has one name. A session can now open, map its goal and focus the first part in one call (`pathfinder_session` with `action: "start"` and `map`), where it took three; `map` set returns the active part's focus, and `source` open takes several files at once. The 20 names from 0.5 still work, as do their older parameter names, so existing skills and scripts keep running.

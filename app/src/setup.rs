@@ -869,6 +869,11 @@ fn setup_opencode(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
             env.cwd.join(".opencode").join("skills").join("pathfinder"),
         ),
     };
+    let plugin_path = skill_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(|base| base.join("plugins").join("pathfinder.ts"))
+        .context("OpenCode plugin directory")?;
 
     let mut actions = Vec::new();
     actions.push(update_json_file(&cfg_path, opts.dry_run, |root| {
@@ -894,13 +899,18 @@ fn setup_opencode(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
         opts.dry_run,
     )?);
 
+    actions.push(write_text_file(
+        &plugin_path,
+        OPENCODE_PLUGIN,
+        "OpenCode plugin (session-gated hooks and per-message rules)",
+        opts.uninstall,
+        opts.dry_run,
+    )?);
+
     let next_steps = if opts.uninstall {
-        vec!["Restart OpenCode to unload the Pathfinder MCP server.".into()]
+        vec!["Restart OpenCode to unload the Pathfinder MCP server and plugin.".into()]
     } else {
-        vec![
-            "Restart OpenCode; for session-gated tool hooks, copy `plugins/opencode/plugins/pathfinder.ts` into `.opencode/plugins/`."
-                .into(),
-        ]
+        vec!["Restart OpenCode to load the Pathfinder MCP server and plugin (OpenCode 2.x).".into()]
     };
     Ok(TargetReport {
         target: Target::OpenCode,
@@ -1313,6 +1323,55 @@ fn sync_skill_dir(
     })
 }
 
+/// The OpenCode 2.x plugin, shipped inside the binary so setup needs no checkout.
+const OPENCODE_PLUGIN: &str = include_str!("../../plugins/opencode/plugins/pathfinder.ts");
+
+/// Write `content` to `path` (or remove it on uninstall), leaving an identical file alone.
+fn write_text_file(
+    path: &Path,
+    content: &str,
+    label: &str,
+    uninstall: bool,
+    dry_run: bool,
+) -> Result<FileAction> {
+    if uninstall {
+        if !path.is_file() {
+            return Ok(FileAction {
+                kind: ActionKind::Unchanged,
+                path: path.to_path_buf(),
+                detail: format!("{label} not present"),
+            });
+        }
+        if !dry_run {
+            fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+        }
+        return Ok(FileAction {
+            kind: ActionKind::Remove,
+            path: path.to_path_buf(),
+            detail: format!("removed {label}"),
+        });
+    }
+    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(FileAction {
+            kind: ActionKind::Unchanged,
+            path: path.to_path_buf(),
+            detail: format!("{label} (already up to date)"),
+        });
+    }
+    if !dry_run {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create directory {}", parent.display()))?;
+        }
+        fs::write(path, content).with_context(|| format!("write {}", path.display()))?;
+    }
+    Ok(FileAction {
+        kind: ActionKind::Write,
+        path: path.to_path_buf(),
+        detail: label.into(),
+    })
+}
+
 fn remove_dir_if_exists(dir: &Path, label: &str, dry_run: bool) -> Result<FileAction> {
     if !dir.exists() {
         return Ok(FileAction {
@@ -1578,6 +1637,35 @@ mod tests {
         assert!(rendered.contains("[dry-run]"));
         assert!(rendered.contains("would write"));
         assert_eq!(fs::read_dir(&fx.env.home).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn opencode_setup_installs_the_plugin_and_uninstall_removes_it() {
+        let fx = SetupFixture::new();
+        let mut opts = SetupOptions {
+            target: Target::OpenCode,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: false,
+        };
+        execute(&fx.env, &opts).unwrap();
+        let plugin = fx.env.home.join(".config/opencode/plugins/pathfinder.ts");
+        let text = fs::read_to_string(&plugin).unwrap();
+        assert_eq!(text, OPENCODE_PLUGIN);
+        // OpenCode 2.x only loads a default export with an id and a setup function.
+        assert!(text.contains("export default {") && text.contains("id: \"pathfinder\""));
+        assert!(text.contains("setup(ctx"));
+        let again = execute(&fx.env, &opts).unwrap();
+        assert!(
+            again[0]
+                .actions
+                .iter()
+                .any(|a| a.path == plugin && matches!(a.kind, ActionKind::Unchanged))
+        );
+
+        opts.uninstall = true;
+        execute(&fx.env, &opts).unwrap();
+        assert!(!plugin.exists());
     }
 
     #[test]

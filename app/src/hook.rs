@@ -709,7 +709,7 @@ fn evaluate_user_prompt(parsed: &ParsedPayload, session: &ActivePluginSession) -
             // harness evals are answering in their own words and grading the
             // user's explanation themselves instead of opening a check.
             c if !c.starts_with('/') && !session.has_active_secret => notes.push(
-                "Pathfinder session: answer questions only with source pointers and verbatim quotes (`pathfinder_source`), not in your own words, unless the user says /tell. If the user asks to be checked, open a check with a fresh Examiner subagent; never grade their explanation yourself."
+                "Pathfinder session: answer questions only with source pointers and verbatim quotes (`pathfinder_source`), not in your own words, and without confirming or correcting claims in the question, unless the user says /tell. If the user asks to be checked, open a check with a fresh Examiner subagent; never grade their explanation yourself."
                     .into(),
             ),
             _ => {}

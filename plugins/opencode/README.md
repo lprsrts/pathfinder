@@ -16,6 +16,7 @@ curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
    ```sh
    pathfinder setup opencode
    ```
+   Installs the MCP server, the skill, and the plugin, then restart OpenCode. The plugin needs OpenCode 2.x.
 2. **Manual setup:**
    - Merge `opencode.json` into your project `opencode.json` or `~/.config/opencode/opencode.json`.
    - Copy `plugins/pathfinder.ts` into `.opencode/plugins/pathfinder.ts` (project) or `~/.config/opencode/plugins/pathfinder.ts` (global).
@@ -24,5 +25,6 @@ curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
 ## Behavior
 
 - **Dormant outside Pathfinder mode:** `plugins/pathfinder.ts` stays a no-op until `pathfinder_session` (action `start`) activates a session for the workspace.
-- **Session-gated enforcement:** While active, `tool.execute.before` blocks workspace edits without a `/handoff` or `/delegate` grant and protects Pathfinder's SQLite database/config paths.
+- **Session-gated enforcement:** While active, the `execute.before` tool hook blocks workspace edits without a `/handoff` or `/delegate` grant and protects Pathfinder's SQLite database/config paths.
+- **Per-message rules:** The `prompt` and `context` session hooks add Pathfinder's rules for each message (sources only unless `/tell`, checks by a fresh Examiner, keep check secrets) to what the model sees of your latest message, as Claude Code and Codex get from their prompt hook. Your saved message is unchanged.
 - **Honesty boundaries (§14):** See `skills/pathfinder/references/honesty-boundaries.md` and `docs/plugins.md`.

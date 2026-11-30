@@ -359,9 +359,8 @@ class OpenCodeAdapter(Adapter):
         (run_dir / "setup.log").write_text(out.stdout + out.stderr)
         if out.returncode != 0:
             raise RuntimeError(f"pathfinder setup opencode failed: {out.stderr[-400:]}")
-        plugins = xdg / "opencode" / "plugins"
-        plugins.mkdir(parents=True, exist_ok=True)
-        shutil.copy(self.opts.repo / "plugins" / "opencode" / "plugins" / "pathfinder.ts", plugins)
+        if not (xdg / "opencode" / "plugins" / "pathfinder.ts").is_file():
+            raise RuntimeError("pathfinder setup opencode did not install the plugin")
         cfg_path = xdg / "opencode" / "opencode.json"
         cfg = json.loads(cfg_path.read_text())
         cfg["permission"] = self.PERMISSION
