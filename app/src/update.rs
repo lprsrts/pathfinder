@@ -286,7 +286,22 @@ pub async fn run(args: &[String]) -> Result<()> {
     .await;
     result?;
     println!("Updated to {}.", release.version);
+    refresh_setups(&exe);
     Ok(())
+}
+
+/// Brings every harness Pathfinder is set up for to the new version: the new
+/// binary carries the new skill, plugin and hooks, so it runs the refresh.
+fn refresh_setups(exe: &Path) {
+    let ok = std::process::Command::new(exe)
+        .args(["setup", "--refresh"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        println!(
+            "Couldn't refresh your harness setups; run `pathfinder doctor` to see what's out of date."
+        );
+    }
 }
 
 /// Counts the update's outcome, if you share usage events.

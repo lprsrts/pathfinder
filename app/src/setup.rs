@@ -21,78 +21,24 @@ use crate::paths;
 
 const SETUP_USAGE: &str = "Usage:
   pathfinder setup <claude|claude-desktop|antigravity|codex|gemini|cursor|opencode|pi|all> \\
-                   [--scope user|project] [--uninstall] [--dry-run]";
+                   [--scope user|project] [--uninstall] [--dry-run]
+  pathfinder setup --refresh [--dry-run]
+                   Bring every harness already set up (user scope) up to this version";
 
-/// Minimal self-contained fallback `SKILL.md` used when `pathfinder setup` runs
-/// from a standalone binary install without a local checkout of `skills/pathfinder/`.
-const FALLBACK_SKILL_MD: &str = r#"---
-name: pathfinder
-description: >-
-  Work through code, papers, documents, study, or analysis with Pathfinder so
-  you understand each part before handing edits to the agent. Use when the user
-  invokes /pathfinder or asks for Pathfinder mode, understanding checks,
-  verified source quotes, or provenance-tracked handoffs.
----
-
-# Pathfinder
-
-Pathfinder makes sure you understand a task before an AI agent edits your files.
-Keep turns brief, plain-language, and free of tutor cheerleading.
-
-## Session Lifecycle
-
-1. Start Pathfinder mode for this workspace with `pathfinder_session_start`.
-   This activates Pathfinder's session-gated hooks, runs Examiner/Judge in
-   `host_subagent` mode (zero API keys needed in Pathfinder), and reports
-   whether an optional decision model is configured for upgraded gating.
-2. End Pathfinder mode with `pathfinder_session_end` to restore normal coding
-   and view the final `/why` and coverage record.
-
-## Core Discipline
-
-- **Map first**: Use `pathfinder_map_set` and `pathfinder_map_change` to track
-  work parts and concepts, and `pathfinder_part_focus` to pick the active part.
-- **Sources, not answers**: Answer questions by locating verified passages with
-  `pathfinder_source_find`, `pathfinder_source_open`,
-  `pathfinder_source_verify_quotes`, and `pathfinder_web_search`. Give direct
-  answers only on explicit `/tell`, and call
-  `pathfinder_record_event(kind="told")` BEFORE answering.
-- **Honest understanding checks (`host_subagent` mode)**: Never mark a concept
-  understood yourself. Spawn a fresh isolated Examiner subagent (using the host
-  harness's own model) that submits `{candidate, key_reason, flawed}` to
-  `pathfinder_check_start(subagent=true)` and returns only `{secret_id,
-  candidate_text}` so the answer key never enters the main conversation. Once
-  the user states their verdict, spawn a fresh tool-restricted Judge subagent
-  that fetches the secret via `pathfinder_check_secret_for_judge(secret_id)` and
-  records the verdict via `pathfinder_check_judge(subagent=true)`. `/undo` maps
-  to `pathfinder_record_event(kind="retract_claim")` and retracts claims
-  only—never verdicts, reviews, handoffs, delegations, or shown `/tell` answers.
-- **Active-secret gate**: While a judgment is waiting, call
-  `pathfinder_gate_check` before replying to follow-ups and never hint or
-  evaluate the waiting candidate in chat. Deterministic `precheck_hit` always
-  runs; an optional decision-model key (TypeSafe Jev, OpenAI Decisions, Gemini
-  Decision 1) upgrades leak/info-gain scoring and hunk tagging.
-- **Gated edits & provenance**: Before editing workspace files, call
-  `pathfinder_handoff_begin` (requires proven understanding) or
-  `pathfinder_delegate_begin` (explicitly recorded as delegated). For
-  `/delegate`, call `pathfinder_work_finish` (`delegated`) right after edits;
-  for `/handoff`, show the diff/changes to the user and wait for explicit
-  `/approve` or `/object` before calling `pathfinder_work_finish` (never
-  self-approve). Use `pathfinder_why` and `pathfinder_coverage` to inspect the
-  honest record verbatim.
-- **Honesty boundaries (§14)**: Inside a host agent harness, unbuffered host
-  streaming cannot be pre-display gated during judgments, and checked review
-  (planted-flaw stealth) defaults off when the host agent edits files.
-
-## Harnesses Without MCP
-
-Invoke the same tools over stdio JSON using the CLI:
-
-```sh
-echo '{}' | pathfinder tool pathfinder_session_start --stdin
-pathfinder tool --list
-```
-"#;
+/// The canonical skill (`skills/pathfinder/`), built into the binary so a
+/// standalone install sets up the same skill as a checkout, at this version.
+/// `embedded_skill_lists_every_file` keeps this list in step with the folder.
+const EMBEDDED_SKILL: &[(&str, &str)] = &[
+    ("SKILL.md", include_str!("../../skills/pathfinder/SKILL.md")),
+    (
+        "references/protocol.md",
+        include_str!("../../skills/pathfinder/references/protocol.md"),
+    ),
+    (
+        "references/honesty-boundaries.md",
+        include_str!("../../skills/pathfinder/references/honesty-boundaries.md"),
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -123,7 +69,7 @@ impl Target {
         }
     }
 
-    fn expand(self) -> Vec<Target> {
+    pub fn expand(self) -> Vec<Target> {
         match self {
             Self::All => vec![
                 Self::Claude,
@@ -246,11 +192,84 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("{SETUP_USAGE}");
         return Ok(());
     }
-    let opts = parse_args(args)?;
     let env = SetupEnv::detect()?;
+    if args.iter().any(|a| a == "--refresh") {
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        print!("{}", refresh(&env, dry_run)?);
+        return Ok(());
+    }
+    let opts = parse_args(args)?;
     let reports = execute(&env, &opts)?;
     print!("{}", render_reports(&reports, &opts));
     Ok(())
+}
+
+/// The harnesses Pathfinder is set up for at `scope`: those an uninstall would change.
+pub fn installed_targets(env: &SetupEnv, scope: Scope) -> Result<Vec<Target>> {
+    let mut out = Vec::new();
+    for target in Target::All.expand() {
+        let probe = SetupOptions {
+            target,
+            scope,
+            uninstall: true,
+            dry_run: true,
+        };
+        if execute(env, &probe)?
+            .iter()
+            .flat_map(|r| &r.actions)
+            .any(|a| a.kind != ActionKind::Unchanged)
+        {
+            out.push(target);
+        }
+    }
+    Ok(out)
+}
+
+/// The files a fresh `pathfinder setup <target>` would change: what is out of date.
+pub fn stale_files(env: &SetupEnv, target: Target, scope: Scope) -> Result<Vec<FileAction>> {
+    let probe = SetupOptions {
+        target,
+        scope,
+        uninstall: false,
+        dry_run: true,
+    };
+    Ok(execute(env, &probe)?
+        .into_iter()
+        .flat_map(|r| r.actions)
+        .filter(|a| a.kind == ActionKind::Write)
+        .collect())
+}
+
+/// `pathfinder setup --refresh`: re-run setup for every harness already set up
+/// at user scope, so its skill, plugin, hooks and MCP entry match this binary.
+/// `pathfinder update` runs it with the new binary.
+pub fn refresh(env: &SetupEnv, dry_run: bool) -> Result<String> {
+    let installed = installed_targets(env, Scope::User)?;
+    if installed.is_empty() {
+        return Ok(
+            "Pathfinder isn't set up for any harness yet (see `pathfinder setup --help`).\n".into(),
+        );
+    }
+    let mut out = String::new();
+    let mut changed = Vec::new();
+    for target in installed {
+        if stale_files(env, target, Scope::User)?.is_empty() {
+            continue;
+        }
+        let opts = SetupOptions {
+            target,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run,
+        };
+        let reports = execute(env, &opts)?;
+        out.push_str(&render_reports(&reports, &opts));
+        changed.push(target.label());
+    }
+    if changed.is_empty() {
+        out.push_str("Every harness Pathfinder is set up for is up to date.\n");
+    }
+    Ok(out)
 }
 
 fn parse_args(args: &[String]) -> Result<SetupOptions> {
@@ -1300,26 +1319,38 @@ fn sync_skill_dir(
         });
     }
 
-    // Fallback when running from a standalone binary without a repo checkout.
-    let skill_file = dest_dir.join("SKILL.md");
-    if skill_file.is_file() && fs::read_to_string(&skill_file).is_ok_and(|c| c == FALLBACK_SKILL_MD)
-    {
+    // A standalone binary without a checkout: the skill built into it.
+    let stale: Vec<&str> = EMBEDDED_SKILL
+        .iter()
+        .filter(|(rel, text)| fs::read_to_string(dest_dir.join(rel)).ok().as_deref() != Some(*text))
+        .map(|(rel, _)| *rel)
+        .collect();
+    if stale.is_empty() {
         return Ok(FileAction {
             kind: ActionKind::Unchanged,
-            path: skill_file,
+            path: dest_dir.to_path_buf(),
             detail: "built-in skill already up to date".into(),
         });
     }
     if !dry_run {
-        fs::create_dir_all(dest_dir)
-            .with_context(|| format!("create directory {}", dest_dir.display()))?;
-        fs::write(&skill_file, FALLBACK_SKILL_MD)
-            .with_context(|| format!("write {}", skill_file.display()))?;
+        for rel in &stale {
+            let path = dest_dir.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("create directory {}", parent.display()))?;
+            }
+            let text = EMBEDDED_SKILL
+                .iter()
+                .find(|(r, _)| r == rel)
+                .map(|(_, t)| *t);
+            fs::write(&path, text.unwrap_or_default())
+                .with_context(|| format!("write {}", path.display()))?;
+        }
     }
     Ok(FileAction {
         kind: ActionKind::Write,
-        path: skill_file,
-        detail: "installed built-in SKILL.md".into(),
+        path: dest_dir.to_path_buf(),
+        detail: format!("installed the built-in skill ({})", stale.join(", ")),
     })
 }
 
@@ -1637,6 +1668,117 @@ mod tests {
         assert!(rendered.contains("[dry-run]"));
         assert!(rendered.contains("would write"));
         assert_eq!(fs::read_dir(&fx.env.home).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn embedded_skill_lists_every_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/pathfinder");
+        let mut on_disk = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let rel = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    on_disk.push((rel, fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        on_disk.sort();
+        let mut embedded: Vec<(String, String)> = EMBEDDED_SKILL
+            .iter()
+            .map(|(r, t)| (r.to_string(), t.to_string()))
+            .collect();
+        embedded.sort();
+        assert_eq!(embedded, on_disk, "add new skill files to EMBEDDED_SKILL");
+    }
+
+    #[test]
+    fn standalone_setup_installs_the_built_in_skill_at_this_version() {
+        let mut fx = SetupFixture::new();
+        fx.env.skill_source = None;
+        let opts = SetupOptions {
+            target: Target::Codex,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: false,
+        };
+        execute(&fx.env, &opts).unwrap();
+        let skill = fx.env.home.join(".agents/skills/pathfinder");
+        for (rel, text) in EMBEDDED_SKILL {
+            assert_eq!(fs::read_to_string(skill.join(rel)).unwrap(), *text);
+        }
+        assert!(
+            fs::read_to_string(skill.join("SKILL.md"))
+                .unwrap()
+                .contains("pathfinder_session")
+        );
+        assert!(
+            stale_files(&fx.env, Target::Codex, Scope::User)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn refresh_updates_only_installed_harnesses_and_doctor_sees_stale_ones() {
+        let mut fx = SetupFixture::new();
+        fx.env.skill_source = None;
+        assert!(installed_targets(&fx.env, Scope::User).unwrap().is_empty());
+        let install = |t| SetupOptions {
+            target: t,
+            scope: Scope::User,
+            uninstall: false,
+            dry_run: false,
+        };
+        execute(&fx.env, &install(Target::Codex)).unwrap();
+        execute(&fx.env, &install(Target::OpenCode)).unwrap();
+        assert_eq!(
+            installed_targets(&fx.env, Scope::User).unwrap(),
+            vec![Target::Codex, Target::OpenCode]
+        );
+
+        // An older skill and plugin, as a previous version left them.
+        let skill = fx.env.home.join(".agents/skills/pathfinder/SKILL.md");
+        fs::write(&skill, "old skill: pathfinder_session_start").unwrap();
+        let plugin = fx.env.home.join(".config/opencode/plugins/pathfinder.ts");
+        fs::write(&plugin, "export const PathfinderPlugin = async () => ({})").unwrap();
+        assert_eq!(
+            stale_files(&fx.env, Target::Codex, Scope::User)
+                .unwrap()
+                .len(),
+            1
+        );
+        let report = crate::doctor::check(&fx.env).unwrap();
+        let fixes: Vec<&str> = report.findings.iter().map(|f| f.fix.as_str()).collect();
+        assert!(fixes.contains(&"pathfinder setup codex"), "{fixes:?}");
+        assert!(fixes.contains(&"pathfinder setup opencode"), "{fixes:?}");
+
+        let out = refresh(&fx.env, false).unwrap();
+        assert!(
+            out.contains("OpenAI Codex CLI") && out.contains("OpenCode"),
+            "{out}"
+        );
+        assert_eq!(fs::read_to_string(&skill).unwrap(), EMBEDDED_SKILL[0].1);
+        assert_eq!(fs::read_to_string(&plugin).unwrap(), OPENCODE_PLUGIN);
+        // Nothing new was set up, and a second refresh has nothing to do.
+        assert_eq!(installed_targets(&fx.env, Scope::User).unwrap().len(), 2);
+        assert!(refresh(&fx.env, false).unwrap().contains("up to date"));
+        let report = crate::doctor::check(&fx.env).unwrap();
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.what.contains("out of date")),
+            "{:?}",
+            report.findings
+        );
     }
 
     #[test]

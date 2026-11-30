@@ -2,6 +2,12 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## Unreleased
+
+- **`pathfinder update` keeps your harness setups current.** After installing a new version it re-runs setup for every harness Pathfinder is already set up for, so the skill, plugin, hooks and MCP entry match the new binary. Before, they stayed as the version that first set them up: a Codex app set up with 0.4.0 still read the 0.4.0 skill, with tool names 0.6 no longer lists. `pathfinder setup --refresh` does the same by hand.
+- **`pathfinder doctor` says what's out of date.** It lists the harnesses Pathfinder is set up for (user scope, and project scope in this folder), names each file that differs from your version with the `pathfinder setup` command that fixes it, warns when an older `pathfinder` earlier on your `PATH` would start instead of this one, and shows the database in use. It exits with an error when it finds a problem, so scripts can use it.
+- **Setup without a checkout installs the real skill.** `pathfinder setup` run from an installed binary wrote a short built-in `SKILL.md` that still named the 0.5 tools and left out the reference files. The binary now carries the full skill folder, so every install gets the same skill as the repository, at the binary's version.
+
 ## 0.6.2
 
 - **Formulas Unicode can't show well may use a `$$` block in host apps.** The skill asked for Unicode math only, which suits terminals (Claude Code, Codex, Gemini CLI, OpenCode and Pi show LaTeX raw) but leaves nested fractions, sums and matrices hard to read in the desktop apps that render math. Inline math stays Unicode, since inline `$…$` doesn't render reliably even in those apps; a formula that needs it may go in a `$$…$$` block on its own lines, which they render and a terminal still shows legibly.

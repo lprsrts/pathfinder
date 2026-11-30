@@ -23,6 +23,8 @@ Use Pathfinder from Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCod
 
 Setup defaults to user scope. Run `pathfinder setup --help` for project scope, dry runs, and removal. The binary includes a built-in skill for setups that install one. To install the full Agent Skill and its references separately, run `npx skills add lprsrts/pathfinder` after installing the binary.
 
+Run `pathfinder doctor` to check your setups. It lists each harness Pathfinder is set up for, says which of its files (skill, plugin, hooks, MCP entry) differ from your binary's version along with the `pathfinder setup` command that fixes them, warns if an older `pathfinder` comes first on your `PATH`, and names the database in use. `pathfinder update` brings every harness already set up (user scope) to the new version on its own; `pathfinder setup --refresh` does the same by hand.
+
 User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, and `APPDATA` (Windows) when set. For Claude Desktop, Antigravity IDE, and Cursor, it uses an absolute binary path so those apps can find Pathfinder without your shell’s `PATH`.
 
 ## How it works

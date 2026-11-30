@@ -36,6 +36,7 @@ Usage: pathfinder [command]
                               Send a bug report (you see it all first)
   pathfinder update [--check] Install the newest release
   pathfinder setup <harness>  Wire MCP, hooks, and skill for an AI harness
+  pathfinder doctor           Check that every harness set up has this version
   pathfinder paths            Where settings, data and logs are kept
   pathfinder help             This text
 
@@ -103,7 +104,7 @@ async fn main() -> std::process::ExitCode {
             };
         }
         "auth" | "data" | "bug" | "update" | "paths" | "models" | "coverage" | "eval" | "serve"
-        | "mcp" | "tool" | "setup" => {}
+        | "mcp" | "tool" | "setup" | "doctor" => {}
         other => {
             eprintln!("Unknown command `{other}`.\n\n{}", usage());
             return ExitCode::from(2);
@@ -230,6 +231,7 @@ async fn run(args: Vec<String>) -> Result<()> {
         Some("mcp") => cli::mcp(&args[1..]).await,
         Some("tool") => cli::tool(&args[1..]).await,
         Some("setup") => setup::run(&args[1..]),
+        Some("doctor") => doctor::run(&args[1..]),
         Some("eval") => {
             // Live suites run in a throwaway database; the record suites
             // read your real one.

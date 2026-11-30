@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod crash;
 pub mod decide;
+pub mod doctor;
 pub mod domain;
 pub mod engine;
 pub mod envvar;
