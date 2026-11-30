@@ -26,7 +26,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 ## 1. Session Lifecycle
 
-- **Start:** Call `pathfinder_session` with `action: "start"` when the user enters Pathfinder mode. If the goal is already clear, pass the map in the same call (`map`, see §2) so the session opens mapped and focused in one round trip. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
+- **Start:** Call `pathfinder_session` with `action: "start"` when the user enters Pathfinder mode. If the goal is already clear, pass the map in the same call (`map`, see §2) so the session opens mapped and focused in one round trip. The start result lists the workspace `files`: open the relevant ones with `pathfinder_source` `open` instead of searching first. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
 - **Status:** `pathfinder_session` with `action: "status"` when resuming or checking the active part, edit grant, or waiting secret.
 - **End:** `pathfinder_session` with `action: "end"` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 
@@ -55,7 +55,7 @@ Only passing a judged check counts as evidence (`pathfinder_record_event` intent
 ### Opening a check
 When the user summarizes a part or asks to be checked/examined:
 1. Optionally call `pathfinder_check_start` (with `part_id` and `summary`) to get the target concepts, open misconceptions, and Pathfinder's `should_be_flawed` coin flip.
-2. Spawn a **fresh, isolated Examiner subagent** using the Examiner prompt in [references/protocol.md](references/protocol.md). That subagent generates `{candidate, key_reason, flawed}`, submits it directly to `pathfinder_check_start` with `subagent: true`, and returns **only** `{secret_id, candidate_text}` to the main thread—never the key or reasoning.
+2. Spawn a **fresh, isolated Examiner subagent** using the Examiner prompt in [references/protocol.md](references/protocol.md). In a harness without subagents that offers `pathfinder_subagent` (Pi), call it with `role: "examiner"` and the prompt; if neither exists, tell the user checks need a harness with subagents instead of judging anything yourself. That subagent generates `{candidate, key_reason, flawed}`, submits it directly to `pathfinder_check_start` with `subagent: true`, and returns **only** `{secret_id, candidate_text}` to the main thread—never the key or reasoning.
 3. Show `candidate_text` verbatim and ask for the user's verdict and reason.
 
 ### Active-secret discipline
@@ -66,7 +66,7 @@ While a candidate/exam secret is waiting:
 
 ### Judging a verdict
 Confirm plain-language verdicts in one line before judging (a judged verdict is permanent). The confirmation restates the user's verdict and reason in their words, with no comment on whether they are right:
-- Spawn a **fresh, tool-restricted Judge subagent** (prompt in [references/protocol.md](references/protocol.md)). It fetches the hidden key with `pathfinder_check_secret_for_judge(secret_id)`, grades the user's verdict strictly against the key, records it via `pathfinder_check_judge(subagent=true, ...)` (retiring the secret atomically), and returns only `{is_judgment, pass, feedback}`. Relay `feedback` verbatim.
+- Spawn a **fresh, tool-restricted Judge subagent** (prompt in [references/protocol.md](references/protocol.md); in Pi, `pathfinder_subagent` with `role: "judge"`). It fetches the hidden key with `pathfinder_check_secret_for_judge(secret_id)`, grades the user's verdict strictly against the key, records it via `pathfinder_check_judge(subagent=true, ...)` (retiring the secret atomically), and returns only `{is_judgment, pass, feedback}`. Relay `feedback` verbatim.
 
 ## 5. Handoff, Delegate, and Provenance
 

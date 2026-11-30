@@ -1,6 +1,6 @@
 # Pathfinder Package for Pi
 
-Provides the Pathfinder Agent Skill (`skills/pathfinder/SKILL.md`) and a zero-dependency TypeScript Pi extension (`extensions/pathfinder.ts`) that registers all 11 Pathfinder tools natively via `pathfinder tool` (no external MCP client needed) plus session-gated edit and DB protection.
+Provides the Pathfinder Agent Skill (`skills/pathfinder/SKILL.md`) and a zero-dependency TypeScript Pi extension (`extensions/pathfinder.ts`) that registers all 11 Pathfinder tools natively via `pathfinder tool` (no external MCP client needed), session-gated edit and DB protection, and `pathfinder_subagent`, which runs understanding checks' Examiner and Judge as isolated `pi -p` processes.
 
 ## Prerequisites
 

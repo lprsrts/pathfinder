@@ -87,7 +87,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
   ```sh
   pi install ./plugins/pi
   ```
-  Registers all 11 Pathfinder tools natively via `pathfinder tool` (no MCP extension required) plus session-gated edit protection.
+  Registers all 11 Pathfinder tools natively via `pathfinder tool` (no MCP extension required), session-gated edit protection, and `pathfinder_subagent`, which runs the Examiner and Judge as isolated `pi -p` processes because Pi has no built-in subagents.
 - **Skill setup:** `pathfinder setup pi`, then `/reload` in Pi. Install the Pi package above for native tools and edit hooks.
 
 ## Starting and ending a session

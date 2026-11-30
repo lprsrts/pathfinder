@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 interface PiToolDefinition {
   name: string;
@@ -10,7 +11,7 @@ interface PiToolDefinition {
     params: Record<string, unknown>,
     signal?: AbortSignal,
     onUpdate?: unknown,
-    ctx?: { cwd?: string },
+    ctx?: { cwd?: string; model?: { provider?: string; id?: string } },
   ) => Promise<{
     content: Array<{ type: "text"; text: string }>;
     details?: Record<string, unknown>;
@@ -168,6 +169,67 @@ function checkPreToolHook(
  * extension required) and enforces session-gated edit/DB protection via
  * `pathfinder hook` while staying completely dormant outside Pathfinder mode.
  */
+// Pi has no built-in subagents, so Examiner and Judge run as a fresh `pi -p`
+// process: a separate context that never sees this conversation, with tools
+// limited to what the role needs (the Judge gets only the two secret tools).
+const SUBAGENT_TOOLS: Record<string, string> = {
+  examiner: "read,pathfinder_check_start,pathfinder_source",
+  judge: "pathfinder_check_secret_for_judge,pathfinder_check_judge",
+};
+
+function extensionPath(): string | undefined {
+  try {
+    return fileURLToPath(import.meta.url);
+  } catch {
+    return typeof __filename === "string" ? __filename : undefined;
+  }
+}
+
+function runSubagent(
+  role: string,
+  prompt: string,
+  cwd: string,
+  model?: { provider?: string; id?: string },
+): { text: string; isError: boolean } {
+  const tools = SUBAGENT_TOOLS[role];
+  const ext = extensionPath();
+  if (!tools || !ext) {
+    return { text: `Unknown role \`${role}\` (use examiner or judge), or extension path not found.`, isError: true };
+  }
+  const args = [
+    "-p", "--mode", "json", "--no-session",
+    "--no-extensions", "-e", ext,
+    "--no-skills", "--no-context-files", "--no-mcp",
+    "--tools", tools,
+  ];
+  if (model?.provider && model?.id) {
+    args.push("--model", `${model.provider}/${model.id}`);
+  }
+  args.push("--", prompt);
+  const res = spawnSync("pi", args, { cwd, encoding: "utf8", timeout: 240_000, maxBuffer: 32 * 1024 * 1024 });
+  if (res.error || res.status !== 0) {
+    return { text: `Subagent failed: ${res.error?.message ?? res.stderr?.trim() ?? `exit ${res.status}`}`, isError: true };
+  }
+  // Only the subagent's last reply goes back: never its tool results or reasoning.
+  let last = "";
+  for (const line of (res.stdout ?? "").split("\n")) {
+    try {
+      const m = JSON.parse(line);
+      if (m.type === "message_end" && m.message?.role === "assistant") {
+        const text = (m.message.content ?? [])
+          .filter((c: { type?: string }) => c.type === "text")
+          .map((c: { text?: string }) => c.text ?? "")
+          .join("")
+          .trim();
+        if (text) last = text;
+      }
+    } catch {
+      // not a JSON line
+    }
+  }
+  return { text: last || "Subagent returned no reply.", isError: !last };
+}
+
 export default function pathfinderExtension(pi: PiExtensionApi): void {
   const tools = discoverTools();
 
@@ -187,6 +249,26 @@ export default function pathfinderExtension(pi: PiExtensionApi): void {
       },
     });
   }
+
+  pi.registerTool({
+    name: "pathfinder_subagent",
+    label: "pathfinder_subagent",
+    description:
+      "Run the Examiner or Judge as a fresh, isolated Pi process (Pi has no built-in subagents). Pass the role's prompt from the Pathfinder skill. Returns only the subagent's final reply.",
+    parameters: {
+      type: "object",
+      required: ["role", "prompt"],
+      properties: {
+        role: { type: "string", enum: ["examiner", "judge"] },
+        prompt: { type: "string" },
+      },
+    },
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const cwd = ctx?.cwd || process.cwd();
+      const result = runSubagent(String(params.role ?? ""), String(params.prompt ?? ""), cwd, ctx?.model);
+      return { content: [{ type: "text", text: result.text }], isError: result.isError };
+    },
+  });
 
   if (pi.on) {
     pi.on("tool_call", (event, ctx) => {

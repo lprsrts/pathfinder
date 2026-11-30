@@ -147,7 +147,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "properties": {
                 "id": {"type": "string"},
                 "label": {"type": "string"},
-                "domain": {"type": "string", "description": "Short topic tag, never a path."},
+                "domain": {"type": "string"},
                 "needs": {"type": "array", "items": {"type": "string"}}
             }
         }
@@ -158,7 +158,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "type": "object",
             "required": ["id", "title", "concepts"],
             "properties": {
-                "id": {"type": "string", "description": "Lowercase slug, at most 12 chars."},
+                "id": {"type": "string", "description": "Slug, max 12 chars."},
                 "title": {"type": "string"},
                 "note": {"type": "string"},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
@@ -169,7 +169,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "pathfinder_session",
-            "description": "start: open or resume a session and turn on its edit guard; pass `map` to set the task map in the same call. status: current state. end: close it and turn the guard off. Returns: session state (start with map: also the first part's focus; end: the /why record and coverage).",
+            "description": "start: open or resume a session (turns on the edit guard); pass `map` to set the map in the same call. status: current state. end: close it. Returns: session state and workspace files (start), the first part's focus (start with map), or /why and coverage (end).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -177,62 +177,56 @@ pub fn tool_definitions() -> Vec<Value> {
                     "action": {"type": "string", "enum": ["start", "status", "end"]},
                     "workspace": {"type": "string", "description": "Folder to work in (default: current)."},
                     "goal": {"type": "string"},
-                    "map": {
-                        "type": "object",
-                        "description": "start only: same fields as pathfinder_map set.",
-                        "properties": {"brief": {"type": "string"}, "concepts": concept_defs.clone(), "parts": part_defs.clone()}
-                    },
-                    "session_id": {"type": "string", "description": "start only: resume this session."},
-                    "new_session": {"type": "boolean", "description": "start only: start fresh instead of resuming."},
-                    "language": {"type": "string", "description": "Two-letter code, e.g. en."}
+                    "map": {"type": "object", "description": "start: {brief, concepts, parts} as in pathfinder_map set."},
+                    "session_id": {"type": "string"},
+                    "new_session": {"type": "boolean"},
+                    "language": {"type": "string", "description": "Two-letter code."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_map",
-            "description": "set: the task map, parts in dependency order, each on 1-4 core concepts; validated, no cycles. change: apply a change the user accepted. focus: switch to another part. Returns: the map and the active part's focus (concepts with evidence, next step), or validation errors.",
+            "description": "set: the task map, parts in dependency order on 1-4 core concepts each. change: apply a change the user accepted. focus: switch part. Returns: the map and the active part's focus, or validation errors.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {"type": "string", "enum": ["set", "change", "focus"]},
                     "workspace": ws(),
-                    "brief": {"type": "string", "description": "set, change: one-line summary."},
+                    "brief": {"type": "string"},
                     "goal": {"type": "string"},
                     "concepts": concept_defs,
                     "parts": part_defs,
-                    "remove": {"type": "array", "items": {"type": "string"}, "description": "change: untouched parts to drop."},
-                    "part": {"type": "string", "description": "focus: part id, its 1-based number, or 'next'."}
+                    "remove": {"type": "array", "items": {"type": "string"}},
+                    "part": {"type": "string", "description": "focus: part id or 'next'."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_source",
-            "description": "find: search workspace files and PDFs. open: one or more files, line ranges, folders, or PDF pages. verify: check quotes word for word before showing them. web: search OpenAlex, arXiv, and Brave if configured. Returns: verbatim text with file, line, or page.",
+            "description": "find: search workspace files and PDFs. open: files, line ranges or PDF pages. verify: check quotes word for word. web: search papers and the web. Returns: verbatim text with locations.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {"type": "string", "enum": ["find", "open", "verify", "web"]},
                     "workspace": ws(),
-                    "query": {"type": "string", "description": "find, web: words or \"quoted phrases\"."},
-                    "targets": {"type": "array", "items": {"type": "string"}, "description": "open: e.g. 'notes.md', 'src/lib.rs:10-40', 'paper.pdf p.3'."},
+                    "query": {"type": "string"},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "open: e.g. 'a.md', 'b.rs:10-40', 'c.pdf p.3'."},
                     "hits": {
                         "type": "array",
-                        "description": "verify: quotes to check.",
                         "items": {
                             "type": "object",
                             "required": ["file", "quote"],
                             "properties": {"file": {"type": "string"}, "page": {"type": "integer"}, "quote": {"type": "string"}}
                         }
-                    },
-                    "limit": {"type": "integer", "description": "find: default 12, max 50."}
+                    }
                 }
             }
         }),
         json!({
             "name": "pathfinder_record_event",
-            "description": "Record what the user did or was given. `told` goes before any /tell answer; `claim` and `retract_claim` for \"I already know this\" and /undo. Never records a pass or fail. Returns: the event id.",
+            "description": "Record what the user did or was given: `told` before any /tell answer, `claim`/`retract_claim` for \"I already know this\" and /undo. Never a pass or fail.",
             "inputSchema": {
                 "type": "object",
                 "required": ["kind"],
@@ -244,44 +238,38 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "part_id": {"type": "string"},
                     "concept": {"type": "string"},
-                    "text": {"type": "string", "description": "The user's words or a short note."},
+                    "text": {"type": "string"},
                     "question": {"type": "string"},
-                    "reference": {"type": "string"},
-                    "event_id": {"type": "integer", "description": "For retract_claim: the claim to retract."}
+                    "event_id": {"type": "integer", "description": "retract_claim: the claim."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_report",
-            "description": "why: the understanding record (shown, claimed, told, delegated, priors, open misconceptions). coverage: how much of the working tree the user can vouch for, per file. Returns: the record or the coverage buckets.",
+            "description": "why: the understanding record (shown, claimed, told, delegated). coverage: how much of the working tree the user can vouch for, per file.",
             "inputSchema": {
                 "type": "object",
                 "required": ["view"],
                 "properties": {
                     "view": {"type": "string", "enum": ["why", "coverage"]},
                     "workspace": ws(),
-                    "all": {"type": "boolean", "description": "why: across all folders."},
-                    "part_id": {"type": "string", "description": "why: one part."},
-                    "export": {"type": "boolean", "description": "coverage: also write .pathfinder/coverage.json."}
+                    "part_id": {"type": "string"}
                 }
             }
         }),
         json!({
             "name": "pathfinder_check_start",
-            "description": "Open an understanding check. From the main thread, pass part_id and summary: returns target concepts and whether to make the candidate flawed. From the Examiner subagent, also pass candidate, flawed and key_reason: stores the key and returns only secret_id and the candidate.",
+            "description": "Open an understanding check. Main thread: part_id and summary; returns target concepts and whether the candidate should be flawed. Examiner subagent: also candidate, flawed, key_reason; returns only secret_id and the candidate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": ws(),
                     "part_id": {"type": "string"},
-                    "summary": {"type": "string", "description": "The user's own summary of the part."},
-                    "exam": {"type": "boolean", "description": "Open question instead of a right-or-flawed candidate."},
-                    "subagent": {"type": "boolean", "description": "True when called by the Examiner subagent."},
-                    "candidate": {"type": "string", "description": "Candidate or exam question (Examiner only)."},
-                    "flawed": {"type": "boolean", "description": "Examiner only: true if the candidate has the planted flaw."},
-                    "key_reason": {"type": "string", "description": "Examiner only: hidden answer key."},
-                    "targets": {"type": "array", "items": {"type": "string"}},
-                    "misconception_id": {"type": "string"}
+                    "summary": {"type": "string", "description": "The user's own words."},
+                    "exam": {"type": "boolean", "description": "Open question instead of a candidate."},
+                    "candidate": {"type": "string"},
+                    "flawed": {"type": "boolean"},
+                    "key_reason": {"type": "string", "description": "The hidden answer key."}
                 }
             }
         }),
@@ -304,11 +292,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "workspace": ws(),
                     "secret_id": {"type": "string"},
                     "user_judgment": {"type": "string"},
-                    "subagent": {"type": "boolean"},
                     "is_judgment": {"type": "boolean"},
                     "pass": {"type": "boolean"},
                     "feedback": {"type": "string"},
-                    "misconception": {"type": "string", "description": "The wrong belief behind a fail, in one sentence."}
+                    "misconception": {"type": "string", "description": "The wrong belief behind a fail."}
                 }
             }
         }),
@@ -327,7 +314,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_work_begin",
-            "description": "Open an edit grant for a part. handoff: the user has shown they understand it (refused otherwise). delegate: the user hands it over without understanding; recorded as delegated, never vouched. Returns: the grant.",
+            "description": "Open an edit grant for a part. handoff: the user has shown they understand it (refused otherwise). delegate: handed over without understanding; never vouched.",
             "inputSchema": {
                 "type": "object",
                 "required": ["kind"],
@@ -341,7 +328,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_work_finish",
-            "description": "Call alone, after all edits have completed: records the changes in the ledger and closes the grant. For a handoff, use in_review, then approve or object only after the user's own /approve or /object; never approve on your own. Returns: ledger entries and coverage.",
+            "description": "Call alone, after every edit has completed: records the changes in the ledger and closes the grant. Handoff: in_review, then approve or object only after the user's own /approve or /object; never approve on your own.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -543,6 +530,36 @@ fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path, with_limi
     caps
 }
 
+/// Up to 40 workspace files (gitignore-aware, 3 levels deep), so the agent can
+/// open the relevant ones without a search round trip first.
+fn workspace_files(root: &Path) -> Value {
+    const MAX: usize = 40;
+    let mut files: Vec<String> = ignore::WalkBuilder::new(root)
+        .max_depth(Some(3))
+        .build()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| {
+            let rel = e
+                .path()
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            (!rel.starts_with(".pathfinder/")).then_some(rel)
+        })
+        .take(2_000)
+        .collect();
+    files.sort();
+    let total = files.len();
+    files.truncate(MAX);
+    if total > MAX {
+        json!({"paths": files, "more": total - MAX})
+    } else {
+        json!({"paths": files})
+    }
+}
+
 fn edit_grant_json(ps: Option<&PluginSession>) -> Value {
     match ps.and_then(|p| p.edit_grant_kind.as_deref()) {
         Some(kind) => {
@@ -731,6 +748,7 @@ fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         "active_secret_ids": active_secrets,
         "edit_grant": edit_grant_json(Some(&ps)),
         "capabilities": caps,
+        "files": workspace_files(&root),
     }))
 }
 
@@ -2786,6 +2804,7 @@ mod tests {
         assert!(started.get("map_error").is_none(), "{started}");
         assert_eq!(started["map"]["active_part"], "read");
         assert_eq!(started["focus"]["part"]["id"], "read");
+        assert_eq!(started["files"]["paths"], json!(["notes.md"]));
 
         let opened = call_tool(
             &ctx,

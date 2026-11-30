@@ -45,6 +45,9 @@ Everything works in plain language; typed commands map directly to tools:
 
 Examiner and Judge always run via fresh isolated subagents on the host harness's own model—no external LLM API keys are needed in Pathfinder.
 
+### Harnesses without subagents (Pi)
+The Pi extension registers `pathfinder_subagent` (`role: "examiner" | "judge"`, `prompt`). It runs the role as a fresh `pi -p` process on the same model, with no access to this conversation and with tools limited to the role (`read`, `pathfinder_check_start`, `pathfinder_source` for the Examiner; `pathfinder_check_secret_for_judge`, `pathfinder_check_judge` for the Judge), and returns only the subagent's final reply. If a harness has neither subagents nor this tool, say that checks need one rather than judging in the main thread.
+
 ### Isolation Checklist
 1. Never run Examiner or Judge in the main conversation thread.
 2. Spawn a fresh subagent with zero shared secret history.
