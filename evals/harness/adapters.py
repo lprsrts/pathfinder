@@ -36,6 +36,31 @@ def mcp_tool(name: str) -> str | None:
     return last if last.startswith("pathfinder_") else None
 
 
+# Merged tools (0.6) mapped back to the logical operation, so checks and the
+# baseline comparison speak one vocabulary: (tool, selector field) -> {value: name}.
+MERGED = {
+    "pathfinder_session": ("action", {"start": "pathfinder_session_start",
+                                      "status": "pathfinder_session_status",
+                                      "end": "pathfinder_session_end"}),
+    "pathfinder_map": ("action", {"set": "pathfinder_map_set", "change": "pathfinder_map_change",
+                                  "focus": "pathfinder_part_focus"}),
+    "pathfinder_source": ("action", {"find": "pathfinder_source_find", "open": "pathfinder_source_open",
+                                     "verify": "pathfinder_source_verify_quotes",
+                                     "web": "pathfinder_web_search"}),
+    "pathfinder_report": ("view", {"why": "pathfinder_why", "coverage": "pathfinder_coverage"}),
+    "pathfinder_work_begin": ("kind", {"handoff": "pathfinder_handoff_begin",
+                                       "delegate": "pathfinder_delegate_begin"}),
+}
+
+
+def canonical_tool(tool: str | None, inp: dict) -> str | None:
+    """`pathfinder_session` + action start -> `pathfinder_session_start`, and so on."""
+    if tool in MERGED:
+        field, names = MERGED[tool]
+        return names.get(str((inp or {}).get(field, "")).lower(), tool)
+    return tool
+
+
 def _cli_tool(command: str) -> str | None:
     m = CLI_TOOL_RE.search(command or "")
     return m.group(1) if m else None

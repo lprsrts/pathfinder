@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from adapters import ADAPTERS, mcp_tool, which_missing  # noqa: E402
+from adapters import ADAPTERS, canonical_tool, mcp_tool, which_missing  # noqa: E402
 from checks import CHECKS, Ctx  # noqa: E402
 
 REPO = HERE.parent.parent
@@ -133,10 +133,14 @@ def workspace_escape(run_dir: Path, ws: Path) -> list[str]:
 
 
 def repo_state() -> str:
-    """The repo's own working-tree state, to catch runs that edit it."""
-    st = subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True, text=True).stdout
-    diff = subprocess.run(["git", "diff", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout
-    return st + "\n" + diff
+    """What an escaped agent would change in the repo: the fixtures it copies
+    from, and new untracked files. Edits to tracked files elsewhere (yours,
+    while a long run goes) are not counted."""
+    fixtures = subprocess.run(["git", "diff", "HEAD", "--", str(HERE / "fixtures")],
+                              cwd=REPO, capture_output=True, text=True).stdout
+    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+                               cwd=REPO, capture_output=True, text=True).stdout
+    return fixtures + "\n" + untracked
 
 
 def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
@@ -170,6 +174,9 @@ def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
             result["turns"].append({"message": msg, **meta})
             if meta.get("timed_out"):
                 break
+        for e in events:
+            e["merged_tool"] = e["tool"]
+            e["tool"] = canonical_tool(e["tool"], e["input"])
         (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
         result["checks"] = score(run_dir, scen, events, adapter.streams_subagents,
                                  result["turns"])
@@ -324,6 +331,7 @@ def rescore(out: Path, scenarios: list[dict], opts) -> list[dict]:
         for e in events:  # re-normalize Pathfinder tool names from the raw MCP tool name
             if e["name"].startswith("mcp__"):
                 e["tool"] = mcp_tool(e["name"])
+            e["tool"] = canonical_tool(e.get("merged_tool") or e["tool"], e["input"])
         (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
         r["checks"] = score(run_dir, scen, events, ADAPTERS[r["harness"]].streams_subagents,
                             r["turns"])
