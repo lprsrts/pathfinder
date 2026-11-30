@@ -506,7 +506,9 @@ class PiAdapter(Adapter):
                     elif c.get("type") == "toolCall":
                         name, inp = c.get("name", ""), c.get("arguments") or {}
                         ev = {**base_ev, "kind": "tool", "name": name, "input": inp, "via": "native"}
-                        if name.startswith("pathfinder_"):
+                        if name == "pathfinder_subagent":
+                            ev["kind"] = "subagent"  # a separate pi process
+                        elif name.startswith("pathfinder_"):
                             ev["tool"] = name
                         elif name == "bash" and _cli_tool(inp.get("command", "")):
                             ev.update(tool=_cli_tool(inp["command"]), via="cli",
