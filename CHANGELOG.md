@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.1
+
+- **The installer works on a Mac with a UTF-8 locale again.** macOS's `sh` read the `…` after the version in "Downloading Pathfinder" as part of the variable's name, so `curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh` stopped with an unbound variable error before downloading anything. The name is now braced, and the install goes through.
+
 ## 0.7.0
 
 - **Usage events now count Pathfinder used from other harnesses, under a new privacy notice (version 4).** With usage events on, the MCP server, `pathfinder tool`, the hooks, `pathfinder setup`, `pathfinder doctor` and the refresh after an update record which harness it was (from the MCP client's name, the hook's argument or the setup target), each Pathfinder tool call (tool and action, ok or an error class, milliseconds), each hook decision inside a Pathfinder session (allow, deny or a note, with a reason class such as `no_grant` or `protected_path`), how long an MCP connection lasted and how many calls it made, and setup, doctor and refresh outcomes as counts. Like the terminal app's events they are closed sets of names and numbers: never a tool's arguments or results, a path, a prompt or a concept. Installs that agreed to notice 3 stop sending until they agree to version 4 (the terminal app asks again; `pathfinder data on --events` also does it).
