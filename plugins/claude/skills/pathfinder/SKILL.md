@@ -12,7 +12,7 @@ compatibility: >-
   connected via MCP (pathfinder mcp) or CLI fallback (pathfinder tool).
 metadata:
   author: Alper Sarıtaş
-  version: "0.6.2"
+  version: "0.6.3"
   homepage: https://pathfinder.lprsrts.com
 ---
 

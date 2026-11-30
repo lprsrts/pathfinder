@@ -1,6 +1,6 @@
 {
   "name": "pathfinder-pi",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Pathfinder package for Pi — verified sources, understanding checks, session-gated edit protection, and hash-chained provenance.",
   "license": "AGPL-3.0-or-later",
   "type": "module",

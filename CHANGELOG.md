@@ -2,7 +2,7 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
-## Unreleased
+## 0.6.3
 
 - **`pathfinder update` keeps your harness setups current.** After installing a new version it re-runs setup for every harness Pathfinder is already set up for, so the skill, plugin, hooks and MCP entry match the new binary. Before, they stayed as the version that first set them up: a Codex app set up with 0.4.0 still read the 0.4.0 skill, with tool names 0.6 no longer lists. `pathfinder setup --refresh` does the same by hand.
 - **`pathfinder doctor` says what's out of date.** It lists the harnesses Pathfinder is set up for (user scope, and project scope in this folder), names each file that differs from your version with the `pathfinder setup` command that fixes it, warns when an older `pathfinder` earlier on your `PATH` would start instead of this one, and shows the database in use. It exits with an error when it finds a problem, so scripts can use it.
