@@ -196,10 +196,12 @@ jobs:
           security unlock-keychain -p "$kpass" "$keychain"
           security import "$work/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kpass" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # Best effort: a runner started as a background service may have no user keychain search list;
+          # codesign is pointed at the keychain directly below either way.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"') 2>/dev/null || true
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)"
           [[ -n "$identity" ]] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
-          codesign --force --options runtime --timestamp --identifier com.lprsrts.pathfinder --sign "$identity" pkg/pathfinder
+          codesign --force --options runtime --timestamp --identifier com.lprsrts.pathfinder --keychain "$keychain" --sign "$identity" pkg/pathfinder
           codesign --verify --strict --verbose=2 pkg/pathfinder
           ditto -c -k pkg/pathfinder "$work/pathfinder.zip"
           if [[ -n "$APPLE_API_KEY" ]]; then
