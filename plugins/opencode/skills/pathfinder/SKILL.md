@@ -26,7 +26,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 ## 1. Session Lifecycle
 
-- **Start:** Call `pathfinder_session_start` when the user enters Pathfinder mode. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Surface any active §14 limits briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
+- **Start:** Call `pathfinder_session_start` when the user enters Pathfinder mode. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
 - **Status:** Call `pathfinder_session_status` when resuming or checking active part, edit grant, or waiting secret.
 - **End:** Call `pathfinder_session_end` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 

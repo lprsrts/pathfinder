@@ -131,179 +131,148 @@ impl ToolContext {
 
 /// JSON Schema definitions for all 20 Pathfinder tools (shared by MCP `tools/list`
 /// and `pathfinder tool --list`).
+///
+/// These are sent with every model request in most harnesses, so they stay lean:
+/// one line on what and when, a `Returns:` line, and only the canonical name of
+/// each parameter. Handlers still accept the older aliases (`candidate_text`,
+/// `key_correct`, `note`, `concepts`, `summary`, `file`/`page`/`line`/`end`,
+/// `terms`, `queries`, `words`, `session_id`) so existing callers keep working.
 pub fn tool_definitions() -> Vec<Value> {
+    let ws = || json!({"type": "string"});
+    let concept_defs = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+                "id": {"type": "string"},
+                "label": {"type": "string"},
+                "domain": {"type": "string", "description": "Short topic tag, never a path."},
+                "needs": {"type": "array", "items": {"type": "string"}}
+            }
+        }
+    });
+    let part_defs = |concepts_required: bool| {
+        let required = if concepts_required {
+            json!(["id", "title", "concepts"])
+        } else {
+            json!(["id", "title"])
+        };
+        json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": required,
+                "properties": {
+                    "id": {"type": "string", "description": "Lowercase slug, at most 12 chars."},
+                    "title": {"type": "string"},
+                    "note": {"type": "string"},
+                    "depends_on": {"type": "array", "items": {"type": "string"}},
+                    "concepts": {"type": "array", "items": {"type": "string"}, "description": "1-4 concept ids from `concepts`."}
+                }
+            }
+        })
+    };
     vec![
         json!({
             "name": "pathfinder_session_start",
-            "description": "Start or resume a Pathfinder session for a workspace (code, papers, study, analysis, or documents). Activates session-gated hooks and reports host_subagent mode (zero LLM keys needed), optional decision_model availability, and honest §14 capability boundaries.",
+            "description": "Start or resume a Pathfinder session for a folder; turns on the session's edit guard. Returns: session id, map summary, active part, edit grant, waiting checks, capabilities.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string", "description": "Workspace directory path (defaults to current workspace)."},
-                    "goal": {"type": "string", "description": "Optional task or learning goal sentence."},
-                    "session_id": {"type": "string", "description": "Optional existing session id to resume."},
-                    "new_session": {"type": "boolean", "description": "Create a fresh session instead of resuming the workspace's previous session."},
-                    "language": {"type": "string", "description": "Optional two-letter conversation language code (e.g. 'en', 'de')."}
+                    "workspace": {"type": "string", "description": "Folder to work in (default: current)."},
+                    "goal": {"type": "string"},
+                    "session_id": {"type": "string", "description": "Resume this session."},
+                    "new_session": {"type": "boolean", "description": "Start fresh instead of resuming."},
+                    "language": {"type": "string", "description": "Two-letter code, e.g. en."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_session_end",
-            "description": "Deactivate Pathfinder session mode for the workspace (putting hooks back to dormant) and return the honest /why understanding record and coverage summary.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"}
-                }
-            }
+            "description": "End the session and turn the edit guard off. Returns: the /why record and coverage summary.",
+            "inputSchema": {"type": "object", "properties": {"workspace": ws()}}
         }),
         json!({
             "name": "pathfinder_session_status",
-            "description": "Inspect the current Pathfinder session: active flag, map parts and statuses, active part, edit grant, active secret status (ids only, never keys), and configured capabilities.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"}
-                }
-            }
+            "description": "Current session state. Returns: map with part statuses, active part, edit grant, waiting check ids (never keys), capabilities.",
+            "inputSchema": {"type": "object", "properties": {"workspace": ws()}}
         }),
         json!({
             "name": "pathfinder_map_set",
-            "description": "Set the task dependency map and core concepts (1-4 per part, acyclic DAG, short slug ids). Validated deterministically by Pathfinder.",
+            "description": "Set the task map: parts in dependency order, each resting on 1-4 core concepts. Validated; no cycles. Returns: the map or the validation errors.",
             "inputSchema": {
                 "type": "object",
                 "required": ["brief", "parts"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "goal": {"type": "string"},
                     "brief": {"type": "string"},
-                    "concepts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["id"],
-                            "properties": {
-                                "id": {"type": "string"},
-                                "label": {"type": "string"},
-                                "domain": {"type": "string"},
-                                "needs": {"type": "array", "items": {"type": "string"}}
-                            }
-                        }
-                    },
-                    "parts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["id", "title"],
-                            "properties": {
-                                "id": {"type": "string"},
-                                "title": {"type": "string"},
-                                "note": {"type": "string"},
-                                "depends_on": {"type": "array", "items": {"type": "string"}},
-                                "concepts": {"type": "array", "items": {"type": "string"}}
-                            }
-                        }
-                    }
+                    "concepts": concept_defs.clone(),
+                    "parts": part_defs(true)
                 }
             }
         }),
         json!({
             "name": "pathfinder_map_change",
-            "description": "Apply a validated change to the task map (add/update parts, remove open parts with no work, optionally update goal or add concepts).",
+            "description": "Apply a change the user accepted: add or update parts, remove untouched parts, add concepts, or change the goal. Returns: the new map or validation errors.",
             "inputSchema": {
                 "type": "object",
                 "required": ["brief"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "brief": {"type": "string"},
                     "goal": {"type": "string"},
-                    "parts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["id", "title"],
-                            "properties": {
-                                "id": {"type": "string"},
-                                "title": {"type": "string"},
-                                "note": {"type": "string"},
-                                "depends_on": {"type": "array", "items": {"type": "string"}},
-                                "concepts": {"type": "array", "items": {"type": "string"}}
-                            }
-                        }
-                    },
+                    "parts": part_defs(false),
                     "remove": {"type": "array", "items": {"type": "string"}},
-                    "concepts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["id"],
-                            "properties": {
-                                "id": {"type": "string"},
-                                "label": {"type": "string"},
-                                "domain": {"type": "string"},
-                                "needs": {"type": "array", "items": {"type": "string"}}
-                            }
-                        }
-                    }
+                    "concepts": concept_defs
                 }
             }
         }),
         json!({
             "name": "pathfinder_part_focus",
-            "description": "Focus a map part by id, 1-based index, prefix, or 'next'. Returns concept views (with cross-workspace priors), horizon, and deterministic next_step source pointer.",
+            "description": "Focus a part. Returns: its concepts with evidence state, and the next step with a source pointer.",
             "inputSchema": {
                 "type": "object",
                 "required": ["part"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "part": {"type": "string", "description": "Part id, 1-based number, prefix, or 'next'."}
+                    "workspace": ws(),
+                    "part": {"type": "string", "description": "Part id from the map, its 1-based number, or 'next'."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_source_find",
-            "description": "Search workspace text files and PDFs deterministically (respecting gitignore and PDF math PageTrust). Returns verbatim hits and exact locations.",
+            "description": "Search workspace files and PDFs. Returns: verbatim hits with file, line, or page.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "query": {"type": "string", "description": "Search query string (supports quoted phrases)."},
-                    "terms": {"type": "array", "items": {"type": "string"}, "description": "Explicit search terms."},
-                    "limit": {"type": "integer", "description": "Maximum hits to return (default 12, max 50)."}
+                    "workspace": ws(),
+                    "query": {"type": "string", "description": "Words or \"quoted phrases\"."},
+                    "limit": {"type": "integer", "description": "Default 12, max 50."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_source_open",
-            "description": "Open a workspace file, line range, directory, or PDF page with numbered lines and PDF math extraction PageTrust diagnostics.",
+            "description": "Open a file, line range, folder, or PDF page. Returns: numbered lines, plus how trustworthy a PDF page's text is.",
             "inputSchema": {
                 "type": "object",
+                "required": ["target"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "target": {"type": "string", "description": "Open spec such as 'paper.pdf p.3', 'src/lib.rs:10-40', or 'notes.md'."},
-                    "file": {"type": "string", "description": "Workspace-relative file path (alternative to target)."},
-                    "page": {"type": "integer", "description": "1-based PDF page number."},
-                    "line": {"type": "integer", "description": "1-based start line number."},
-                    "end": {"type": "integer", "description": "1-based end line number."}
+                    "workspace": ws(),
+                    "target": {"type": "string", "description": "e.g. 'notes.md', 'src/lib.rs:10-40', 'paper.pdf p.3'."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_source_verify_quotes",
-            "description": "Verify proposed citations verbatim against workspace files and PDFs (dropping hallucinated or garbled quotes) and return code-rendered sources-only markdown.",
+            "description": "Check quotes word for word against workspace files and PDFs before showing them. Returns: only the verified quotes, as markdown with locations.",
             "inputSchema": {
                 "type": "object",
                 "required": ["hits"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "hits": {
                         "type": "array",
                         "items": {
@@ -316,79 +285,69 @@ pub fn tool_definitions() -> Vec<Value> {
                             }
                         }
                     },
-                    "search_terms": {"type": "array", "items": {"type": "string"}},
                     "question": {"type": "string"}
                 }
             }
         }),
         json!({
             "name": "pathfinder_web_search",
-            "description": "Search OpenAlex, arXiv, and optionally Brave Search, verifying quoted lines verbatim against fetched abstracts/pages.",
+            "description": "Search OpenAlex, arXiv, and Brave if configured. Returns: papers and pages with verified quoted lines.",
             "inputSchema": {
                 "type": "object",
+                "required": ["query"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "query": {"type": "string"},
-                    "queries": {"type": "array", "items": {"type": "string"}},
-                    "words": {"type": "array", "items": {"type": "string"}}
+                    "workspace": ws(),
+                    "query": {"type": "string"}
                 }
             }
         }),
         json!({
             "name": "pathfinder_record_event",
-            "description": "Record a non-verdict epistemic event in the append-only store: touched, read, searched, claim, told, revisit, retract_claim, or log_entry. Rejects pass/fail/understood to preserve §9.",
+            "description": "Record what the user did or was given. `told` goes before any /tell answer; `claim` and `retract_claim` for \"I already know this\" and /undo. Never records a pass or fail. Returns: the event id.",
             "inputSchema": {
                 "type": "object",
                 "required": ["kind"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "kind": {
                         "type": "string",
                         "enum": ["touched", "read", "searched", "claim", "told", "revisit", "retract_claim", "log_entry"]
                     },
                     "part_id": {"type": "string"},
                     "concept": {"type": "string"},
-                    "concepts": {"type": "array", "items": {"type": "string"}},
-                    "text": {"type": "string"},
-                    "note": {"type": "string"},
+                    "text": {"type": "string", "description": "The user's words or a short note."},
                     "question": {"type": "string"},
                     "reference": {"type": "string"},
-                    "event_id": {"type": "integer"}
+                    "event_id": {"type": "integer", "description": "For retract_claim: the claim to retract."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_why",
-            "description": "Return the honest understanding record (/why or /why --all): what the user proved via checks, only claimed, was told, or delegated, plus cross-workspace priors and open misconceptions.",
+            "description": "The understanding record: shown, claimed, told, delegated, plus priors from other folders and open misconceptions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "all": {"type": "boolean", "description": "If true, show global knowledge record across all workspaces."},
-                    "part_id": {"type": "string", "description": "Optional part id to inspect specifically."}
+                    "workspace": ws(),
+                    "all": {"type": "boolean", "description": "Across all folders."},
+                    "part_id": {"type": "string"}
                 }
             }
         }),
         json!({
             "name": "pathfinder_check_start",
-            "description": "Start an understanding check (candidate judgment or exam question) in host_subagent mode. Stores a fresh isolated host Examiner subagent's candidate+key in the secrets table (or returns part context + flaw coin flip to spawn the Examiner subagent). Never returns the answer key.",
+            "description": "Open an understanding check. From the main thread, pass part_id and summary: returns target concepts and whether to make the candidate flawed. From the Examiner subagent, also pass candidate, flawed and key_reason: stores the key and returns only secret_id and the candidate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "part_id": {"type": "string"},
-                    "summary": {"type": "string", "description": "User's summary of the part in their own words."},
-                    "exam": {"type": "boolean", "description": "Open exam question mode instead of right/flawed candidate."},
-                    "subagent": {"type": "boolean", "description": "Optional clarity flag (true when called from a fresh isolated host Examiner subagent)."},
-                    "candidate_text": {"type": "string", "description": "Candidate or exam question text submitted by the Examiner subagent (alias: `candidate`)."},
-                    "candidate": {"type": "string", "description": "Alias for `candidate_text`."},
-                    "key_correct": {"type": "boolean", "description": "Non-exam candidate verdict key (unless `flawed` is provided): true if candidate is right, false if flawed."},
-                    "flawed": {"type": "boolean", "description": "Inverted alias for `key_correct` (non-exam): true if candidate is flawed, false if right."},
-                    "key_reason": {"type": "string", "description": "Hidden answer key stored only in secrets table."},
+                    "summary": {"type": "string", "description": "The user's own summary of the part."},
+                    "exam": {"type": "boolean", "description": "Open question instead of a right-or-flawed candidate."},
+                    "subagent": {"type": "boolean", "description": "True when called by the Examiner subagent."},
+                    "candidate": {"type": "string", "description": "Candidate or exam question (Examiner only)."},
+                    "flawed": {"type": "boolean", "description": "Examiner only: true if the candidate has the planted flaw."},
+                    "key_reason": {"type": "string", "description": "Examiner only: hidden answer key."},
                     "targets": {"type": "array", "items": {"type": "string"}},
                     "misconception_id": {"type": "string"}
                 }
@@ -396,92 +355,70 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_secret_for_judge",
-            "description": "STRICTLY FOR ISOLATED HOST JUDGE SUBAGENTS ONLY: retrieve the unretired answer key for a pending check secret_id. Refuses retired secrets. Never call from the main tutoring thread.",
+            "description": "Judge subagent only, never the main thread: read the hidden key for a waiting check. Returns: candidate or question, and the key.",
             "inputSchema": {
                 "type": "object",
                 "required": ["secret_id"],
-                "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "secret_id": {"type": "string"}
-                }
+                "properties": {"workspace": ws(), "secret_id": {"type": "string"}}
             }
         }),
         json!({
             "name": "pathfinder_check_judge",
-            "description": "Judge the user's verdict on a pending candidate/exam in host_subagent mode. Accepts a fresh isolated host Judge subagent's verdict (or returns secret_id context to spawn the Judge subagent), atomically appends Pass/Fail/Misconception events, and retires the secret.",
+            "description": "Record the Judge subagent's grading of the user's verdict; retires the check. Set is_judgment=false if the message was not a verdict. Returns: pass and feedback.",
             "inputSchema": {
                 "type": "object",
                 "required": ["user_judgment"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "secret_id": {"type": "string"},
                     "user_judgment": {"type": "string"},
                     "subagent": {"type": "boolean"},
                     "is_judgment": {"type": "boolean"},
                     "pass": {"type": "boolean"},
                     "feedback": {"type": "string"},
-                    "misconception": {"type": "string"}
+                    "misconception": {"type": "string", "description": "The wrong belief behind a fail, in one sentence."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_gate_check",
-            "description": "Check a draft reply against all active secrets before showing it to the user (deterministic LaTeX+Unicode key-echo pre-check + decision-service leak/info-gain check when configured).",
+            "description": "While a check is waiting, test a draft reply for hints at the answer before sending it. Returns: allowed, or the fixed reply to send instead.",
             "inputSchema": {
                 "type": "object",
                 "required": ["draft"],
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "draft": {"type": "string"},
-                    "strict": {"type": "boolean", "description": "Set true only when the draft is a /tell answer while a secret is waiting: it then fails closed when no decision service is configured. Leave it false for every other reply, such as source pointers or clarifying questions."}
+                    "strict": {"type": "boolean", "description": "Only for a /tell answer: fail closed without a decision service."}
                 }
             }
         }),
         json!({
             "name": "pathfinder_handoff_begin",
-            "description": "Authorize editing for an understood part (enforces G6: refuses unless the part is Understood or every core concept has local evidence). Snapshots git state and sets edit_grant_kind='handoff'.",
+            "description": "Open an edit grant for a part the user has shown they understand; refused otherwise. Returns: the grant.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "part_id": {"type": "string"},
-                    "instructions": {"type": "string"}
-                }
+                "properties": {"workspace": ws(), "part_id": {"type": "string"}, "instructions": {"type": "string"}}
             }
         }),
         json!({
             "name": "pathfinder_delegate_begin",
-            "description": "Explicitly authorize editing a part WITHOUT understanding it (recorded as delegated, never vouched). Snapshots git state and sets edit_grant_kind='delegate'.",
+            "description": "Open an edit grant for a part the user hands over without understanding it; recorded as delegated, never vouched. Returns: the grant.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
-                    "part_id": {"type": "string"},
-                    "instructions": {"type": "string"}
-                }
+                "properties": {"workspace": ws(), "part_id": {"type": "string"}, "instructions": {"type": "string"}}
             }
         }),
         json!({
             "name": "pathfinder_work_finish",
-            "description": "Finalize agent edits or record a user's review verdict: snapshots post-edit git tree, diffs against base_tree, tags hunks, appends SHA-256 hash-chained ledger entries, clears the edit grant, and records in_review/approve/object/delegated. For handoffs, NEVER self-approve: call with outcome='in_review' after edits and wait for the user's explicit /approve or /object before calling with outcome='approve' or 'object'.",
+            "description": "Call alone, after all edits have completed: records the changes in the ledger and closes the grant. For a handoff, use in_review, then approve or object only after the user's own /approve or /object; never approve on your own. Returns: ledger entries and coverage.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "session_id": {"type": "string"},
+                    "workspace": ws(),
                     "part_id": {"type": "string"},
-                    "outcome": {
-                        "type": "string",
-                        "enum": ["in_review", "approve", "object", "delegated"],
-                        "description": "Review/completion outcome (defaults to 'delegated' for delegate grants or 'in_review' for handoff grants)."
-                    },
+                    "outcome": {"type": "string", "enum": ["in_review", "approve", "object", "delegated"]},
                     "report": {"type": "string"},
-                    "summary": {"type": "string"},
                     "objection": {"type": "string"},
                     "instructions": {"type": "string"}
                 }
@@ -489,12 +426,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_coverage",
-            "description": "Compute understanding coverage of current working-tree files from the SHA-256 hash-chained provenance ledger (vouched, reviewable_unreviewed, claimed, delegated, not_from_pathfinder).",
+            "description": "How much of the working tree the user can vouch for, from the ledger. Returns: per-file buckets (vouched, reviewable, claimed, delegated, not from Pathfinder).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": {"type": "string"},
-                    "export": {"type": "boolean", "description": "If true, also export .pathfinder/coverage.json."}
+                    "workspace": ws(),
+                    "export": {"type": "boolean", "description": "Also write .pathfinder/coverage.json."}
                 }
             }
         }),
@@ -528,7 +465,7 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
     }
 }
 
-fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path) -> Value {
+fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path, with_limits: bool) -> Value {
     let decision_service = ctx.runtime.has_decision_service(session);
     let decision_model = if decision_service {
         "configured"
@@ -536,20 +473,27 @@ fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path) -> Value 
         "deterministic_only"
     };
     let is_git = ledger::repo_root(cwd).is_some();
-    json!({
+    let mut caps = json!({
         "mode": "host_subagent",
         "decision_model": decision_model,
         "decision_service_available": decision_service,
         "gate_mode": if decision_service { "decision_service" } else { "precheck_only" },
         "is_git_repo": is_git,
         "checked_review_default": "off",
-        "section_14_boundaries": [
-            "Zero external LLM API keys are required: Examiner and Judge always run via fresh isolated host subagents using your host harness's own model, backed by Pathfinder's SQLite secret vault.",
-            "Optional decision-model keys (TypeSafe Jev, OpenAI Decisions, Gemini Decision 1, or shared gate) upgrade pathfinder_gate_check leak/info-gain scoring and pathfinder_work_finish hunk tagging; without one, deterministic precheck_hit and part-concept tagging run.",
-            "Host harness streaming cannot be pre-display buffered during judgments; call pathfinder_gate_check before replying while a secret is active and never evaluate or hint at a waiting candidate.",
-            "Checked review (§13 planted flaws) defaults off when the host agent performs edits."
-        ]
-    })
+    });
+    // Host-harness limits (theory §14), stated once at session start and only
+    // where they change what the agent should do.
+    if with_limits {
+        let mut limits = vec![
+            "Replies stream straight to the user: run pathfinder_gate_check on drafts while a check is waiting.",
+            "Examiner and Judge must run as fresh subagents on this harness's model.",
+        ];
+        if !decision_service {
+            limits.push("No decision model: the gate only catches echoed answer keys.");
+        }
+        caps["limits"] = json!(limits);
+    }
+    caps
 }
 
 fn edit_grant_json(ps: Option<&PluginSession>) -> Value {
@@ -723,7 +667,7 @@ fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
 
     let ps = plugin_state::activate(&ctx.store, &root, &session.id)?;
     let active_secrets = plugin_state::active_secret_ids(&ctx.store, &session.id)?;
-    let caps = capabilities_json(ctx, &session, &root);
+    let caps = capabilities_json(ctx, &session, &root, true);
 
     Ok(json!({
         "session_id": session.id,
@@ -787,7 +731,7 @@ fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
     };
 
     let active_secrets = plugin_state::active_secret_ids(&ctx.store, &session.id)?;
-    let caps = capabilities_json(ctx, &session, &root);
+    let caps = capabilities_json(ctx, &session, &root, false);
     let active_part = session.active_part().map(|p| {
         json!({
             "id": p.id,
@@ -2666,6 +2610,51 @@ mod tests {
 
     use super::*;
     use crate::engine::{Engine, EngineRequest, StreamSink};
+
+    /// Tool definitions ride along with every model request, so the schema
+    /// advertises one canonical name per parameter (handlers still take aliases).
+    #[test]
+    fn tool_definitions_stay_lean() {
+        let defs = tool_definitions();
+        assert_eq!(defs.len(), 20);
+        let aliases = [
+            "candidate_text",
+            "key_correct",
+            "note",
+            "file",
+            "line",
+            "end",
+            "terms",
+            "queries",
+            "words",
+        ];
+        for def in &defs {
+            let name = def["name"].as_str().unwrap();
+            let props = def["inputSchema"]["properties"].as_object().unwrap();
+            if name != "pathfinder_session_start" {
+                assert!(
+                    !props.contains_key("session_id"),
+                    "{name} advertises session_id"
+                );
+            }
+            for alias in aliases {
+                assert!(
+                    !props.contains_key(alias),
+                    "{name} advertises alias `{alias}`"
+                );
+            }
+            assert!(
+                def["description"].as_str().unwrap().len() <= 300,
+                "{name} description too long"
+            );
+        }
+        let map_set = defs
+            .iter()
+            .find(|d| d["name"] == "pathfinder_map_set")
+            .unwrap();
+        let required = &map_set["inputSchema"]["properties"]["parts"]["items"]["required"];
+        assert!(required.as_array().unwrap().contains(&json!("concepts")));
+    }
 
     struct NoEngine;
 
