@@ -2,7 +2,7 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
-## Unreleased
+## 0.6.1
 
 - **The OpenCode plugin works again, and `pathfinder setup opencode` installs it.** OpenCode 2.x refused the plugin ("Plugin must export a default definition with an id and an effect or setup function"), so in OpenCode the edit guard and database protection never ran; the agent was only following the skill. The plugin is now written for OpenCode 2.x, and setup puts it in OpenCode's plugin folder instead of asking you to copy it. In a session with no grant, an edit is refused again.
 - **OpenCode gets the per-message rules too.** The plugin adds the same note to each message that Claude Code and Codex get from their prompt hook: sources only unless you say `/tell`, open checks with a fresh Examiner. The note reaches the model only, and your saved message stays as you wrote it. In the harness evals OpenCode explained the answer in its own words in 4 of 6 runs before, and in 1 of 8 after.
