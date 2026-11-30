@@ -1,6 +1,7 @@
 # Every release, built and published from GitHub Actions.
 #
-# On a push to main whose app/Cargo.toml version has no `v<version>` tag yet,
+# On a push to main (and every 6 hours, to retry) whose app/Cargo.toml version
+# has no `v<version>` tag yet,
 # it builds Linux, Windows and the Mac (signed with the Developer ID and
 # notarised by Apple), writes the release manifest with every archive's
 # sha256, signs it with the release key, tags the commit and creates the
@@ -27,6 +28,10 @@ on:
         default: false
   push:
     branches: [main]
+  # Retries a version that couldn't be released when it landed (a macOS runner
+  # that never came, say); a no-op when main's version is already tagged.
+  schedule:
+    - cron: "41 */6 * * *"
 
 permissions:
   contents: read
