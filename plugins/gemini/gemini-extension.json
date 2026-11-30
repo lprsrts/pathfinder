@@ -1,6 +1,6 @@
 {
   "name": "pathfinder",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Make sure you understand a task before an AI agent does it — verified sources, understanding checks, and hash-chained provenance across general work.",
   "mcpServers": {
     "pathfinder": {

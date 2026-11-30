@@ -2,7 +2,7 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
-## Unreleased
+## 0.6.0
 
 - **Pathfinder costs fewer tokens in other harnesses.** The 20 tools became 11: `pathfinder_session` (start, status, end), `pathfinder_map` (set, change, focus), `pathfinder_source` (find, open, verify, web), `pathfinder_report` (why, coverage) and `pathfinder_work_begin` (handoff, delegate) each replace several, and the check, gate, record and `pathfinder_work_finish` tools stay as they were. Descriptions are one line with what each tool returns, and each parameter has one name. A session can now open, map its goal and focus the first part in one call (`pathfinder_session` with `action: "start"` and `map`), where it took three; `map` set returns the active part's focus, and `source` open takes several files at once. The 20 names from 0.5 still work, as do their older parameter names, so existing skills and scripts keep running.
 - **A map with a part missing its concepts is caught before it is sent.** 14 of 117 maps in the harness evals were refused for a part without its 1–4 core concepts; the schema now requires them.
