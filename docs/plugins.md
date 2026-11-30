@@ -29,7 +29,7 @@ User-scope setup respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DI
 
 The plugin keeps the model's job and the harness's job separate, backed by the same `pathfinder` Rust binary and local SQLite database as the standalone app:
 
-- **MCP server (`pathfinder mcp`)** and **CLI fallback (`pathfinder tool <name> --stdin`)** expose 20 deterministic tools for sessions, validated maps, verified file/PDF quoting, web paper search, append-only understanding records, checks/gating, handoff/delegate grants, and hash-chained provenance coverage.
+- **MCP server (`pathfinder mcp`)** and **CLI fallback (`pathfinder tool <name> --stdin`)** expose 11 deterministic tools for sessions, validated maps, verified file/PDF quoting, web paper search, append-only understanding records, checks/gating, handoff/delegate grants, and hash-chained provenance coverage.
 - **Session-gated hooks (`pathfinder hook <harness>`)**, where installed and supported, activate during a Pathfinder session in a workspace. They guard edits that lack a `/handoff` or `/delegate` grant and protect Pathfinder’s SQLite database and config directory.
 - **Zero API keys required (`host_subagent` mode):** You do not need to configure separate LLM API keys inside Pathfinder. Examiner and Judge always run as fresh, isolated subagents on your host harness's own model/subscription, backed by Pathfinder's SQLite secret vault.
 - **Optional decision model:** Adding a decision-model key (TypeSafe Jev, OpenAI Decisions, or Gemini Decision 1) upgrades `pathfinder_gate_check` leak/info-gain scoring and `pathfinder_work_finish` hunk tagging. Without one, Pathfinder works out of the box using deterministic `precheck_hit` and part-concept tagging.
@@ -87,7 +87,7 @@ Each CLI harness also has an isolated, self-contained bundle under `plugins/<har
   ```sh
   pi install ./plugins/pi
   ```
-  Registers all 20 Pathfinder tools natively via `pathfinder tool` (no MCP extension required) plus session-gated edit protection.
+  Registers all 11 Pathfinder tools natively via `pathfinder tool` (no MCP extension required) plus session-gated edit protection.
 - **Skill setup:** `pathfinder setup pi`, then `/reload` in Pi. Install the Pi package above for native tools and edit hooks.
 
 ## Starting and ending a session
@@ -96,9 +96,9 @@ In any supported harness, ask in plain language:
 
 > "Start a Pathfinder session on this folder."
 
-The agent calls `pathfinder_session_start`, sketches the map, answers questions with verified source pointers instead of dumping answers, checks understanding before `/handoff`, records `/delegate` honestly when you skip understanding, and logs hash-chained coverage on `pathfinder_work_finish`.
+The agent starts a session with `pathfinder_session` (mapping the goal in the same call when it is clear), answers questions with verified source pointers instead of dumping answers, checks understanding before `/handoff`, records `/delegate` honestly when you skip understanding, and logs hash-chained coverage on `pathfinder_work_finish`.
 
-When you are done, ask to end Pathfinder mode (`pathfinder_session_end`) to receive your `/why` and coverage summary and return hooks to dormant mode.
+When you are done, ask to end Pathfinder mode (`pathfinder_session` with action `end`) to receive your `/why` and coverage summary and return hooks to dormant mode.
 
 ## Honest boundaries in host harnesses (§14)
 

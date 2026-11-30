@@ -23,6 +23,6 @@ curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh
 
 ## Behavior
 
-- **Dormant outside Pathfinder mode:** `plugins/pathfinder.ts` stays a no-op until `pathfinder_session_start` activates a session for the workspace.
+- **Dormant outside Pathfinder mode:** `plugins/pathfinder.ts` stays a no-op until `pathfinder_session` (action `start`) activates a session for the workspace.
 - **Session-gated enforcement:** While active, `tool.execute.before` blocks workspace edits without a `/handoff` or `/delegate` grant and protects Pathfinder's SQLite database/config paths.
 - **Honesty boundaries (§14):** See `skills/pathfinder/references/honesty-boundaries.md` and `docs/plugins.md`.

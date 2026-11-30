@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(responses[2]["id"], 3);
         assert_eq!(
             responses[2]["result"]["tools"].as_array().unwrap().len(),
-            20
+            11
         );
 
         assert_eq!(responses[3]["id"], 4);

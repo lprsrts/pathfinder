@@ -7,8 +7,8 @@
 //!   (`PreToolUse` / `BeforeTool` / `beforeShellExecution` / `beforeReadFile`),
 //!   even when an edit grant is active.
 //! - Gate workspace file edits and mutating shell commands until the user has
-//!   authorized a `/handoff` (`pathfinder_handoff_begin`) or `/delegate`
-//!   (`pathfinder_delegate_begin`), or ended the session.
+//!   authorized a `/handoff` or `/delegate` (`pathfinder_work_begin`), or
+//!   ended the session.
 //! - Surface concise, non-blocking provenance reminders on `PostToolUse` when
 //!   edits occur under an active edit grant.
 //! - Inject concise system/context reminders on `UserPromptSubmit` /
@@ -617,7 +617,7 @@ fn evaluate_pre_tool(
     // 2. Edit gating (G6): require an active handoff or delegate grant.
     if is_mutating && session.edit_grant_kind.is_none() {
         return HookDecision::Deny(
-            "Pathfinder session is active: edits are blocked until authorized. Call `pathfinder_handoff_begin` (for a part you understand) or `pathfinder_delegate_begin` (explicit delegation), or end the session with `pathfinder_session_end`."
+            "Pathfinder session is active: edits are blocked until authorized. Call `pathfinder_work_begin` with kind `handoff` (a part the user understands) or `delegate` (explicit delegation), or end the session with `pathfinder_session` action `end`."
                 .into(),
         );
     }
@@ -657,7 +657,7 @@ fn evaluate_post_tool(
     let next_action = if grant_kind.eq_ignore_ascii_case("handoff") {
         "When edits are done, show the diff/changes to the user and wait for explicit `/approve` or `/object` before calling `pathfinder_work_finish` (never self-approve)."
     } else {
-        "Call `pathfinder_work_finish` (`delegated`) as soon as this edit batch is done so provenance is recorded in the hash-chained ledger."
+        "Call `pathfinder_work_finish` (`delegated`) on its own once every edit in this batch has completed so provenance is recorded in the hash-chained ledger."
     };
     HookDecision::InjectContext(format!(
         "Pathfinder `{grant_kind}` edit grant active{part_note}.{dirty_note} {next_action}"
@@ -686,23 +686,23 @@ fn evaluate_user_prompt(parsed: &ParsedPayload, session: &ActivePluginSession) -
                     .into(),
             ),
             "/why" => notes.push(
-                "Pathfinder `/why` rule: call `pathfinder_why` and show the returned record faithfully without inflating status."
+                "Pathfinder `/why` rule: call `pathfinder_report` (view `why`) and show the returned record faithfully without inflating status."
                     .into(),
             ),
             "/map" => notes.push(
-                "Pathfinder `/map` rule: use `pathfinder_session_status`, `pathfinder_map_set`, or `pathfinder_map_change` so the work map is validated and saved in Pathfinder."
+                "Pathfinder `/map` rule: use `pathfinder_session` (action `status`) or `pathfinder_map` (action `set` or `change`) so the work map is validated and saved in Pathfinder."
                     .into(),
             ),
             "/coverage" => notes.push(
-                "Pathfinder `/coverage` rule: call `pathfinder_coverage` and report the hash-chained ledger coverage verbatim."
+                "Pathfinder `/coverage` rule: call `pathfinder_report` (view `coverage`) and report the hash-chained ledger coverage verbatim."
                     .into(),
             ),
             "/handoff" => notes.push(
-                "Pathfinder `/handoff` rule: call `pathfinder_handoff_begin` before editing workspace files (it checks understanding and opens an edit grant); after editing, show the changes and wait for the user's explicit `/approve` or `/object` before calling `pathfinder_work_finish` (never self-approve)."
+                "Pathfinder `/handoff` rule: call `pathfinder_work_begin` (kind `handoff`) before editing workspace files (it checks understanding and opens an edit grant); after editing, show the changes and wait for the user's explicit `/approve` or `/object` before calling `pathfinder_work_finish` (never self-approve)."
                     .into(),
             ),
             "/delegate" => notes.push(
-                "Pathfinder `/delegate` rule: call `pathfinder_delegate_begin` before editing workspace files so delegation is recorded honestly, then call `pathfinder_work_finish` (`delegated`) right after editing."
+                "Pathfinder `/delegate` rule: call `pathfinder_work_begin` (kind `delegate`) before editing workspace files so delegation is recorded honestly, then call `pathfinder_work_finish` (`delegated`) right after editing."
                     .into(),
             ),
             _ => {}
@@ -1844,7 +1844,7 @@ mod tests {
             v["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap()
-                .contains("pathfinder_handoff_begin")
+                .contains("pathfinder_work_begin")
         );
 
         // Antigravity (camelCase toolCall + decision: deny)
@@ -1861,7 +1861,7 @@ mod tests {
             v["reason"]
                 .as_str()
                 .unwrap()
-                .contains("pathfinder_delegate_begin")
+                .contains("pathfinder_work_begin")
         );
 
         // Codex
@@ -1902,7 +1902,7 @@ mod tests {
             v["agent_message"]
                 .as_str()
                 .unwrap()
-                .contains("pathfinder_handoff_begin")
+                .contains("pathfinder_work_begin")
         );
     }
 
@@ -2101,7 +2101,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(msg.contains("active secret"));
-        assert!(msg.contains("pathfinder_why"));
+        assert!(msg.contains("pathfinder_report"));
 
         // Gemini: `BeforeAgent`
         let gem = evaluate(
@@ -2117,7 +2117,7 @@ mod tests {
             v["hookSpecificOutput"]["additionalContext"]
                 .as_str()
                 .unwrap()
-                .contains("pathfinder_coverage")
+                .contains("view `coverage`")
         );
 
         // Cursor: `beforeSubmitPrompt` keeps `continue: true`.

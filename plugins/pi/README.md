@@ -1,6 +1,6 @@
 # Pathfinder Package for Pi
 
-Provides the Pathfinder Agent Skill (`skills/pathfinder/SKILL.md`) and a zero-dependency TypeScript Pi extension (`extensions/pathfinder.ts`) that registers all 20 Pathfinder tools natively via `pathfinder tool` (no external MCP client needed) plus session-gated edit and DB protection.
+Provides the Pathfinder Agent Skill (`skills/pathfinder/SKILL.md`) and a zero-dependency TypeScript Pi extension (`extensions/pathfinder.ts`) that registers all 11 Pathfinder tools natively via `pathfinder tool` (no external MCP client needed) plus session-gated edit and DB protection.
 
 ## Prerequisites
 
@@ -25,5 +25,5 @@ You can also install only the skill via `npx skills add lprsrts/pathfinder` and 
 ## Behavior
 
 - **Dormant outside Pathfinder mode:** `tool_call` gating is a no-op when no Pathfinder session is active in the workspace.
-- **Active in Pathfinder mode:** Call `pathfinder_session_start` (or `/pathfinder` to inspect status). Edits are blocked until `/handoff` or `/delegate` opens an edit grant.
+- **Active in Pathfinder mode:** Call `pathfinder_session` with action `start` (or `/pathfinder` to inspect status). Edits are blocked until `/handoff` or `/delegate` opens an edit grant.
 - **Honesty boundaries (§14):** See `skills/pathfinder/references/honesty-boundaries.md` and `docs/plugins.md`.

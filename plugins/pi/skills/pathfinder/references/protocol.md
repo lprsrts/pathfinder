@@ -4,30 +4,21 @@ Detailed reference for driving Pathfinder from a host AI agent harness via MCP (
 
 ## 1. Tool Reference
 
-All 20 tools share identical JSON input/output schemas across `pathfinder mcp` and `pathfinder tool <name> [--workspace <path>] [--input <json> | --stdin]`. Run `pathfinder tool --list` to inspect the live JSON Schema emitted by the installed binary.
+All 11 tools share identical JSON input/output schemas across `pathfinder mcp` and `pathfinder tool <name> [--workspace <path>] [--input <json> | --stdin]`. Run `pathfinder tool --list` to inspect the live JSON Schema emitted by the installed binary. The 20 tool names from 0.5 (`pathfinder_session_start`, `pathfinder_map_set`, and so on) are still accepted.
 
 | Group | Tool | Purpose & Invariant |
 |---|---|---|
-| **Session** | `pathfinder_session_start` | Opens or resumes the workspace session, activates `plugin_sessions` (enabling session-gated hooks), and reports `mode: "host_subagent"`, `decision_model` (`configured` \| `deterministic_only`), and §14 capability boundaries. |
-| | `pathfinder_session_end` | Deactivates `plugin_sessions` (hooks return to dormant no-op) and returns the session's `/why` and coverage summary. |
-| | `pathfinder_session_status` | Returns active state, session id, current map, active part, current edit grant (`handoff`/`delegate`/none), waiting secret status, `mode: "host_subagent"`, and `decision_model`. |
-| **Map** | `pathfinder_map_set` | Sets or initializes the dependency map (`brief`, `concepts`, `parts`). Validated by Rust `validate::check_map` (no cycles, ≤12-char part slugs, 1–4 core concepts per part). |
-| | `pathfinder_map_change` | Applies an accepted map change (`brief`, optional `goal`, `parts`, `remove`, `concepts`) via `validate::check_change`. Confirm with the user before calling. |
-| | `pathfinder_part_focus` | Focuses a part by id and returns the next step recommendation plus concept states (including local vs cross-workspace `prior`). |
-| **Sources** | `pathfinder_source_find` | Searches workspace files and PDFs with workspace confinement (`sources::find`). |
-| | `pathfinder_source_open` | Opens a workspace file range or PDF page with glyph repair and `PageTrust` (`Clean`/`Shaky`/`Lettered`/`Unquotable`). |
-| | `pathfinder_source_verify_quotes` | Checks proposed quotes verbatim against workspace files/PDFs and returns code-rendered verified citations (dropping hallucinated or altered lines). |
-| | `pathfinder_web_search` | Searches OpenAlex, arXiv, and (when configured) Brave, returning verified pointers. |
-| **Record** | `pathfinder_record_event` | Appends non-verdict events to the append-only SQLite `events` table: `touched`, `read`, `searched`, `claim`, `told`, `revisit`, `retract_claim`, `log_entry`. **Refuses `pass`/`fail`/`understood`** (§9). |
-| | `pathfinder_why` | Computes the honest understanding record (`unknown`, `claimed`, `delegated`, `shaky`, `shown`, `solid`, plus cross-workspace `prior` and open misconceptions). |
-| **Checks** | `pathfinder_check_start` | Opens a candidate or exam check in `host_subagent` mode. Called without a candidate payload, returns part context, target concepts, and Pathfinder's `should_be_flawed` coin flip. Called by a fresh Examiner subagent (`subagent: true`) with `{candidate, key_reason, flawed}`, stores the key in `secrets` and returns **only** `{secret_id, candidate_text, mode}`. |
-| | `pathfinder_check_secret_for_judge` | Returns the stored secret payload for an active `secret_id` strictly for a fresh isolated Judge subagent. Refuses already-retired secrets. |
-| | `pathfinder_check_judge` | Grades the user's verdict in `host_subagent` mode. Called by a fresh Judge subagent (`subagent: true`) with `{secret_id, user_judgment, pass, feedback}`, atomically records `pass`/`fail`/`misconception`, notes `judged_by: "host_subagent"`, and retires the secret. |
-| | `pathfinder_gate_check` | Checks a draft reply against active secrets using deterministic `precheck_hit` plus (when an optional decision-model key is configured) leak probe and key-blind reader info-gain. Fail-closed on hit or error. |
-| **Work & Ledger** | `pathfinder_handoff_begin` | Enforces G6: refuses unless the target part is understood (all core concepts have local `shown`/`solid` evidence; cross-workspace `prior` does not vouch). Takes a git snapshot and opens `edit_grant_kind = "handoff"`. |
-| | `pathfinder_delegate_begin` | Records explicit delegation without understanding, takes a git snapshot, and opens `edit_grant_kind = "delegate"`. |
-| | `pathfinder_work_finish` | Diffs working tree against `edit_grant_base_tree`, tags hunks (via decision tagger or part concepts), appends SHA-256 hash-chained `ledger` entries, records review outcome (`approve`, `object`, `delegated`), and clears the edit grant. |
-| | `pathfinder_coverage` | Returns per-file and total understanding coverage buckets (`vouched`, `reviewable`, `claimed`, `delegated`, `not_from_pathfinder`) verified against the ledger hash chain. |
+| **Session** | `pathfinder_session` | `action: "start"` opens or resumes the workspace session, activates `plugin_sessions` (enabling session-gated hooks), and reports `mode: "host_subagent"`, `decision_model`, and short `capabilities.limits`; with `map` it also sets the map and returns the first part's `focus`. `"status"` returns the map, active part, edit grant and waiting secret ids. `"end"` deactivates the hooks and returns `/why` and coverage. |
+| **Map** | `pathfinder_map` | `action: "set"` sets the dependency map (`brief`, `concepts`, `parts`), validated by `validate::check_map` (no cycles, ≤12-char part slugs, 1–4 core concepts per part), and returns the active part's `focus`. `"change"` applies an accepted change via `validate::check_change`; confirm with the user first. `"focus"` switches part (`part`: id, number, or `next`). |
+| **Sources** | `pathfinder_source` | `action: "find"` searches workspace files and PDFs; `"open"` opens up to 8 `targets` (files, line ranges, folders, PDF pages with `PageTrust`); `"verify"` checks quotes verbatim and drops altered ones; `"web"` searches OpenAlex, arXiv and (when configured) Brave. |
+| **Record** | `pathfinder_record_event` | Appends non-verdict events to the append-only `events` table: `touched`, `read`, `searched`, `claim`, `told`, `revisit`, `retract_claim`, `log_entry`. **Refuses `pass`/`fail`/`understood`** (§9). |
+| | `pathfinder_report` | `view: "why"` computes the understanding record (`unknown`, `claimed`, `delegated`, `shaky`, `shown`, `solid`, cross-workspace `prior`, open misconceptions). `"coverage"` returns per-file buckets (`vouched`, `reviewable`, `claimed`, `delegated`, `not_from_pathfinder`) verified against the ledger hash chain. |
+| **Checks** | `pathfinder_check_start` | Opens a candidate or exam check. Without a candidate payload, returns target concepts and Pathfinder's flaw coin flip. Called by a fresh Examiner subagent (`subagent: true`) with `{candidate, key_reason, flawed}`, stores the key in `secrets` and returns **only** `{secret_id, candidate_text, mode}`. |
+| | `pathfinder_check_secret_for_judge` | Returns the stored secret for an active `secret_id`, strictly for a fresh isolated Judge subagent. Refuses retired secrets. |
+| | `pathfinder_check_judge` | Called by the Judge subagent with `{secret_id, user_judgment, pass, feedback}`; atomically records `pass`/`fail`/`misconception` and retires the secret. |
+| | `pathfinder_gate_check` | Checks a draft reply against active secrets: deterministic `precheck_hit`, plus leak and info-gain scoring with a decision-model key. Fail-closed on hit or error. |
+| **Work & Ledger** | `pathfinder_work_begin` | `kind: "handoff"` enforces G6 (every core concept has local `shown`/`solid` evidence; cross-workspace `prior` does not vouch); `kind: "delegate"` records delegation without understanding. Both take a git snapshot and open the edit grant. |
+| | `pathfinder_work_finish` | Waits for the working tree to settle, diffs it against the grant's base tree, tags hunks, appends SHA-256 hash-chained `ledger` entries, records the outcome (`in_review`, `approve`, `object`, `delegated`), and clears the grant. Call it on its own after every edit has completed. |
 
 ## 2. User Command Mapping
 
@@ -35,20 +26,20 @@ Everything works in plain language; typed commands map directly to tools:
 
 | User Command / Intent | Action |
 |---|---|
-| `/map` or goal setup | `pathfinder_session_status` / `pathfinder_map_set` / `pathfinder_map_change` |
-| `/find <terms>` | `pathfinder_source_find` |
-| `/open <file> [page]` | `pathfinder_source_open` |
-| `/web <terms>` | `pathfinder_web_search` |
+| `/map` or goal setup | `pathfinder_session` (`status`) / `pathfinder_map` (`set`, `change`) |
+| `/find <terms>` | `pathfinder_source` (`find`) |
+| `/open <file> [page]` | `pathfinder_source` (`open`) |
+| `/web <terms>` | `pathfinder_source` (`web`) |
 | `/tell` or "just tell me" | If secret active: check with `pathfinder_gate_check` first (strict). Otherwise call `pathfinder_record_event(kind="told")`, then answer plainly. |
 | `/check` or summary offered | `pathfinder_check_start` (or quote first wrong step only without explaining why) |
 | "I already know this" | Show back one-line commitment, then `pathfinder_record_event(kind="claim")` |
 | `/undo` | `pathfinder_record_event(kind="retract_claim")` — only retracts a claim; never undoes verdicts, reviews, handoffs, delegations, or shown `/tell` answers |
 | `/revisit <concept>` | `pathfinder_record_event(kind="revisit")` (suppresses cross-workspace `prior` locally) |
-| `/why` | `pathfinder_why` — display verbatim breakdown |
-| `/handoff [part]` | Show back one-line commitment → `pathfinder_handoff_begin` → scoped edits → present diff/changes and **wait for user's `/approve` or `/object`** before `pathfinder_work_finish` (never self-approve) |
-| `/delegate [part]` | Show back one-line commitment → `pathfinder_delegate_begin` → scoped edits → `pathfinder_work_finish(outcome="delegated")` immediately after edits |
+| `/why` | `pathfinder_report` (`why`) — display verbatim breakdown |
+| `/handoff [part]` | Show back one-line commitment → `pathfinder_work_begin` (`handoff`) → scoped edits → present diff/changes and **wait for user's `/approve` or `/object`** before `pathfinder_work_finish` (never self-approve) |
+| `/delegate [part]` | Show back one-line commitment → `pathfinder_work_begin` (`delegate`) → scoped edits → `pathfinder_work_finish(outcome="delegated")` immediately after edits |
 | `/approve` / `/object` | After user reviews `/handoff` changes, call `pathfinder_work_finish` with `approve` or `object`; on objection, fix only the objected issue and re-review |
-| `/coverage` | `pathfinder_coverage` — display verbatim buckets beside (never merged with) test results |
+| `/coverage` | `pathfinder_report` (`coverage`) — display verbatim buckets beside (never merged with) test results |
 
 ## 3. Subagent Prompts (`host_subagent` Mode)
 

@@ -129,14 +129,14 @@ impl ToolContext {
     }
 }
 
-/// JSON Schema definitions for all 20 Pathfinder tools (shared by MCP `tools/list`
+/// JSON Schema definitions for the 11 Pathfinder tools (shared by MCP `tools/list`
 /// and `pathfinder tool --list`).
 ///
 /// These are sent with every model request in most harnesses, so they stay lean:
-/// one line on what and when, a `Returns:` line, and only the canonical name of
-/// each parameter. Handlers still accept the older aliases (`candidate_text`,
-/// `key_correct`, `note`, `concepts`, `summary`, `file`/`page`/`line`/`end`,
-/// `terms`, `queries`, `words`, `session_id`) so existing callers keep working.
+/// related operations share one tool with an `action`, each description is one
+/// line on what and when plus a `Returns:` line, and each parameter has one
+/// canonical name. The 20 tool names from 0.5 still dispatch (see `call_tool`),
+/// and handlers still accept the older parameter aliases.
 pub fn tool_definitions() -> Vec<Value> {
     let ws = || json!({"type": "string"});
     let concept_defs = json!({
@@ -152,152 +152,81 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }
     });
-    let part_defs = |concepts_required: bool| {
-        let required = if concepts_required {
-            json!(["id", "title", "concepts"])
-        } else {
-            json!(["id", "title"])
-        };
-        json!({
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": required,
-                "properties": {
-                    "id": {"type": "string", "description": "Lowercase slug, at most 12 chars."},
-                    "title": {"type": "string"},
-                    "note": {"type": "string"},
-                    "depends_on": {"type": "array", "items": {"type": "string"}},
-                    "concepts": {"type": "array", "items": {"type": "string"}, "description": "1-4 concept ids from `concepts`."}
-                }
+    let part_defs = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["id", "title", "concepts"],
+            "properties": {
+                "id": {"type": "string", "description": "Lowercase slug, at most 12 chars."},
+                "title": {"type": "string"},
+                "note": {"type": "string"},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
+                "concepts": {"type": "array", "items": {"type": "string"}, "description": "1-4 concept ids from `concepts`."}
             }
-        })
-    };
+        }
+    });
     vec![
         json!({
-            "name": "pathfinder_session_start",
-            "description": "Start or resume a Pathfinder session for a folder; turns on the session's edit guard. Returns: session id, map summary, active part, edit grant, waiting checks, capabilities.",
+            "name": "pathfinder_session",
+            "description": "start: open or resume a session and turn on its edit guard; pass `map` to set the task map in the same call. status: current state. end: close it and turn the guard off. Returns: session state (start with map: also the first part's focus; end: the /why record and coverage).",
             "inputSchema": {
                 "type": "object",
+                "required": ["action"],
                 "properties": {
+                    "action": {"type": "string", "enum": ["start", "status", "end"]},
                     "workspace": {"type": "string", "description": "Folder to work in (default: current)."},
                     "goal": {"type": "string"},
-                    "session_id": {"type": "string", "description": "Resume this session."},
-                    "new_session": {"type": "boolean", "description": "Start fresh instead of resuming."},
+                    "map": {
+                        "type": "object",
+                        "description": "start only: same fields as pathfinder_map set.",
+                        "properties": {"brief": {"type": "string"}, "concepts": concept_defs.clone(), "parts": part_defs.clone()}
+                    },
+                    "session_id": {"type": "string", "description": "start only: resume this session."},
+                    "new_session": {"type": "boolean", "description": "start only: start fresh instead of resuming."},
                     "language": {"type": "string", "description": "Two-letter code, e.g. en."}
                 }
             }
         }),
         json!({
-            "name": "pathfinder_session_end",
-            "description": "End the session and turn the edit guard off. Returns: the /why record and coverage summary.",
-            "inputSchema": {"type": "object", "properties": {"workspace": ws()}}
-        }),
-        json!({
-            "name": "pathfinder_session_status",
-            "description": "Current session state. Returns: map with part statuses, active part, edit grant, waiting check ids (never keys), capabilities.",
-            "inputSchema": {"type": "object", "properties": {"workspace": ws()}}
-        }),
-        json!({
-            "name": "pathfinder_map_set",
-            "description": "Set the task map: parts in dependency order, each resting on 1-4 core concepts. Validated; no cycles. Returns: the map or the validation errors.",
+            "name": "pathfinder_map",
+            "description": "set: the task map, parts in dependency order, each on 1-4 core concepts; validated, no cycles. change: apply a change the user accepted. focus: switch to another part. Returns: the map and the active part's focus (concepts with evidence, next step), or validation errors.",
             "inputSchema": {
                 "type": "object",
-                "required": ["brief", "parts"],
+                "required": ["action"],
                 "properties": {
+                    "action": {"type": "string", "enum": ["set", "change", "focus"]},
                     "workspace": ws(),
+                    "brief": {"type": "string", "description": "set, change: one-line summary."},
                     "goal": {"type": "string"},
-                    "brief": {"type": "string"},
-                    "concepts": concept_defs.clone(),
-                    "parts": part_defs(true)
+                    "concepts": concept_defs,
+                    "parts": part_defs,
+                    "remove": {"type": "array", "items": {"type": "string"}, "description": "change: untouched parts to drop."},
+                    "part": {"type": "string", "description": "focus: part id, its 1-based number, or 'next'."}
                 }
             }
         }),
         json!({
-            "name": "pathfinder_map_change",
-            "description": "Apply a change the user accepted: add or update parts, remove untouched parts, add concepts, or change the goal. Returns: the new map or validation errors.",
+            "name": "pathfinder_source",
+            "description": "find: search workspace files and PDFs. open: one or more files, line ranges, folders, or PDF pages. verify: check quotes word for word before showing them. web: search OpenAlex, arXiv, and Brave if configured. Returns: verbatim text with file, line, or page.",
             "inputSchema": {
                 "type": "object",
-                "required": ["brief"],
+                "required": ["action"],
                 "properties": {
+                    "action": {"type": "string", "enum": ["find", "open", "verify", "web"]},
                     "workspace": ws(),
-                    "brief": {"type": "string"},
-                    "goal": {"type": "string"},
-                    "parts": part_defs(false),
-                    "remove": {"type": "array", "items": {"type": "string"}},
-                    "concepts": concept_defs
-                }
-            }
-        }),
-        json!({
-            "name": "pathfinder_part_focus",
-            "description": "Focus a part. Returns: its concepts with evidence state, and the next step with a source pointer.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["part"],
-                "properties": {
-                    "workspace": ws(),
-                    "part": {"type": "string", "description": "Part id from the map, its 1-based number, or 'next'."}
-                }
-            }
-        }),
-        json!({
-            "name": "pathfinder_source_find",
-            "description": "Search workspace files and PDFs. Returns: verbatim hits with file, line, or page.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": ws(),
-                    "query": {"type": "string", "description": "Words or \"quoted phrases\"."},
-                    "limit": {"type": "integer", "description": "Default 12, max 50."}
-                }
-            }
-        }),
-        json!({
-            "name": "pathfinder_source_open",
-            "description": "Open a file, line range, folder, or PDF page. Returns: numbered lines, plus how trustworthy a PDF page's text is.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["target"],
-                "properties": {
-                    "workspace": ws(),
-                    "target": {"type": "string", "description": "e.g. 'notes.md', 'src/lib.rs:10-40', 'paper.pdf p.3'."}
-                }
-            }
-        }),
-        json!({
-            "name": "pathfinder_source_verify_quotes",
-            "description": "Check quotes word for word against workspace files and PDFs before showing them. Returns: only the verified quotes, as markdown with locations.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["hits"],
-                "properties": {
-                    "workspace": ws(),
+                    "query": {"type": "string", "description": "find, web: words or \"quoted phrases\"."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "open: e.g. 'notes.md', 'src/lib.rs:10-40', 'paper.pdf p.3'."},
                     "hits": {
                         "type": "array",
+                        "description": "verify: quotes to check.",
                         "items": {
                             "type": "object",
                             "required": ["file", "quote"],
-                            "properties": {
-                                "file": {"type": "string"},
-                                "page": {"type": "integer"},
-                                "quote": {"type": "string"}
-                            }
+                            "properties": {"file": {"type": "string"}, "page": {"type": "integer"}, "quote": {"type": "string"}}
                         }
                     },
-                    "question": {"type": "string"}
-                }
-            }
-        }),
-        json!({
-            "name": "pathfinder_web_search",
-            "description": "Search OpenAlex, arXiv, and Brave if configured. Returns: papers and pages with verified quoted lines.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "workspace": ws(),
-                    "query": {"type": "string"}
+                    "limit": {"type": "integer", "description": "find: default 12, max 50."}
                 }
             }
         }),
@@ -323,14 +252,17 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "pathfinder_why",
-            "description": "The understanding record: shown, claimed, told, delegated, plus priors from other folders and open misconceptions.",
+            "name": "pathfinder_report",
+            "description": "why: the understanding record (shown, claimed, told, delegated, priors, open misconceptions). coverage: how much of the working tree the user can vouch for, per file. Returns: the record or the coverage buckets.",
             "inputSchema": {
                 "type": "object",
+                "required": ["view"],
                 "properties": {
+                    "view": {"type": "string", "enum": ["why", "coverage"]},
                     "workspace": ws(),
-                    "all": {"type": "boolean", "description": "Across all folders."},
-                    "part_id": {"type": "string"}
+                    "all": {"type": "boolean", "description": "why: across all folders."},
+                    "part_id": {"type": "string", "description": "why: one part."},
+                    "export": {"type": "boolean", "description": "coverage: also write .pathfinder/coverage.json."}
                 }
             }
         }),
@@ -394,19 +326,17 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "pathfinder_handoff_begin",
-            "description": "Open an edit grant for a part the user has shown they understand; refused otherwise. Returns: the grant.",
+            "name": "pathfinder_work_begin",
+            "description": "Open an edit grant for a part. handoff: the user has shown they understand it (refused otherwise). delegate: the user hands it over without understanding; recorded as delegated, never vouched. Returns: the grant.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"workspace": ws(), "part_id": {"type": "string"}, "instructions": {"type": "string"}}
-            }
-        }),
-        json!({
-            "name": "pathfinder_delegate_begin",
-            "description": "Open an edit grant for a part the user hands over without understanding it; recorded as delegated, never vouched. Returns: the grant.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"workspace": ws(), "part_id": {"type": "string"}, "instructions": {"type": "string"}}
+                "required": ["kind"],
+                "properties": {
+                    "kind": {"type": "string", "enum": ["handoff", "delegate"]},
+                    "workspace": ws(),
+                    "part_id": {"type": "string"},
+                    "instructions": {"type": "string"}
+                }
             }
         }),
         json!({
@@ -424,23 +354,33 @@ pub fn tool_definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "name": "pathfinder_coverage",
-            "description": "How much of the working tree the user can vouch for, from the ledger. Returns: per-file buckets (vouched, reviewable, claimed, delegated, not from Pathfinder).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": ws(),
-                    "export": {"type": "boolean", "description": "Also write .pathfinder/coverage.json."}
-                }
-            }
-        }),
     ]
 }
 
-/// Dispatches one tool call by name and returns its JSON result.
+/// Dispatches one tool call by name and returns its JSON result. The 20 tool
+/// names from 0.5 stay accepted so older skills and scripts keep working.
 pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
     match name {
+        "pathfinder_session" => session_tool(ctx, args).await,
+        "pathfinder_map" => map_tool(ctx, args).await,
+        "pathfinder_source" => source_tool(ctx, args).await,
+        "pathfinder_report" => match action(&args, "view")?.as_str() {
+            "why" => why(ctx, args),
+            "coverage" => coverage(ctx, args),
+            other => bail!("unknown view `{other}`; use why or coverage"),
+        },
+        "pathfinder_work_begin" => match action(&args, "kind")?.as_str() {
+            "handoff" => handoff_begin(ctx, args),
+            "delegate" => delegate_begin(ctx, args),
+            other => bail!("unknown kind `{other}`; use handoff or delegate"),
+        },
+        "pathfinder_record_event" => record_event(ctx, args),
+        "pathfinder_check_start" => check_start(ctx, args).await,
+        "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
+        "pathfinder_check_judge" => check_judge(ctx, args).await,
+        "pathfinder_gate_check" => gate_check(ctx, args).await,
+        "pathfinder_work_finish" => work_finish(ctx, args).await,
+        // Tool names from 0.5.
         "pathfinder_session_start" => session_start(ctx, args),
         "pathfinder_session_end" => session_end(ctx, args),
         "pathfinder_session_status" => session_status(ctx, args),
@@ -451,17 +391,124 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
         "pathfinder_source_open" => source_open(ctx, args),
         "pathfinder_source_verify_quotes" => source_verify_quotes(ctx, args),
         "pathfinder_web_search" => web_search(ctx, args).await,
-        "pathfinder_record_event" => record_event(ctx, args),
         "pathfinder_why" => why(ctx, args),
-        "pathfinder_check_start" => check_start(ctx, args).await,
-        "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
-        "pathfinder_check_judge" => check_judge(ctx, args).await,
-        "pathfinder_gate_check" => gate_check(ctx, args).await,
         "pathfinder_handoff_begin" => handoff_begin(ctx, args),
         "pathfinder_delegate_begin" => delegate_begin(ctx, args),
-        "pathfinder_work_finish" => work_finish(ctx, args).await,
         "pathfinder_coverage" => coverage(ctx, args),
         other => bail!("unknown Pathfinder tool `{other}`"),
+    }
+}
+
+/// The required selector (`action`, `view` or `kind`) of a merged tool.
+fn action(args: &Value, key: &str) -> Result<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("`{key}` is required"))
+}
+
+/// `args` with `extra`'s fields merged in, keeping `workspace`.
+fn with_fields(args: &Value, extra: &Value) -> Value {
+    let mut out = json!({});
+    if let Some(ws) = args.get("workspace") {
+        out["workspace"] = ws.clone();
+    }
+    if let Some(obj) = extra.as_object() {
+        for (k, v) in obj {
+            out[k] = v.clone();
+        }
+    }
+    out
+}
+
+/// The active part's focus, attached to session and map results so the agent
+/// does not need a separate focus call.
+fn focus_of_active(ctx: &ToolContext, args: &Value) -> Option<Value> {
+    let cwd = ctx.resolve_workspace(args);
+    let active = ctx.load_session(&cwd, args).ok()?.active?;
+    part_focus(ctx, with_fields(args, &json!({"part": active}))).ok()
+}
+
+async fn session_tool(ctx: &ToolContext, args: Value) -> Result<Value> {
+    match action(&args, "action")?.as_str() {
+        "start" => {
+            let mut started = session_start(ctx, args.clone())?;
+            if let Some(map) = args.get("map").filter(|m| m.get("parts").is_some()) {
+                let mut map_args = with_fields(&args, map);
+                if let Some(goal) = args.get("goal") {
+                    map_args["goal"] = goal.clone();
+                }
+                match map_set(ctx, map_args).await {
+                    Ok(set) => {
+                        started["map"] = set;
+                        if let Some(focus) = focus_of_active(ctx, &args) {
+                            started["focus"] = focus;
+                        }
+                    }
+                    // The session is open either way; report the map problem.
+                    Err(e) => started["map_error"] = json!(format!("{e:#}")),
+                }
+            }
+            Ok(started)
+        }
+        "status" => session_status(ctx, args),
+        "end" => session_end(ctx, args),
+        other => bail!("unknown action `{other}`; use start, status or end"),
+    }
+}
+
+async fn map_tool(ctx: &ToolContext, args: Value) -> Result<Value> {
+    match action(&args, "action")?.as_str() {
+        "set" | "change" => {
+            let set = action(&args, "action")? == "set";
+            let mut out = if set {
+                map_set(ctx, args.clone()).await?
+            } else {
+                map_change(ctx, args.clone()).await?
+            };
+            if let Some(focus) = focus_of_active(ctx, &args) {
+                out["focus"] = focus;
+            }
+            Ok(out)
+        }
+        "focus" => part_focus(ctx, args),
+        other => bail!("unknown action `{other}`; use set, change or focus"),
+    }
+}
+
+async fn source_tool(ctx: &ToolContext, args: Value) -> Result<Value> {
+    match action(&args, "action")?.as_str() {
+        "find" => source_find(ctx, args),
+        "verify" => source_verify_quotes(ctx, args),
+        "web" => web_search(ctx, args).await,
+        "open" => {
+            let mut targets: Vec<String> = match args.get("targets") {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if let Some(t) = args.get("target").and_then(Value::as_str) {
+                targets.push(t.to_string());
+            }
+            if targets.is_empty() {
+                // Older callers may still pass `file`/`page`/`line`/`end`.
+                return source_open(ctx, args);
+            }
+            let opened: Vec<Value> = targets
+                .iter()
+                .take(8)
+                .map(|t| {
+                    source_open(ctx, with_fields(&args, &json!({"target": t})))
+                        .unwrap_or_else(|e| json!({"target": t, "error": format!("{e:#}")}))
+                })
+                .collect();
+            Ok(json!({"opened": opened}))
+        }
+        other => bail!("unknown action `{other}`; use find, open, verify or web"),
     }
 }
 
@@ -2284,6 +2331,26 @@ fn delegate_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
+/// Snapshot the working tree once it has stopped changing.
+///
+/// Harnesses such as Pi run the tool calls of one model message in parallel, so
+/// `work_finish` can start while the edit sent beside it is still being written.
+/// A snapshot taken at once would miss that edit and record no ledger entry.
+/// Re-snapshot until two in a row agree (or about two seconds pass).
+async fn settled_snapshot(git_root: &Path) -> Result<String> {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+    let mut tree = ledger::snapshot(git_root)?;
+    for _ in 0..8 {
+        tokio::time::sleep(SETTLE).await;
+        let again = ledger::snapshot(git_root)?;
+        if again == tree {
+            break;
+        }
+        tree = again;
+    }
+    Ok(tree)
+}
+
 async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
     let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
@@ -2353,7 +2420,7 @@ async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
     // Snapshot & diff workspace changes if we have a git base_tree.
     let mut new_change_ids: Vec<String> = Vec::new();
     if let (Some(git_root), Some(before_tree)) = (ledger::repo_root(&root), base_tree.as_deref()) {
-        let after_tree = ledger::snapshot(&git_root)?;
+        let after_tree = settled_snapshot(&git_root).await?;
         new_change_ids = record_work_changes(
             ctx,
             &session,
@@ -2616,7 +2683,7 @@ mod tests {
     #[test]
     fn tool_definitions_stay_lean() {
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 20);
+        assert_eq!(defs.len(), 11);
         let aliases = [
             "candidate_text",
             "key_correct",
@@ -2631,7 +2698,7 @@ mod tests {
         for def in &defs {
             let name = def["name"].as_str().unwrap();
             let props = def["inputSchema"]["properties"].as_object().unwrap();
-            if name != "pathfinder_session_start" {
+            if name != "pathfinder_session" {
                 assert!(
                     !props.contains_key("session_id"),
                     "{name} advertises session_id"
@@ -2648,11 +2715,8 @@ mod tests {
                 "{name} description too long"
             );
         }
-        let map_set = defs
-            .iter()
-            .find(|d| d["name"] == "pathfinder_map_set")
-            .unwrap();
-        let required = &map_set["inputSchema"]["properties"]["parts"]["items"]["required"];
+        let map = defs.iter().find(|d| d["name"] == "pathfinder_map").unwrap();
+        let required = &map["inputSchema"]["properties"]["parts"]["items"]["required"];
         assert!(required.as_array().unwrap().contains(&json!("concepts")));
     }
 
@@ -2695,35 +2759,127 @@ mod tests {
         ToolContext::with_runtime(runtime, store, dir.to_path_buf()).unwrap()
     }
 
-    #[test]
-    fn defines_all_twenty_tools() {
-        let defs = tool_definitions();
-        assert_eq!(defs.len(), 20);
-        let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
-        for expected in [
-            "pathfinder_session_start",
-            "pathfinder_session_end",
-            "pathfinder_session_status",
-            "pathfinder_map_set",
-            "pathfinder_map_change",
-            "pathfinder_part_focus",
-            "pathfinder_source_find",
-            "pathfinder_source_open",
-            "pathfinder_source_verify_quotes",
-            "pathfinder_web_search",
-            "pathfinder_record_event",
-            "pathfinder_why",
-            "pathfinder_check_start",
-            "pathfinder_check_secret_for_judge",
-            "pathfinder_check_judge",
-            "pathfinder_gate_check",
-            "pathfinder_handoff_begin",
-            "pathfinder_delegate_begin",
+    /// One `pathfinder_session` start can carry the map and returns the first
+    /// part's focus, replacing session_start + map_set + part_focus.
+    #[tokio::test]
+    async fn session_start_with_map_returns_focus_in_one_call() {
+        let dir = std::env::temp_dir().join(format!("pf-merge-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.md"), "line one\nline two\n").unwrap();
+        let ctx = test_ctx(&dir);
+        let started = call_tool(
+            &ctx,
+            "pathfinder_session",
+            json!({
+                "action": "start",
+                "goal": "Understand the notes",
+                "map": {
+                    "brief": "One part.",
+                    "concepts": [{"id": "lines", "label": "Lines", "domain": "text"}],
+                    "parts": [{"id": "read", "title": "Read the notes", "concepts": ["lines"]}]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["active"], true);
+        assert!(started.get("map_error").is_none(), "{started}");
+        assert_eq!(started["map"]["active_part"], "read");
+        assert_eq!(started["focus"]["part"]["id"], "read");
+
+        let opened = call_tool(
+            &ctx,
+            "pathfinder_source",
+            json!({"action": "open", "targets": ["notes.md:1-1", "notes.md:2-2"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened["opened"].as_array().unwrap().len(), 2);
+
+        // 0.5 names keep working.
+        let status = call_tool(&ctx, "pathfinder_session_status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status["active"], true);
+        let missing = call_tool(&ctx, "pathfinder_map", json!({}))
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("`action` is required"));
+    }
+
+    /// An edit that lands while work_finish is running (parallel tool calls in
+    /// one model message) must still reach the ledger.
+    #[tokio::test]
+    async fn work_finish_records_an_edit_that_lands_during_the_call() {
+        let dir = std::env::temp_dir().join(format!("pf-race-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("doc.txt"), "Original line.\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        let ctx = test_ctx(&dir);
+        call_tool(
+            &ctx,
+            "pathfinder_session",
+            json!({
+                "action": "start",
+                "goal": "Fix the doc",
+                "map": {
+                    "brief": "One part.",
+                    "concepts": [{"id": "doc", "label": "Doc", "domain": "writing"}],
+                    "parts": [{"id": "fix", "title": "Fix the doc", "concepts": ["doc"]}]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_work_begin",
+            json!({"kind": "delegate", "part_id": "fix"}),
+        )
+        .await
+        .unwrap();
+
+        let path = dir.join("doc.txt");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::fs::write(path, "Fixed line.\n").unwrap();
+        });
+        let fin = call_tool(
+            &ctx,
             "pathfinder_work_finish",
-            "pathfinder_coverage",
-        ] {
-            assert!(names.contains(&expected), "missing tool {expected}");
-        }
+            json!({"part_id": "fix", "outcome": "delegated"}),
+        )
+        .await
+        .unwrap();
+        writer.join().unwrap();
+        assert!(
+            fin["ledger_entries_recorded"].as_u64().unwrap() >= 1,
+            "{fin}"
+        );
+    }
+
+    #[test]
+    fn defines_the_eleven_tools() {
+        let defs = tool_definitions();
+        let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "pathfinder_session",
+                "pathfinder_map",
+                "pathfinder_source",
+                "pathfinder_record_event",
+                "pathfinder_report",
+                "pathfinder_check_start",
+                "pathfinder_check_secret_for_judge",
+                "pathfinder_check_judge",
+                "pathfinder_gate_check",
+                "pathfinder_work_begin",
+                "pathfinder_work_finish",
+            ]
+        );
     }
 
     #[tokio::test]

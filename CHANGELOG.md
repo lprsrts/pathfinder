@@ -2,6 +2,14 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## Unreleased
+
+- **Pathfinder costs fewer tokens in other harnesses.** The 20 tools became 11: `pathfinder_session` (start, status, end), `pathfinder_map` (set, change, focus), `pathfinder_source` (find, open, verify, web), `pathfinder_report` (why, coverage) and `pathfinder_work_begin` (handoff, delegate) each replace several, and the check, gate, record and `pathfinder_work_finish` tools stay as they were. Descriptions are one line with what each tool returns, and each parameter has one name. A session can now open, map its goal and focus the first part in one call (`pathfinder_session` with `action: "start"` and `map`), where it took three; `map` set returns the active part's focus, and `source` open takes several files at once. The 20 names from 0.5 still work, as do their older parameter names, so existing skills and scripts keep running.
+- **A map with a part missing its concepts is caught before it is sent.** 14 of 117 maps in the harness evals were refused for a part without its 1–4 core concepts; the schema now requires them.
+- **A delegated edit is no longer lost when it runs beside `pathfinder_work_finish`.** Pi runs the tool calls of one message in parallel, so a finish sent together with the edit could snapshot the tree first and record nothing (`ledger_entries_recorded: 0`, coverage "No agent changes are recorded"). `pathfinder_work_finish` now waits until the working tree stops changing before it records.
+- **`pathfinder setup codex` makes Pathfinder work in `codex exec` and with a custom data folder.** Setup pre-approves Pathfinder's tools (without that, `codex exec` refused every call: "requires approval, but approval policy is never") and passes `PATHFINDER_HOME` and the `XDG_*_HOME` variables to the MCP server, which Codex otherwise starts without them, so the hooks and the server used different databases. With `CODEX_HOME` set, the skill now goes under it too.
+- **The strict gate no longer locks a check without a decision key.** `strict` is for `/tell` answers only; a blocked strict check now says so, and confirming a verdict in the user's own words no longer goes through the gate.
+
 ## 0.5.0
 
 - **Use Pathfinder from other AI harnesses.** Pathfinder now ships as an Agent Skill (`skills/pathfinder/`) and plugin bundle for Claude Code, Claude Desktop, Antigravity, OpenAI Codex CLI, Gemini CLI, Cursor, OpenCode, and Pi. `pathfinder mcp` and `pathfinder tool` expose verified quotes, PDF extraction, the append-only understanding record, and the hash-chained provenance ledger with zero separate LLM API keys (Examiner and Judge run via isolated host subagents; optional decision-model keys enhance gating and hunk tagging). `pathfinder hook <harness>` adds session-gated edit blocking and DB protection, and `pathfinder setup <harness>` wires everything up cleanly.

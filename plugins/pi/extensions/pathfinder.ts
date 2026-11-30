@@ -43,26 +43,17 @@ interface ToolSchemaSummary {
 }
 
 const FALLBACK_TOOLS: ToolSchemaSummary[] = [
-  { name: "pathfinder_session_start", description: "Start or resume a Pathfinder session in the current workspace." },
-  { name: "pathfinder_session_end", description: "End the active Pathfinder session and return /why and coverage." },
-  { name: "pathfinder_session_status", description: "Inspect active Pathfinder session, map, part, grant, and secret state." },
-  { name: "pathfinder_map_set", description: "Set the validated dependency map and core concepts for the task." },
-  { name: "pathfinder_map_change", description: "Apply an accepted change to the Pathfinder dependency map." },
-  { name: "pathfinder_part_focus", description: "Focus a map part and retrieve the next step and concept states." },
-  { name: "pathfinder_source_find", description: "Search workspace files and PDFs with verified path confinement." },
-  { name: "pathfinder_source_open", description: "Open a workspace file range or PDF page with PageTrust metadata." },
-  { name: "pathfinder_source_verify_quotes", description: "Verify proposed quotes verbatim against workspace sources." },
-  { name: "pathfinder_web_search", description: "Search OpenAlex, arXiv, or Brave and return verified pointers." },
+  { name: "pathfinder_session", description: "start (optionally with map), status, or end a Pathfinder session in the current workspace." },
+  { name: "pathfinder_map", description: "set, change, or focus the validated task map." },
+  { name: "pathfinder_source", description: "find, open, verify quotes in workspace files and PDFs, or search the web." },
   { name: "pathfinder_record_event", description: "Append a non-verdict event (log_entry, touched, claim, told, revisit, retract_claim)." },
-  { name: "pathfinder_why", description: "Show the honest understanding record for this workspace." },
+  { name: "pathfinder_report", description: "Show the understanding record (why) or ledger coverage." },
   { name: "pathfinder_check_start", description: "Open an understanding check candidate or exam question." },
   { name: "pathfinder_check_secret_for_judge", description: "Read an active check secret strictly for an isolated Judge subagent." },
   { name: "pathfinder_check_judge", description: "Grade a user verdict, record evidence, and retire the check secret." },
   { name: "pathfinder_gate_check", description: "Check a draft reply against active secrets before replying." },
-  { name: "pathfinder_handoff_begin", description: "Verify understanding and open a handoff edit grant with git snapshot." },
-  { name: "pathfinder_delegate_begin", description: "Open an explicit delegate edit grant without understanding." },
-  { name: "pathfinder_work_finish", description: "Diff edits against snapshot, append hash-chained ledger entries, and clear edit grant." },
-  { name: "pathfinder_coverage", description: "Compute working-tree understanding coverage from the hash-chained ledger." },
+  { name: "pathfinder_work_begin", description: "Open a handoff or delegate edit grant with a git snapshot." },
+  { name: "pathfinder_work_finish", description: "Call alone after all edits: record them in the hash-chained ledger and clear the grant." },
 ];
 
 function discoverTools(): ToolSchemaSummary[] {
@@ -216,7 +207,7 @@ export default function pathfinderExtension(pi: PiExtensionApi): void {
       description: "Show Pathfinder session status for the current workspace",
       handler(_args, ctx) {
         const cwd = ctx?.cwd || process.cwd();
-        const result = callPathfinderTool("pathfinder_session_status", {}, cwd);
+        const result = callPathfinderTool("pathfinder_session", { action: "status" }, cwd);
         ctx?.ui?.notify?.(result.text);
       },
     });

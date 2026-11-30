@@ -26,24 +26,24 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 ## 1. Session Lifecycle
 
-- **Start:** Call `pathfinder_session_start` when the user enters Pathfinder mode. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
-- **Status:** Call `pathfinder_session_status` when resuming or checking active part, edit grant, or waiting secret.
-- **End:** Call `pathfinder_session_end` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
+- **Start:** Call `pathfinder_session` with `action: "start"` when the user enters Pathfinder mode. If the goal is already clear, pass the map in the same call (`map`, see §2) so the session opens mapped and focused in one round trip. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
+- **Status:** `pathfinder_session` with `action: "status"` when resuming or checking the active part, edit grant, or waiting secret.
+- **End:** `pathfinder_session` with `action: "end"` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 
 ## 2. Map and Focus
 
-1. Once the user's goal is clear, call `pathfinder_map_set` to sketch the dependency map:
+1. Once the user's goal is clear, set the dependency map with `pathfinder_map` `action: "set"` (or inside the start call):
    - Short lowercase hyphenated part ids (≤12 chars, e.g. `weights`, `fwd-pass`).
    - 1–4 core concepts per part with short topic `domain` tags (never raw paths or repo names).
    - Never put answers, computed results, or hints in part titles, notes, or briefs.
-2. Call `pathfinder_part_focus` on the active part to retrieve the next step and concept states (including cross-workspace priors).
-3. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `pathfinder_map_change` only after they accept.
+2. The set result already includes the active part's `focus` (concept states, priors, next step), so no separate focus call is needed. Use `action: "focus"` only to switch parts.
+3. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `action: "change"` only after they accept.
 
 ## 3. Sources-Only Discipline (No Reasoning Exposure)
 
 While working through a part, **do not answer questions in your own words, give hints, or solve steps for the user**:
 
-- **Questions & lookups:** Call `pathfinder_source_find`, `pathfinder_source_open` (handles workspace files and PDF math/page trust), `pathfinder_source_verify_quotes`, or `pathfinder_web_search`. Relay the code-verified quotes verbatim with file/line or PDF page references, and let the user read and conclude.
+- **Questions & lookups:** Use `pathfinder_source` with `action` `find`, `open` (several `targets` in one call; handles PDF page trust), `verify`, or `web`. Relay the code-verified quotes verbatim with file/line or PDF page references, and let the user read and conclude.
 - **User thinking / log entries:** Record via `pathfinder_record_event` (`kind: "log_entry"` or `"touched"`). Reply with at most one short neutral acknowledgement of what they did (no praise, no correctness judgment, no added facts) and one open question pointing where to look next.
 - **Explicit `/tell`:** Only give an answer or explanation outright when the user explicitly asks to be told (`/tell` or "just tell me"). Call `pathfinder_record_event` with `kind: "told"` **before** answering. Never record a told concept as understood.
 - **Claims ("I already know this") & `/undo`:** Show back what will be recorded, then call `pathfinder_record_event` with `kind: "claim"`. Claims stay distinct from evidence. `/undo` calls `pathfinder_record_event` with `kind: "retract_claim"` and only retracts a claim—never a judged verdict, review, handoff, delegation, or shown `/tell` answer.
@@ -72,13 +72,13 @@ Confirm plain-language verdicts in one line before judging (a judged verdict is 
 
 Session-gated hooks block workspace edits while a Pathfinder session is active until an edit grant is open. Never bypass hooks or touch Pathfinder's SQLite database or config directory.
 
-1. **Handoff (`/handoff`):** When the user hands off a part they understand, confirm in one line and call `pathfinder_handoff_begin`. Code enforces that every core concept has local evidence; if refused, tell the user plainly and offer to check understanding first or use `/delegate`.
-2. **Delegate (`/delegate`):** When the user explicitly hands off a part without understanding it, confirm in one line and call `pathfinder_delegate_begin`.
+1. **Handoff (`/handoff`):** When the user hands off a part they understand, confirm in one line and call `pathfinder_work_begin` with `kind: "handoff"`. Code enforces that every core concept has local evidence; if refused, tell the user plainly and offer to check understanding first or use `/delegate`.
+2. **Delegate (`/delegate`):** When the user explicitly hands off a part without understanding it, confirm in one line and call `pathfinder_work_begin` with `kind: "delegate"`.
 3. **Do the scoped work:** Stay strictly within the granted part.
 4. **Finish and record provenance:**
-   - **For `/delegate`:** Immediately after completing the edits, call `pathfinder_work_finish` with outcome `delegated` so Pathfinder diffs against the pre-edit snapshot, appends hash-chained ledger entries, and clears the edit grant.
+   - **For `/delegate`:** Once every edit has completed, call `pathfinder_work_finish` with outcome `delegated`, on its own and never in the same batch as an edit, so Pathfinder diffs against the pre-edit snapshot, appends hash-chained ledger entries, and clears the edit grant.
    - **For `/handoff`:** Present the diff/changes to the user and **wait for their explicit `/approve` or `/object`** before calling `pathfinder_work_finish` (`approve` or `object`). **Never self-approve** a handoff; unreviewed edits must not be marked `vouched`. On `/object`, fix only the objected issue and re-present for review.
-5. **Inspect records:** Always call `pathfinder_why` for `/why` and `pathfinder_coverage` for `/coverage` and report their results faithfully without inflating counts.
+5. **Inspect records:** Always call `pathfinder_report` with `view: "why"` for `/why` and `view: "coverage"` for `/coverage` and report their results faithfully without inflating counts.
 
 ## 6. CLI Fallback (Harnesses Without MCP)
 
@@ -86,7 +86,7 @@ If MCP tools are not wired (for example, in Pi or shell-only environments), ever
 
 ```sh
 pathfinder tool --list
-printf '%s' '{"workspace":"."}' | pathfinder tool pathfinder_session_start --stdin
+printf '%s' '{"action":"start","workspace":"."}' | pathfinder tool pathfinder_session --stdin
 ```
 
 ## References
