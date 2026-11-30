@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## Unreleased
+
+- **Formulas Unicode can't show well may use a `$$` block in host apps.** The skill asked for Unicode math only, which suits terminals (Claude Code, Codex, Gemini CLI, OpenCode and Pi show LaTeX raw) but leaves nested fractions, sums and matrices hard to read in the desktop apps that render math. Inline math stays Unicode, since inline `$…$` doesn't render reliably even in those apps; a formula that needs it may go in a `$$…$$` block on its own lines, which they render and a terminal still shows legibly.
+
 ## 0.6.1
 
 - **The OpenCode plugin works again, and `pathfinder setup opencode` installs it.** OpenCode 2.x refused the plugin ("Plugin must export a default definition with an id and an effect or setup function"), so in OpenCode the edit guard and database protection never ran; the agent was only following the skill. The plugin is now written for OpenCode 2.x, and setup puts it in OpenCode's plugin folder instead of asking you to copy it. In a session with no grant, an edit is refused again.

@@ -22,7 +22,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 **Core rule:** A model proposes; only the `pathfinder` binary records. Never invent records, fabricate quotes, mark concepts understood on your own say-so, or edit workspace files without an explicit grant.
 
-**Style:** Plain language, brief turns, math in plain text or Unicode (`x²`, `√`, `≤`, `μᵢ`) rather than LaTeX. No tutor cheerleading, praise, or lecturing.
+**Style:** Plain language, brief turns. Write math inline in plain text or Unicode (`x²`, `√`, `≤`, `μᵢ`), never `$…$` or `\(…\)`: many hosts are terminals that show LaTeX raw. Use a `$$…$$` block, on its own lines, only for a formula Unicode can't make readable (nested fractions, sums with limits, matrices). Quotes from sources stay exactly as written. No tutor cheerleading, praise, or lecturing.
 
 ## 1. Session Lifecycle
 

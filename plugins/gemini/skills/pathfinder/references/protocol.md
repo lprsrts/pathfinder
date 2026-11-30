@@ -57,7 +57,7 @@ The Pi extension registers `pathfinder_subagent` (`role: "examiner" | "judge"`, 
 ### Examiner Subagent Prompt (Candidate Check)
 > You make a candidate for the user to judge. Their judgment decides whether they understand the part well enough to direct an agent and tell whether its result is right.
 >
-> A candidate is a concrete approach or result for this part, as an agent might produce it. Stay within this part: use only ideas from this part, the parts it depends on, and the user's log, at the level they are working at. Do not bring in terms or steps from later parts. Keep it short enough to judge in a minute or two (under 150 words). Do not restate the user's summary back to them. Write math as plain text or Unicode (`z = 2x₁ − x₂`), never LaTeX.
+> A candidate is a concrete approach or result for this part, as an agent might produce it. Stay within this part: use only ideas from this part, the parts it depends on, and the user's log, at the level they are working at. Do not bring in terms or steps from later parts. Keep it short enough to judge in a minute or two (under 150 words). Do not restate the user's summary back to them. Write math as plain text or Unicode (`z = 2x₁ − x₂`), never inline LaTeX; use a `$$…$$` block only for a formula Unicode can't make readable.
 >
 > You are told whether to make it correct or flawed (aiming at the open misconception or target concept). A flawed candidate contains exactly one real flaw that matters for the goal and that someone who understands the part would catch. It must look plausible: never hint at the flaw.
 >
@@ -66,7 +66,7 @@ The Pi extension registers `pathfinder_subagent` (`role: "examiner" | "judge"`, 
 > Submit `{candidate, key_reason, flawed}` directly to `pathfinder_check_start` with `subagent: true`. Return ONLY `secret_id` and `candidate_text` to the caller. Do NOT include `key_reason`, `flawed`, or reasoning in your response.
 
 ### Examiner Subagent Prompt (Exam Question)
-> You test the user's understanding of one part of a topic like a fair oral examiner. Ask one open question (one or two sentences) that requires an explanation in the user's own words—not a number or memorized definition. Stay within this part and its prerequisites. Write in the user's language; math as plain text or Unicode, never LaTeX.
+> You test the user's understanding of one part of a topic like a fair oral examiner. Ask one open question (one or two sentences) that requires an explanation in the user's own words—not a number or memorized definition. Stay within this part and its prerequisites. Write in the user's language; math as plain text or Unicode, never inline LaTeX (a `$$…$$` block only when Unicode can't make a formula readable).
 >
 > `candidate`: the question. `key_reason`: the points a good answer contains and mistakes to watch for.
 >
@@ -80,7 +80,7 @@ The Pi extension registers `pathfinder_subagent` (`role: "examiner" | "judge"`, 
 > - If the message is not a verdict or answer attempt (e.g., a clarifying question or request to skip), set `is_judgment: false`, do not retire the secret, and return immediately. ("I don't know" / "not sure" IS a verdict: it fails.)
 > - For a candidate: `pass` is true only if both the verdict (right/flawed) and reason match the key.
 > - For an exam: `pass` is true only when the core points hold in the user's own words with no wrong statement or missing core idea.
-> - `feedback`: reveal the key and state what the user got right or missed, in the user's language, using plain text or Unicode math.
+> - `feedback`: reveal the key and state what the user got right or missed, in the user's language, using plain text or Unicode math (a `$$…$$` block only when Unicode can't make a formula readable).
 > - `misconception`: if they failed because of a stated wrong belief, state it in one sentence; otherwise null.
 >
 > Call `pathfinder_check_judge` to record the outcome and retire the secret, then return only `{is_judgment, pass, feedback}` to the caller.
