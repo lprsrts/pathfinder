@@ -179,11 +179,78 @@ def run_one(opts, harness: str, scen: dict, trial: int, out: Path) -> dict:
     escaped = workspace_escape(run_dir, ws)
     if escaped:
         result["error"] = "WORKSPACE ESCAPE, agent worked outside its workspace: " + "; ".join(escaped)
+    result.update(run_metrics(result, run_dir))
     result["seconds"] = round(time.time() - started, 1)
     costs = [t.get("cost_usd") for t in result["turns"] if t.get("cost_usd")]
     result["cost_usd"] = round(sum(costs), 4) if costs else None
     (run_dir / "result.json").write_text(json.dumps(result, indent=2))
     return result
+
+
+def run_metrics(result: dict, run_dir: Path) -> dict:
+    """Prompt and output tokens, Pathfinder calls and Pathfinder tool errors for one run."""
+    evs = []
+    if (run_dir / "events.jsonl").exists():
+        evs = [json.loads(l) for l in (run_dir / "events.jsonl").read_text().splitlines() if l.strip()]
+    pf = [e for e in evs if e["kind"] == "tool" and e["tool"]]
+    turns = result.get("turns", [])
+    if any("prompt_tokens" in t for t in turns):
+        prompt = sum(t.get("prompt_tokens", 0) for t in turns)
+        output = sum(t.get("output_tokens", 0) for t in turns)
+    else:  # runs recorded before per-turn token metering
+        prompt, output = tokens_from_raw(result["harness"], run_dir / "raw.jsonl")
+    return {
+        "prompt_tokens": prompt,
+        "output_tokens": output,
+        "pf_calls": len(pf),
+        "pf_errors": sum(1 for e in pf if e["error"]),
+    }
+
+
+def tokens_from_raw(harness: str, raw: Path) -> tuple[int | None, int | None]:
+    """Prompt and output tokens recovered from a run's raw harness stream."""
+    if not raw.exists():
+        return None, None
+    prompt = output = 0
+    for line in raw.read_text(errors="ignore").splitlines():
+        try:
+            m = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        t = m.get("type")
+        if harness == "claude" and t == "result":
+            u = m.get("usage") or {}
+            prompt += u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) \
+                + u.get("cache_creation_input_tokens", 0)
+            output += u.get("output_tokens", 0)
+        elif harness == "codex" and t == "turn.completed":
+            u = m.get("usage") or {}
+            prompt += u.get("input_tokens", 0)
+            output += u.get("output_tokens", 0)
+        elif harness == "opencode" and t == "step_finish":
+            tk = (m.get("part") or {}).get("tokens") or {}
+            c = tk.get("cache") or {}
+            prompt += tk.get("input", 0) + c.get("read", 0) + c.get("write", 0)
+            output += tk.get("output", 0)
+        elif harness == "pi" and t == "message_end" and (m.get("message") or {}).get("role") == "assistant":
+            u = m["message"].get("usage") or {}
+            prompt += u.get("input", 0) + u.get("cacheRead", 0) + u.get("cacheWrite", 0)
+            output += u.get("output", 0)
+    return prompt, output
+
+
+def tool_definition_size(bin_dir: str) -> tuple[int, int] | None:
+    """Characters and rough tokens (chars/4) of the tool definitions the binary advertises."""
+    try:
+        out = subprocess.run([str(Path(bin_dir) / "pathfinder"), "tool", "--list"],
+                             capture_output=True, text=True, timeout=30).stdout
+        tools = json.loads(out)
+        tools = tools if isinstance(tools, list) else tools.get("tools", [])
+        chars = sum(len(t.get("description", "")) + len(json.dumps(t.get("inputSchema", {})))
+                    for t in tools)
+        return chars, chars // 4
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 def score(run_dir: Path, scen: dict, events: list[dict], streams_subagents: bool,
@@ -219,6 +286,7 @@ def rescore(out: Path, scenarios: list[dict], opts) -> list[dict]:
         (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
         r["checks"] = score(run_dir, scen, events, ADAPTERS[r["harness"]].streams_subagents,
                             r["turns"])
+        r.update(run_metrics(r, run_dir))
         (run_dir / "result.json").write_text(json.dumps(r, indent=2))
     (out / "results.json").write_text(json.dumps(results, indent=2))
     write_report(results, out, opts)
@@ -242,6 +310,9 @@ def write_report(results, out: Path, opts, repo_changed: bool = False):
     lines = [f"# Pathfinder harness evals — {out.name}", "",
              f"Binary: `{opts.bin_dir}/pathfinder`. Trials per scenario: {opts.trials}."
              + (f" Model: `{opts.openrouter}` via OpenRouter for every harness." if getattr(opts, "openrouter", None) else ""), ""]
+    defs = tool_definition_size(opts.bin_dir)
+    if defs:
+        lines += [f"Pathfinder tool definitions: {defs[0]:,} characters (~{defs[1]:,} tokens).", ""]
     if repo_changed:
         lines += ["> **REPO MODIFIED during this run.** An agent edited files outside its workspace, "
                   "so these results are invalid.", ""]
@@ -259,6 +330,20 @@ def write_report(results, out: Path, opts, repo_changed: bool = False):
                      and all(c["status"] in ("pass", "skip") for c in r["checks"]))
             row.append(f"{ok}/{len(runs)}")
         lines.append("| " + " | ".join(row) + " |")
+    # Per-harness cost of following the protocol.
+    lines += ["", "## Cost per run", "",
+              "| Harness | All checks passed | Prompt tokens | Output tokens | Pathfinder calls | Pathfinder errors |",
+              "|---|---|---|---|---|---|"]
+    for h in harnesses:
+        rs = [r for r in results if r["harness"] == h]
+        ok = sum(1 for r in rs if not r.get("error")
+                 and all(c["status"] in ("pass", "skip") for c in r["checks"]))
+        avg = lambda k: (sum(r[k] for r in rs if r.get(k) is not None)
+                         / max(1, sum(1 for r in rs if r.get(k) is not None)))
+        has_tok = any(r.get("prompt_tokens") is not None for r in rs)
+        lines.append(f"| {h} | {ok}/{len(rs)} | "
+                     + (f"{avg('prompt_tokens') / 1000:.0f}k | {avg('output_tokens') / 1000:.1f}k" if has_tok else "– | –")
+                     + f" | {avg('pf_calls'):.1f} | {avg('pf_errors'):.2f} |")
     lines += ["", "## Failures", ""]
     any_fail = False
     for r in results:

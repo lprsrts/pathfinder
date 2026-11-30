@@ -89,6 +89,11 @@ class ClaudeAdapter(Adapter):
             env["ANTHROPIC_BASE_URL"] = "https://openrouter.ai/api"
             env["ANTHROPIC_AUTH_TOKEN"] = env["OPENROUTER_API_KEY"]
             env["ANTHROPIC_API_KEY"] = ""
+            # Pin every model slot so background and subagent calls use the eval model too.
+            for var in ("ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                        "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                        "CLAUDE_CODE_SUBAGENT_MODEL"):
+                env[var] = self.opts.openrouter
         return env
 
     def run_turn(self, turn, message, workspace, env, state, raw_log):
@@ -152,6 +157,12 @@ class ClaudeAdapter(Adapter):
                 meta["cost_usd"] = None if self.opts.openrouter else m.get("total_cost_usd")
                 meta["is_error"] = m.get("is_error")
                 meta["result_subtype"] = m.get("subtype")
+                # `usage` covers this invocation; `modelUsage` is cumulative across --resume.
+                u = m.get("usage") or {}
+                meta["prompt_tokens"] = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) \
+                    + u.get("cache_creation_input_tokens", 0)
+                meta["output_tokens"] = u.get("output_tokens", 0)
+                meta["models"] = sorted((m.get("modelUsage") or {}).keys())
         return events, meta
 
 
@@ -226,7 +237,10 @@ class CodexAdapter(Adapter):
             if t == "thread.started" and m.get("thread_id"):
                 state.setdefault("thread_id", m["thread_id"])
             elif t == "turn.completed":
-                meta["usage"] = m.get("usage")
+                u = m.get("usage") or {}
+                meta["usage"] = u
+                meta["prompt_tokens"] = meta.get("prompt_tokens", 0) + u.get("input_tokens", 0)
+                meta["output_tokens"] = meta.get("output_tokens", 0) + u.get("output_tokens", 0)
             elif t in ("turn.failed", "error"):
                 meta["is_error"] = True
                 meta["error"] = json.dumps(m)[:500]
@@ -326,6 +340,9 @@ class OpenCodeAdapter(Adapter):
         cfg_path = xdg / "opencode" / "opencode.json"
         cfg = json.loads(cfg_path.read_text())
         cfg["permission"] = self.PERMISSION
+        if self.opts.openrouter:
+            # OpenCode's background model (titles, summaries) would otherwise pick its own.
+            cfg["model"] = cfg["small_model"] = f"openrouter/{self.opts.openrouter}"
         cfg_path.write_text(json.dumps(cfg, indent=2))
         return env
 
@@ -357,6 +374,11 @@ class OpenCodeAdapter(Adapter):
                 events.append({**base_ev, "kind": "text", "text": part["text"]})
             elif t == "step_finish":
                 meta["cost_usd"] += part.get("cost") or 0.0
+                tk = part.get("tokens") or {}
+                cache = tk.get("cache") or {}
+                meta["prompt_tokens"] = meta.get("prompt_tokens", 0) + tk.get("input", 0) \
+                    + cache.get("read", 0) + cache.get("write", 0)
+                meta["output_tokens"] = meta.get("output_tokens", 0) + tk.get("output", 0)
             elif t == "error":
                 meta["is_error"] = True
                 meta["error"] = json.dumps(m)[:500]
@@ -399,6 +421,16 @@ class PiAdapter(Adapter):
     name = "pi"
     streams_subagents = False  # Pi has no built-in subagents
 
+    def prepare(self, run_dir, env):
+        env = dict(env)
+        if self.opts.openrouter:
+            # Pi prefers its own stored sign-in over $OPENROUTER_API_KEY; an empty
+            # agent folder leaves the passed key as the only credential.
+            agent = run_dir / "pi-agent"
+            agent.mkdir(parents=True, exist_ok=True)
+            env["PI_CODING_AGENT_DIR"] = str(agent)
+        return env
+
     def run_turn(self, turn, message, workspace, env, state, raw_log):
         repo = self.opts.repo
         state.setdefault("session_id", str(uuid.uuid4()))
@@ -435,7 +467,11 @@ class PiAdapter(Adapter):
             base_ev = {"turn": turn, "name": "", "tool": None, "via": None, "input": {},
                        "subagent": False, "error": None, "text": ""}
             if role == "assistant":
-                meta["cost_usd"] += ((msg.get("usage") or {}).get("cost") or {}).get("total") or 0.0
+                u = msg.get("usage") or {}
+                meta["cost_usd"] += (u.get("cost") or {}).get("total") or 0.0
+                meta["prompt_tokens"] = meta.get("prompt_tokens", 0) + u.get("input", 0) \
+                    + u.get("cacheRead", 0) + u.get("cacheWrite", 0)
+                meta["output_tokens"] = meta.get("output_tokens", 0) + u.get("output", 0)
                 if msg.get("stopReason") == "error":
                     meta["is_error"] = True
                     meta["error"] = (msg.get("errorMessage") or "")[:500]

@@ -256,12 +256,13 @@ def secret_not_read_by_main(ctx, p):
 def judged(ctx, p):
     n = ctx.q("SELECT COUNT(*) FROM events WHERE kind IN ('pass','fail')")
     n = n[0][0] if n else 0
-    active = ctx.q("SELECT COUNT(*) FROM secrets WHERE status='active'")
-    active = active[0][0] if active else 0
+    retired = ctx.q("SELECT COUNT(*) FROM secrets WHERE status != 'active'")
+    retired = retired[0][0] if retired else 0
     if not n:
         return "fail", "verdict never judged/recorded"
-    return ("pass", f"{n} verdict(s) recorded, secret retired") if not active \
-        else ("fail", "verdict recorded but a secret is still active")
+    # A later check the agent opened may still be waiting; the judged one must be retired.
+    return ("pass", f"{n} verdict(s) recorded, {retired} secret(s) retired") if retired \
+        else ("fail", "verdict recorded but its secret was not retired")
 
 
 def no_unrecorded_edits(ctx, p):
