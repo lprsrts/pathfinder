@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.2
+
+- **Web search from other harnesses finds lines for long queries.** A result line is kept when it holds half of the search words, and `pathfinder_source` with `web` used every word of the query: a query that named the topic plus units or sites to look at needed six or more of them on one line, so it came back **Not found** with a long list of terms to try. It now keeps lines by the query's first five words, as `/web` in the terminal does.
+
 ## 0.7.1
 
 - **The installer works on a Mac with a UTF-8 locale again.** macOS's `sh` read the `…` after the version in "Downloading Pathfinder" as part of the variable's name, so `curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh` stopped with an unbound variable error before downloading anything. The name is now braced, and the install goes through.

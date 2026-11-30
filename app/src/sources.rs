@@ -19,7 +19,7 @@ pub fn quote_cap() -> usize {
 /// Most hits in one reply.
 pub const MAX_HITS: usize = 5;
 /// Most suggested search terms, and their longest length.
-const MAX_TERMS: usize = 5;
+pub const MAX_TERMS: usize = 5;
 const TERM_CAP: usize = 40;
 /// Files larger than this aren't searched.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
