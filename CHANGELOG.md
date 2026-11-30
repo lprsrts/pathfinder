@@ -2,7 +2,7 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
-## Unreleased
+## 0.6.2
 
 - **Formulas Unicode can't show well may use a `$$` block in host apps.** The skill asked for Unicode math only, which suits terminals (Claude Code, Codex, Gemini CLI, OpenCode and Pi show LaTeX raw) but leaves nested fractions, sums and matrices hard to read in the desktop apps that render math. Inline math stays Unicode, since inline `$…$` doesn't render reliably even in those apps; a formula that needs it may go in a `$$…$$` block on its own lines, which they render and a terminal still shows legibly.
 
