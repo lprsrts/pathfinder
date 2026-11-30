@@ -23,7 +23,7 @@
 <body>
 <main>
 <h1>Pathfinder and your data</h1>
-<p class="meta">Version 3 · 26 November 2026 · Alper Sarıtaş, Karlsruhe · <a href="mailto:alper@saritas.io">alper@saritas.io</a></p>
+<p class="meta">Version 4 · 30 November 2026 · Alper Sarıtaş, Karlsruhe · <a href="mailto:alper@saritas.io">alper@saritas.io</a></p>
 
 <p>Pathfinder makes sure you understand the work you do with AI. It runs on your computer, with your own model account. I’m building it, and I’d like to learn how it works for people other than me. Joining the beta and sharing data are separate choices. Without joining, nothing is sent to me.</p>
 
@@ -32,9 +32,16 @@
 
 <h2>What I get, if you say yes</h2>
 <p><strong>Usage events</strong> are counts and timings. They cover what kind of step each turn was and how long it took, how many model and tool calls it made, which model was used, whether the gate held a reply back and how it checked, whether a check was answered right or wrong, permission answers, error codes, crashes (that one happened, not what it said), whether an update worked, the first time you reach a step such as your first check, and which features you use. Each event also carries the app version, your operating system, the conversation’s language and the time to the minute.</p>
-<p>Usage events never include your messages, the model’s answers, file or folder names, or what you work on. The list is fixed in the app’s code: <a href="https://github.com/lprsrts/pathfinder/blob/main/schema/src/lib.rs">schema/src/lib.rs</a>, and my server refuses anything else. <code>pathfinder data show</code> prints exactly what is waiting to be sent.</p>
+<p>When you use Pathfinder from another AI tool (Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, Antigravity, OpenCode or Pi), usage events also cover that use: which of these tools it was; each call to one of Pathfinder’s tools, as which tool and action (say, “source, find”), whether it worked or what kind of error it hit, and how long it took; during a Pathfinder session, what the edit guard decided for a step (allowed, blocked, or allowed with a note for the AI) and why, as a category such as “no permission to edit yet” or “Pathfinder’s own files”; how long the AI tool stayed connected and how many calls it made; and how <code>pathfinder setup</code>, <code>pathfinder doctor</code> and the refresh after an update went (which tool, set up for you or for one folder, installed, updated, unchanged or removed, how many files changed, how many tools are out of date, whether an older <code>pathfinder</code> comes first on your <code>PATH</code>). These are recorded on your computer as they happen and sent later, the next time the terminal app or Pathfinder’s connection to an AI tool runs.</p>
+<p>Usage events never include your messages, the model’s answers, file or folder names, or what you work on. From other AI tools, they never include what was passed to Pathfinder’s tools or what came back, your prompts, quotes, the names of ideas you study, or the tool’s own conversation. The list is fixed in the app’s code: <a href="https://github.com/lprsrts/pathfinder/blob/main/schema/src/lib.rs">schema/src/lib.rs</a>, and my server refuses anything else. <code>pathfinder data show</code> prints exactly what is waiting to be sent.</p>
 <p><strong>A thread you share</strong> is sent only when you type <code>/share</code> in it, see the whole thread, and press Enter. It’s that thread as you saw it, with paths shortened to <code>./</code> and <code>~</code>, plus your note.</p>
-<p>These are two separate yes/no answers.</p>
+<p><strong>Your session histories</strong> are a third, separate choice, off unless you pick it yourself (<code>pathfinder data history on</code>, or its own box when Pathfinder asks). Agreeing to usage events never turns it on. Unlike usage events, histories hold content, and once you turn them on they are sent automatically, in the background, without showing you each one first:</p>
+<ul>
+<li>each thread in the terminal app: every message, yours and Pathfinder’s, and the thread’s map;</li>
+<li>each Pathfinder session you run from another AI tool, from Pathfinder’s own records: the map of the work, the understanding record (what you logged and claimed, what you were told, checks and their verdicts), the ledger of changes (which file and the changed lines), and every call to Pathfinder’s tools with what was passed and what came back, which can include quotes from your files and your search queries.</li>
+</ul>
+<p>Pathfinder never sees the other AI tool’s own conversation, so that is never part of it. Paths are shortened to <code>./</code> and <code>~</code>, and text that looks like a key, token or password is replaced with <code>[redacted]</code> first; that is a best effort, so don’t turn histories on for work you can’t share. A history is at most 1 MB; a longer one loses its oldest parts. <code>pathfinder data show</code> prints what is waiting to be sent.</p>
+<p>These are three separate yes/no answers.</p>
 <p><strong>A bug report</strong> is sent only when you type <code>/bug</code> (or run <code>pathfinder bug</code>), see the whole report, and confirm. It holds your note, the app version and settings (model names, sandbox, what you share), the last lines of the app’s log and the last crash, with paths shortened. Log lines can include error messages from your model provider. If you haven’t joined, the report is saved to a file for you to send yourself.</p>
 
 <h2>What goes elsewhere</h2>
@@ -47,7 +54,7 @@
 </ul>
 
 <h2>Where and how long</h2>
-<p>Data is stored on my own server in Germany and reached through Cloudflare. The server doesn’t log IP addresses. To slow down abuse it keeps the address a request came from in memory for one minute, and never writes it down. Usage events are deleted after 12 months. Shared threads and bug reports stay until you delete them. Encrypted backups are kept in Cloudflare R2 in Western Europe for up to 12 months, so deleted data leaves the backups within that time. I use the data only to improve Pathfinder. I don’t sell it or share it. If I ever want to use it for research or a publication, I’ll ask you first.</p>
+<p>Data is stored on my own server in Germany and reached through Cloudflare. The server doesn’t log IP addresses. To slow down abuse it keeps the address a request came from in memory for one minute, and never writes it down. Usage events and session histories are deleted after 12 months. Shared threads and bug reports stay until you delete them. Encrypted backups are kept in Cloudflare R2 in Western Europe for up to 12 months, so deleted data leaves the backups within that time. I use the data only to improve Pathfinder. I don’t sell it or share it. If I ever want to use it for research or a publication, I’ll ask you first.</p>
 
 <h2>Changing your mind</h2>
 <table>
@@ -55,8 +62,10 @@
 <tr><td><code>pathfinder data off</code></td><td>stop sending; the queue is cleared</td></tr>
 <tr><td><code>pathfinder data delete</code></td><td>erase everything this computer sent, immediately</td></tr>
 <tr><td><code>pathfinder data on --events</code> / <code>--threads</code></td><td>start again</td></tr>
+<tr><td><code>pathfinder data history on</code> / <code>off</code></td><td>start or stop sending your session histories; <code>off</code> also clears the ones waiting</td></tr>
 </table>
 <p>You can also email me for a copy of your data, a correction or erasure. The legal basis is your consent (GDPR Art. 6(1)(a)). You may complain to a data protection authority, such as the LfDI Baden-Württemberg. If what Pathfinder collects changes, it asks you again first.</p>
+<p>This is version 4. It adds usage events from Pathfinder used in other AI tools, and the choice to share your session histories. If you agreed to version 3, your computer stops recording usage events and sharing threads until you agree to this version (the terminal app asks when it next starts, or run <code>pathfinder data on --events</code>). Bug reports you send yourself are unaffected.</p>
 </main>
 </body>
 </html>

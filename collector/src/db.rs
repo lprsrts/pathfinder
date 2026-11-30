@@ -1,5 +1,6 @@
-//! The collector's database: invites, installs, events, shared threads and
-//! gate-proxy counts. Tokens are stored as SHA-256 hashes only.
+//! The collector's database: invites, installs, events, shared threads,
+//! session histories and gate-proxy counts. Tokens are stored as SHA-256
+//! hashes only.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -23,6 +24,10 @@ pub const MAX_THREADS_PER_INSTALL: i64 = 50;
 
 /// Most bug reports one install may send.
 pub const MAX_REPORTS_PER_INSTALL: i64 = 100;
+
+/// Most session histories one install may keep here (a newer copy of the
+/// same session replaces the older one and doesn't count twice).
+pub const MAX_HISTORIES_PER_INSTALL: i64 = 2_000;
 
 /// One day of gate use: date, forwarded, capped, upstream errors.
 pub type GateDay = (String, u32, u32, u32);
@@ -48,6 +53,7 @@ pub struct Link {
     pub code: String,
     pub events: bool,
     pub threads: bool,
+    pub histories: bool,
     /// Set once someone on the list approved it.
     pub email: Option<String>,
 }
@@ -91,6 +97,8 @@ pub struct Install {
     pub notice: u32,
     pub events: bool,
     pub threads: bool,
+    /// Session histories, content included (notice 4).
+    pub histories: bool,
 }
 
 pub fn hash(token: &str) -> String {
@@ -207,8 +215,31 @@ impl Db {
                  day TEXT NOT NULL,
                  count INTEGER NOT NULL,
                  PRIMARY KEY (install, day)
+             );
+             CREATE TABLE IF NOT EXISTS histories (
+                 id TEXT NOT NULL,
+                 install TEXT NOT NULL REFERENCES installs(install) ON DELETE CASCADE,
+                 kind TEXT NOT NULL,
+                 json TEXT NOT NULL,
+                 received_at INTEGER NOT NULL,
+                 PRIMARY KEY (install, id)
              );",
         )?;
+        // Notice 4 added the histories answer; databases from before get it
+        // as a column that defaults to no.
+        for table in ["installs", "links"] {
+            let has: bool = conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'histories'"
+                ))?
+                .exists([])?;
+            if !has {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN histories INTEGER NOT NULL DEFAULT 0"),
+                    [],
+                )?;
+            }
+        }
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -232,6 +263,7 @@ impl Db {
         notice: u32,
         events: bool,
         threads: bool,
+        histories: bool,
     ) -> Result<Option<String>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -255,11 +287,11 @@ impl Db {
             params![code, t],
         )?;
         tx.execute(
-            "INSERT INTO installs (install, token_hash, label, notice, events, threads, enrolled_at, consent_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO installs (install, token_hash, label, notice, events, threads, histories, enrolled_at, consent_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7)
              ON CONFLICT(install) DO UPDATE SET token_hash = ?2, label = ?3, notice = ?4,
-                 events = ?5, threads = ?6, consent_at = ?7, stopped = 0",
-            params![install, hash(&token), label, notice, events, threads, t],
+                 events = ?5, threads = ?6, histories = ?8, consent_at = ?7, stopped = 0",
+            params![install, hash(&token), label, notice, events, threads, t, histories],
         )?;
         tx.commit()?;
         Ok(Some(token))
@@ -316,6 +348,7 @@ impl Db {
         notice: u32,
         events: bool,
         threads: bool,
+        histories: bool,
     ) -> Result<Option<(String, String)>> {
         let conn = self.0.lock().unwrap();
         conn.execute(
@@ -331,9 +364,9 @@ impl Db {
         let secret = random_hex(32);
         let code = link_code();
         conn.execute(
-            "INSERT INTO links (code, secret_hash, install, notice, events, threads, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![code, hash(&secret), install, notice, events, threads, now()],
+            "INSERT INTO links (code, secret_hash, install, notice, events, threads, histories, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7)",
+            params![code, hash(&secret), install, notice, events, threads, now(), histories],
         )?;
         Ok(Some((code, secret)))
     }
@@ -345,13 +378,14 @@ impl Db {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT code, events, threads, email FROM links WHERE code = ?1 AND created_at >= ?2",
+                "SELECT code, events, threads, email, histories FROM links WHERE code = ?1 AND created_at >= ?2",
                 params![code.trim().to_uppercase(), now() - LINK_SECS],
                 |r| {
                     Ok(Link {
                         code: r.get(0)?,
                         events: r.get(1)?,
                         threads: r.get(2)?,
+                        histories: r.get(4)?,
                         email: r.get(3)?,
                     })
                 },
@@ -375,10 +409,10 @@ impl Db {
     pub fn poll_link(&self, secret: &str) -> Result<LinkState> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
-        type Row = (String, String, u32, bool, bool, i64, Option<String>);
+        type Row = (String, String, u32, bool, bool, i64, Option<String>, bool);
         let row: Option<Row> = tx
             .query_row(
-                "SELECT code, install, notice, events, threads, created_at, email
+                "SELECT code, install, notice, events, threads, created_at, email, histories
                  FROM links WHERE secret_hash = ?1",
                 params![hash(secret)],
                 |r| {
@@ -390,11 +424,13 @@ impl Db {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((code, install, notice, events, threads, created_at, email)) = row else {
+        let Some((code, install, notice, events, threads, created_at, email, histories)) = row
+        else {
             return Ok(LinkState::Gone);
         };
         let Some(email) = email else {
@@ -412,11 +448,11 @@ impl Db {
         let token = random_hex(32);
         let t = now();
         tx.execute(
-            "INSERT INTO installs (install, token_hash, label, notice, events, threads, enrolled_at, consent_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO installs (install, token_hash, label, notice, events, threads, histories, enrolled_at, consent_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7)
              ON CONFLICT(install) DO UPDATE SET token_hash = ?2, label = ?3, notice = ?4,
-                 events = ?5, threads = ?6, consent_at = ?7, stopped = 0",
-            params![install, hash(&token), email, notice, events, threads, t],
+                 events = ?5, threads = ?6, histories = ?8, consent_at = ?7, stopped = 0",
+            params![install, hash(&token), email, notice, events, threads, t, histories],
         )?;
         tx.execute("DELETE FROM links WHERE code = ?1", params![code])?;
         tx.commit()?;
@@ -430,7 +466,7 @@ impl Db {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT install, label, notice, events, threads, stopped FROM installs WHERE token_hash = ?1",
+                "SELECT install, label, notice, events, threads, stopped, histories FROM installs WHERE token_hash = ?1",
                 params![hash(token)],
                 |r| {
                     Ok((
@@ -440,6 +476,7 @@ impl Db {
                             notice: r.get(2)?,
                             events: r.get(3)?,
                             threads: r.get(4)?,
+                            histories: r.get(6)?,
                         },
                         r.get::<_, bool>(5)?,
                     ))
@@ -454,10 +491,11 @@ impl Db {
         notice: u32,
         events: bool,
         threads: bool,
+        histories: bool,
     ) -> Result<()> {
         self.0.lock().unwrap().execute(
-            "UPDATE installs SET notice = ?2, events = ?3, threads = ?4, consent_at = ?5 WHERE install = ?1",
-            params![install, notice, events, threads, now()],
+            "UPDATE installs SET notice = ?2, events = ?3, threads = ?4, histories = ?6, consent_at = ?5 WHERE install = ?1",
+            params![install, notice, events, threads, now(), histories],
         )?;
         Ok(())
     }
@@ -465,7 +503,7 @@ impl Db {
     /// Stops collecting from an install (its next upload gets 410).
     pub fn stop(&self, label_or_install: &str) -> Result<usize> {
         Ok(self.0.lock().unwrap().execute(
-            "UPDATE installs SET stopped = 1, events = 0, threads = 0 WHERE install = ?1 OR label = ?1",
+            "UPDATE installs SET stopped = 1, events = 0, threads = 0, histories = 0 WHERE install = ?1 OR label = ?1",
             params![label_or_install],
         )?)
     }
@@ -515,6 +553,41 @@ impl Db {
         conn.execute(
             "INSERT OR REPLACE INTO threads (id, install, json, received_at) VALUES (?1, ?2, ?3, ?4)",
             params![thread.id, install, serde_json::to_string(thread)?, now()],
+        )?;
+        Ok(true)
+    }
+
+    /// Stores a session history; a newer copy of the same session replaces
+    /// the older one. False when the install already keeps
+    /// [`MAX_HISTORIES_PER_INSTALL`].
+    pub fn add_history(
+        &self,
+        install: &str,
+        history: &pathfinder_schema::SharedHistory,
+    ) -> Result<bool> {
+        let conn = self.0.lock().unwrap();
+        let (count, again): (i64, bool) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(id = ?2), 0) > 0 FROM histories WHERE install = ?1",
+            params![install, history.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if count >= MAX_HISTORIES_PER_INSTALL && !again {
+            return Ok(false);
+        }
+        let kind = serde_json::to_value(history.kind)?
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        conn.execute(
+            "INSERT OR REPLACE INTO histories (id, install, kind, json, received_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                history.id,
+                install,
+                kind,
+                serde_json::to_string(history)?,
+                now()
+            ],
         )?;
         Ok(true)
     }
@@ -753,6 +826,11 @@ impl Db {
         let cutoff = now() - RETENTION_DAYS * 86_400;
         let conn = self.0.lock().unwrap();
         let n = conn.execute("DELETE FROM events WHERE at < ?1", params![cutoff])?;
+        // Session histories hold content: they go after the same time.
+        conn.execute(
+            "DELETE FROM histories WHERE received_at < ?1",
+            params![cutoff],
+        )?;
         for table in ["gate_use", "gate_daily", "fetches"] {
             conn.execute(
                 &format!("DELETE FROM {table} WHERE CAST(day AS INTEGER) < ?1"),
@@ -770,7 +848,9 @@ impl Db {
                     (SELECT COUNT(*) FROM events e WHERE e.install = i.install),
                     (SELECT COUNT(*) FROM threads t WHERE t.install = i.install),
                     (SELECT MAX(at) FROM events e WHERE e.install = i.install),
-                    (SELECT COALESCE(SUM(count), 0) FROM gate_use g WHERE g.install = i.install)
+                    (SELECT COALESCE(SUM(count), 0) FROM gate_use g WHERE g.install = i.install),
+                    i.histories,
+                    (SELECT COUNT(*) FROM histories h WHERE h.install = i.install)
              FROM installs i ORDER BY i.enrolled_at",
         )?;
         let rows = stmt
@@ -778,13 +858,15 @@ impl Db {
                 let yes = |b: bool| if b { "yes" } else { "no" };
                 let last: Option<i64> = r.get(6)?;
                 Ok(format!(
-                    "{:<20} events:{:<3} threads:{:<3}{} {:>7} events {:>4} threads {:>6} gate checks  last {}",
+                    "{:<20} events:{:<3} threads:{:<3} histories:{:<3}{} {:>7} events {:>4} threads {:>5} histories {:>6} gate checks  last {}",
                     r.get::<_, String>(0)?,
                     yes(r.get(1)?),
                     yes(r.get(2)?),
+                    yes(r.get(8)?),
                     if r.get::<_, bool>(3)? { " STOPPED" } else { "" },
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(9)?,
                     r.get::<_, i64>(7)?,
                     last.map(|t| format!("{} days ago", (now() - t) / 86_400))
                         .unwrap_or_else(|| "never".into()),
@@ -794,10 +876,11 @@ impl Db {
         Ok(rows)
     }
 
-    /// Writes `events.jsonl`, `threads.jsonl` and `installs.jsonl` into
-    /// `dir`. Each row names its person by a pseudonym (a hash of the
-    /// label, stable across exports) unless `with_labels`.
-    pub fn export(&self, dir: &Path, with_labels: bool) -> Result<(usize, usize)> {
+    /// Writes `events.jsonl`, `threads.jsonl`, `histories.jsonl`,
+    /// `reports.jsonl` and `installs.jsonl` into `dir`. Each row names its
+    /// person by a pseudonym (a hash of the label, stable across exports)
+    /// unless `with_labels`. Returns (events, threads, histories) written.
+    pub fn export(&self, dir: &Path, with_labels: bool) -> Result<(usize, usize, usize)> {
         use std::io::Write;
         std::fs::create_dir_all(dir)?;
         let who = |label: &str| -> String {
@@ -830,6 +913,10 @@ impl Db {
             "threads.jsonl",
             "SELECT i.label, t.json FROM threads t JOIN installs i USING (install) ORDER BY t.received_at",
         )?;
+        let h = out(
+            "histories.jsonl",
+            "SELECT i.label, h.json FROM histories h JOIN installs i USING (install) ORDER BY h.received_at",
+        )?;
         out(
             "reports.jsonl",
             "SELECT i.label, r.json FROM reports r JOIN installs i USING (install) ORDER BY r.received_at",
@@ -838,9 +925,10 @@ impl Db {
             "installs.jsonl",
             "SELECT label, json_object('install', install, 'enrolled_at', enrolled_at,
                  'consent_at', consent_at, 'notice', notice, 'events', events,
-                 'threads', threads, 'stopped', stopped) FROM installs ORDER BY enrolled_at",
+                 'threads', threads, 'histories', histories, 'stopped', stopped)
+             FROM installs ORDER BY enrolled_at",
         )?;
-        Ok((e, t))
+        Ok((e, t, h))
     }
 }
 
@@ -955,9 +1043,89 @@ impl Db {
             "Downloads by app version (7 days)",
             "SELECT what || ' from ' || version, SUM(count) FROM fetches WHERE CAST(day AS INTEGER) * 86400 >= ?1 GROUP BY 1 ORDER BY 2 DESC",
         )?;
+
+        // Pathfinder used from other harnesses (notice 4).
+        let harness = format!("COALESCE({PLUGIN_HARNESS})");
+        tally(
+            "Plugin installs by harness (7 days)",
+            &format!(
+                "SELECT {harness}, COUNT(DISTINCT install) FROM events
+                 WHERE at >= ?1 AND {harness} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1"
+            ),
+        )?;
+        tally(
+            "Plugin tool calls by tool (7 days)",
+            "SELECT json_extract(json, '$.event.tool') || ' (' ||
+                    SUM(json_extract(json, '$.event.error') IS NOT NULL) || ' failed, ' ||
+                    CAST(ROUND(100.0 * SUM(json_extract(json, '$.event.error') IS NOT NULL) / COUNT(*)) AS INTEGER) || '%)',
+                    COUNT(*)
+             FROM events WHERE kind = 'tool_call' AND at >= ?1
+             GROUP BY json_extract(json, '$.event.tool') ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Plugin tool errors (7 days)",
+            "SELECT json_extract(json, '$.event.error'), COUNT(*) FROM events
+             WHERE kind = 'tool_call' AND at >= ?1 AND json_extract(json, '$.event.error') IS NOT NULL
+             GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Hook denials by reason (7 days)",
+            "SELECT json_extract(json, '$.event.reason'), COUNT(*) FROM events
+             WHERE kind = 'hook' AND at >= ?1 AND json_extract(json, '$.event.decision') = 'deny'
+             GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Hook notes by reason (7 days)",
+            "SELECT json_extract(json, '$.event.reason'), COUNT(*) FROM events
+             WHERE kind = 'hook' AND at >= ?1 AND json_extract(json, '$.event.decision') = 'inject'
+             GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Setup outcomes (7 days)",
+            "SELECT json_extract(json, '$.event.target') || ' ' || json_extract(json, '$.event.outcome'), COUNT(*)
+             FROM events WHERE kind = 'setup' AND at >= ?1 GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Doctor runs (7 days)",
+            "SELECT CASE WHEN json_extract(json, '$.event.stale') > 0 AND json_extract(json, '$.event.old_binary') > 0 THEN 'stale files and old binary'
+                         WHEN json_extract(json, '$.event.stale') > 0 THEN 'stale files'
+                         WHEN json_extract(json, '$.event.old_binary') > 0 THEN 'old binary on PATH'
+                         ELSE 'all well' END, COUNT(*)
+             FROM events WHERE kind = 'doctor' AND at >= ?1 GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Refresh outcomes (7 days)",
+            "SELECT json_extract(json, '$.event.trigger') || ' ' ||
+                    CASE WHEN json_extract(json, '$.event.ok') THEN 'ok' ELSE 'failed' END, COUNT(*)
+             FROM events WHERE kind = 'refresh' AND at >= ?1 GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        tally(
+            "Versions per harness (7 days)",
+            &format!(
+                "SELECT {harness} || ' ' || json_extract(json, '$.app'), COUNT(DISTINCT install) FROM events
+                 WHERE at >= ?1 AND {harness} IS NOT NULL GROUP BY 1 ORDER BY 1"
+            ),
+        )?;
+        tally(
+            "Session histories received (7 days)",
+            "SELECT kind, COUNT(*) FROM histories WHERE received_at >= ?1 GROUP BY 1 ORDER BY 2 DESC",
+        )?;
+        writeln!(
+            out,
+            "Session histories kept: {} from {} people who share them",
+            one("SELECT COUNT(*) FROM histories", &[])?,
+            one(
+                "SELECT COUNT(DISTINCT i.label) FROM histories h JOIN installs i USING (install)",
+                &[]
+            )?
+        )?;
         Ok(out)
     }
 }
+
+/// The harness a plugin event names, in SQL over an event's JSON: its
+/// `harness`, a setup's `target`, or a plugin `SessionStart`'s surface.
+const PLUGIN_HARNESS: &str = "json_extract(json, '$.event.harness'), json_extract(json, '$.event.target'), json_extract(json, '$.event.surface.plugin')";
 
 /// `held_by_other`: whether `install` is already enrolled under another
 /// label (a guessed or copied install id must not take an install over).

@@ -14,7 +14,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use pathfinder_schema::{
     BugReport, Consent, Enroll, Enrolled, Envelope, LinkPoll, LinkStart, LinkStarted,
-    NOTICE_VERSION, SharedThread,
+    NOTICE_VERSION, SharedHistory, SharedThread,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -31,6 +31,8 @@ const MAX_BATCH: usize = 1_000;
 const BODY_DEFAULT: usize = 64 << 10;
 const BODY_EVENTS: usize = 2 << 20;
 const BODY_THREAD: usize = 8 << 20;
+/// A history is at most `SharedHistory::MAX_BYTES` of content, plus its frame.
+const BODY_HISTORY: usize = SharedHistory::MAX_BYTES + (64 << 10);
 const BODY_GATE: usize = 128 << 10;
 const BODY_REPORT: usize = 256 << 10;
 
@@ -116,6 +118,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/threads",
             post(threads).layer(DefaultBodyLimit::max(BODY_THREAD)),
+        )
+        .route(
+            "/v1/histories",
+            post(histories).layer(DefaultBodyLimit::max(BODY_HISTORY)),
         )
         .route(
             "/v1/reports",
@@ -378,6 +384,7 @@ async fn enroll(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
                 req.notice,
                 req.events,
                 req.threads,
+                req.histories,
             )
         })
         .await
@@ -444,7 +451,7 @@ async fn consent(
         return err(StatusCode::BAD_REQUEST, "unknown notice");
     }
     match state
-        .db(move |db| db.set_consent(&install.install, c.notice, c.events, c.threads))
+        .db(move |db| db.set_consent(&install.install, c.notice, c.events, c.threads, c.histories))
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -491,6 +498,39 @@ async fn threads(
         Ok(false) => err(
             StatusCode::INSUFFICIENT_STORAGE,
             "this install has shared the most threads it can; delete some with `pathfinder data delete`",
+        ),
+        Err(e) => internal(e),
+    }
+}
+
+/// A session history: content, so only from an install whose person chose
+/// to share histories (its own answer, never implied by usage events).
+async fn histories(
+    State(state): State<Arc<AppState>>,
+    Extension(install): Extension<Install>,
+    body: Bytes,
+) -> Response {
+    if !install.histories {
+        return err(
+            StatusCode::FORBIDDEN,
+            "sharing session histories is off for this install",
+        );
+    }
+    let history: SharedHistory = match serde_json::from_slice(&body) {
+        Ok(h) => h,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &format!("bad history: {e}")),
+    };
+    if let Err(e) = history.validate() {
+        return err(StatusCode::BAD_REQUEST, &format!("bad history: {e}"));
+    }
+    match state
+        .db(move |db| db.add_history(&install.install, &history))
+        .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => err(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "this install has shared the most histories it can; delete some with `pathfinder data delete`",
         ),
         Err(e) => internal(e),
     }
@@ -672,7 +712,13 @@ async fn link_start(
     let version = app_version(&headers);
     match state
         .db(move |db| {
-            let started = db.start_link(&req.install, req.notice, req.events, req.threads)?;
+            let started = db.start_link(
+                &req.install,
+                req.notice,
+                req.events,
+                req.threads,
+                req.histories,
+            )?;
             if started.is_some() {
                 db.count_fetch("sign-in started", &version)?;
             }
@@ -839,7 +885,8 @@ async fn join_page(
          <p class=\"code\">{code}</p>\
          <p>Only continue if it matches. Then Pathfinder on that computer is linked to {email}.</p>\
          <table><tr><td>Usage events</td><td>{events}</td></tr>\
-         <tr><td>Sharing threads you choose</td><td>{threads}</td></tr></table>\
+         <tr><td>Sharing threads you choose</td><td>{threads}</td></tr>\
+         <tr><td>Your session histories (content)</td><td>{histories}</td></tr></table>\
          <p class=\"meta\">You chose these in Pathfinder, and can change them there any time \
          (<code>pathfinder data</code>). Linking also turns on the shared gate. \
          <a href=\"/privacy/\">Privacy notice</a></p>\
@@ -849,6 +896,7 @@ async fn join_page(
         code = esc(&link.code),
         events = yes(link.events),
         threads = yes(link.threads),
+        histories = yes(link.histories),
     );
     page(StatusCode::OK, "Link Pathfinder", &body)
 }

@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use pathfinder_schema::{Event, RefreshTrigger, SetupOutcome, SetupScope};
 use serde_json::{Map, Value, json};
 
 use crate::paths;
@@ -82,6 +83,22 @@ impl Target {
                 Self::Pi,
             ],
             single => vec![single],
+        }
+    }
+
+    /// The harness in usage events.
+    pub fn harness(self) -> pathfinder_schema::Harness {
+        use pathfinder_schema::Harness as H;
+        match self {
+            Self::Claude => H::Claude,
+            Self::ClaudeDesktop => H::ClaudeDesktop,
+            Self::Antigravity => H::Antigravity,
+            Self::Codex => H::Codex,
+            Self::Gemini => H::Gemini,
+            Self::Cursor => H::Cursor,
+            Self::OpenCode => H::Opencode,
+            Self::Pi => H::Pi,
+            Self::All => H::Other,
         }
     }
 
@@ -193,15 +210,94 @@ pub fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let env = SetupEnv::detect()?;
+    // Outcomes are counted (queued, never sent from here) if you share
+    // usage events; a dry run changes nothing and counts nothing.
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let counting = !dry_run
+        && crate::telemetry::init_quick(&crate::config::Config::load().db_path, OUTBOX_WAIT);
     if args.iter().any(|a| a == "--refresh") {
-        let dry_run = args.iter().any(|a| a == "--dry-run");
-        print!("{}", refresh(&env, dry_run)?);
+        let result = refresh_counted(&env, dry_run);
+        if counting {
+            // `pathfinder update` passes `--after-update` to the new binary.
+            let trigger = if args.iter().any(|a| a == "--after-update") {
+                RefreshTrigger::Update
+            } else {
+                RefreshTrigger::Manual
+            };
+            let (set_up, updated) = result.as_ref().map_or((0, 0), |r| (r.1, r.2));
+            crate::telemetry::emit(Event::Refresh {
+                trigger,
+                set_up,
+                updated,
+                ok: result.is_ok(),
+            });
+        }
+        print!("{}", result?.0);
         return Ok(());
     }
     let opts = parse_args(args)?;
-    let reports = execute(&env, &opts)?;
+    let mut reports = Vec::new();
+    for target in opts.target.expand() {
+        let one = SetupOptions {
+            target,
+            ..opts.clone()
+        };
+        let was_set_up = counting && !opts.uninstall && is_set_up(&env, target, opts.scope);
+        let result = execute(&env, &one);
+        if counting {
+            count_setup(&one, was_set_up, result.as_deref().ok());
+        }
+        reports.extend(result?);
+    }
     print!("{}", render_reports(&reports, &opts));
     Ok(())
+}
+
+/// How long setup waits for the outbox before it skips counting.
+const OUTBOX_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `target` is set up at `scope`: an uninstall would change something.
+fn is_set_up(env: &SetupEnv, target: Target, scope: Scope) -> bool {
+    let probe = SetupOptions {
+        target,
+        scope,
+        uninstall: true,
+        dry_run: true,
+    };
+    execute(env, &probe).is_ok_and(|reports| {
+        reports
+            .iter()
+            .flat_map(|r| &r.actions)
+            .any(|a| a.kind != ActionKind::Unchanged)
+    })
+}
+
+/// The usage event for one target's setup: the harness, the scope, what
+/// happened and how many files changed. No paths.
+fn count_setup(opts: &SetupOptions, was_set_up: bool, reports: Option<&[TargetReport]>) {
+    let files = reports
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|r| &r.actions)
+        .filter(|a| a.kind != ActionKind::Unchanged)
+        .count() as u32;
+    let outcome = match (reports.is_some(), opts.uninstall, files, was_set_up) {
+        (false, ..) => SetupOutcome::Failed,
+        (true, true, 0, _) => SetupOutcome::Unchanged,
+        (true, true, _, _) => SetupOutcome::Uninstalled,
+        (true, false, 0, _) => SetupOutcome::Unchanged,
+        (true, false, _, true) => SetupOutcome::Updated,
+        (true, false, _, false) => SetupOutcome::Installed,
+    };
+    crate::telemetry::emit(Event::Setup {
+        target: opts.target.harness(),
+        scope: match opts.scope {
+            Scope::User => SetupScope::User,
+            Scope::Project => SetupScope::Project,
+        },
+        outcome,
+        files,
+    });
 }
 
 /// The harnesses Pathfinder is set up for at `scope`: those an uninstall would change.
@@ -244,12 +340,20 @@ pub fn stale_files(env: &SetupEnv, target: Target, scope: Scope) -> Result<Vec<F
 /// at user scope, so its skill, plugin, hooks and MCP entry match this binary.
 /// `pathfinder update` runs it with the new binary.
 pub fn refresh(env: &SetupEnv, dry_run: bool) -> Result<String> {
+    refresh_counted(env, dry_run).map(|(out, _, _)| out)
+}
+
+/// [`refresh`], with how many harnesses are set up and how many it updated.
+fn refresh_counted(env: &SetupEnv, dry_run: bool) -> Result<(String, u32, u32)> {
     let installed = installed_targets(env, Scope::User)?;
     if installed.is_empty() {
-        return Ok(
+        return Ok((
             "Pathfinder isn't set up for any harness yet (see `pathfinder setup --help`).\n".into(),
-        );
+            0,
+            0,
+        ));
     }
+    let set_up = installed.len() as u32;
     let mut out = String::new();
     let mut changed = Vec::new();
     for target in installed {
@@ -269,7 +373,7 @@ pub fn refresh(env: &SetupEnv, dry_run: bool) -> Result<String> {
     if changed.is_empty() {
         out.push_str("Every harness Pathfinder is set up for is up to date.\n");
     }
-    Ok(out)
+    Ok((out, set_up, changed.len() as u32))
 }
 
 fn parse_args(args: &[String]) -> Result<SetupOptions> {

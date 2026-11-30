@@ -564,7 +564,20 @@ pub async fn tool(args: &[String]) -> Result<()> {
         None => std::env::current_dir()?,
     };
     let ctx = crate::tool_api::ToolContext::system(cwd)?;
-    let result = crate::tool_api::call_tool(&ctx, &name, parsed).await?;
+    // Counted only: queued for the next upload, never sent from here, so
+    // the harness waiting on this process isn't kept waiting.
+    crate::telemetry::init_quick(
+        &crate::config::Config::load().db_path,
+        crate::telemetry::QUICK_WAIT,
+    );
+    let result = crate::telemetry::plugin::call_tool(
+        &ctx,
+        &name,
+        parsed,
+        crate::telemetry::plugin::harness_from_env(),
+        pathfinder_schema::ToolVia::Cli,
+    )
+    .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
@@ -617,6 +630,7 @@ pub async fn data(args: &[String]) -> Result<()> {
             let yes = |b: bool| if b { "yes" } else { "no" };
             println!("Usage events (no message text): {}", yes(consent.events));
             println!("Sharing threads you choose:     {}", yes(consent.threads));
+            println!("Session histories (content):    {}", yes(consent.histories));
             println!(
                 "Enrolled:                       {}",
                 if consent.enrolled {
@@ -629,6 +643,10 @@ pub async fn data(args: &[String]) -> Result<()> {
                 println!("PATHFINDER_TELEMETRY=off: nothing is collected in this shell.");
             }
             println!("Waiting to be sent:             {} events", outbox.count()?);
+            let histories = outbox.count_histories()?;
+            if histories > 0 || consent.histories {
+                println!("                                {histories} session histories");
+            }
             println!(
                 "\n`pathfinder data show` prints them. Notice: {}",
                 consent::notice_url()
@@ -638,10 +656,15 @@ pub async fn data(args: &[String]) -> Result<()> {
         Some("show") => {
             let outbox = Outbox::open(&cfg.db_path)?;
             let rows = outbox.peek(usize::MAX)?;
-            if rows.is_empty() {
+            let histories = outbox.peek_histories(usize::MAX)?;
+            if rows.is_empty() && histories.is_empty() {
                 println!("Nothing is waiting to be sent.");
             }
             for row in rows {
+                println!("{row}");
+            }
+            // Session histories in full: they hold content.
+            for row in histories {
                 println!("{row}");
             }
             Ok(())
@@ -649,6 +672,9 @@ pub async fn data(args: &[String]) -> Result<()> {
         Some("join") => {
             consent.events = has("--events");
             consent.threads = has("--threads");
+            // Only ever by its own flag: joining or sharing events never
+            // implies it.
+            consent.histories = has("--histories");
             match args.get(1).filter(|a| !a.starts_with("--")) {
                 Some(invite) => telemetry::enroll(invite, &mut consent).await?,
                 None => {
@@ -663,7 +689,7 @@ pub async fn data(args: &[String]) -> Result<()> {
                     telemetry::finish_sign_in(&sign_in, &mut consent).await?;
                 }
             }
-            if consent.events || consent.threads {
+            if consent.events || consent.threads || consent.histories {
                 println!(
                     "Joined. Thank you! `pathfinder data` shows what is collected; `pathfinder data off` stops it."
                 );
@@ -696,9 +722,56 @@ pub async fn data(args: &[String]) -> Result<()> {
             }
             Ok(())
         }
+        Some("history" | "histories") => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => bail!(
+                    "use `pathfinder data history on` or `off`.\n\n\
+                     On, Pathfinder sends your session histories automatically: the terminal \
+                     app's threads, and from other harnesses each Pathfinder session's map, \
+                     understanding record, ledger and Pathfinder tool calls with their \
+                     arguments and results. That is content, unlike usage events. Paths are \
+                     shortened and key-like strings redacted. Notice: {}",
+                    consent::notice_url()
+                ),
+            };
+            consent.histories = on;
+            consent.stamp();
+            if on {
+                // The collector first: it refuses histories it hasn't heard a yes for.
+                if consent.enrolled {
+                    telemetry::set_remote_consent(&consent).await?;
+                }
+                consent.save()?;
+                if consent.enrolled {
+                    println!(
+                        "Saved: your session histories are sent from now on, content included. \
+                         `pathfinder data history off` stops it."
+                    );
+                } else {
+                    println!("Saved. Nothing is sent until you join: pathfinder data join");
+                }
+            } else {
+                consent.save()?;
+                Outbox::open(&cfg.db_path)?.clear_histories()?;
+                if let Err(e) = telemetry::set_remote_consent(&consent).await {
+                    eprintln!(
+                        "Stopped here, but couldn't tell the collector ({e:#}). No more histories are sent."
+                    );
+                } else {
+                    println!(
+                        "Stopped. No more histories are sent, and the waiting ones are cleared."
+                    );
+                }
+                println!("To erase what was already sent: pathfinder data delete");
+            }
+            Ok(())
+        }
         Some("off") => {
             consent.events = false;
             consent.threads = false;
+            consent.histories = false;
             consent.stamp();
             consent.save()?;
             Outbox::open(&cfg.db_path)?.clear()?;
@@ -724,7 +797,9 @@ pub async fn data(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(other) => {
-            bail!("unknown `pathfinder data {other}`: use status, show, join, on, off or delete")
+            bail!(
+                "unknown `pathfinder data {other}`: use status, show, join, on, off, history on|off or delete"
+            )
         }
     }
 }

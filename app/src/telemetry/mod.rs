@@ -6,17 +6,27 @@
 //! are uploaded in batches, so a collector that is down loses nothing.
 //! Nothing is written at all unless you said yes to usage events and the
 //! install is enrolled; `PATHFINDER_TELEMETRY=off` always wins.
+//!
+//! Short-lived processes (a hook, `pathfinder tool`, setup, doctor) only
+//! append to the outbox, waiting a few milliseconds for the database at
+//! most; hooks and `pathfinder tool` never upload. The next run of the
+//! terminal app or the MCP server sends what they left.
+//!
+//! Session histories, with their content, go to a second queue, only for
+//! someone who chose that level themselves (`Consent::histories`).
 
 pub mod consent;
+pub mod history;
+pub mod plugin;
 pub mod share;
 mod upload;
 
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use pathfinder_schema::{Arch, Envelope, Event, Os, VERSION};
+use pathfinder_schema::{Arch, Envelope, Event, Os, SharedHistory, VERSION};
 use rusqlite::{Connection, params};
 
 pub use consent::Consent;
@@ -27,6 +37,13 @@ pub use upload::{
 
 /// The outbox keeps at most this many events; the oldest go first.
 const MAX_QUEUED: i64 = 20_000;
+
+/// The history queue keeps at most this many sessions; the oldest go first.
+const MAX_QUEUED_HISTORIES: i64 = 200;
+
+/// How long a short-lived process waits for the database before it gives
+/// up on recording: a hook must never slow its harness noticeably.
+pub const QUICK_WAIT: Duration = Duration::from_millis(10);
 
 struct Telemetry {
     db: Mutex<Connection>,
@@ -59,6 +76,63 @@ pub fn init(db_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Opens the outbox for a short-lived process, only when something is
+/// being collected, waiting at most `wait` for the database. False (and
+/// nothing opened) otherwise; a failure only means nothing is recorded.
+pub fn init_quick(db_path: &Path, wait: Duration) -> bool {
+    if GLOBAL.get().is_some() {
+        return true;
+    }
+    if env_off() {
+        return false;
+    }
+    let consent = Consent::load();
+    if !consent.collecting() && !consent.sharing_histories() {
+        return false;
+    }
+    let Ok(db) = open_quick(db_path, wait) else {
+        return false;
+    };
+    let _ = GLOBAL.set(Telemetry {
+        db: Mutex::new(db),
+        consent: Mutex::new(consent),
+        session: Mutex::new(uuid::Uuid::new_v4().to_string()),
+        locale: Mutex::new(String::new()),
+    });
+    true
+}
+
+/// Records one event from a process that records nothing else (a hook):
+/// with `consent` collecting, appends it within `wait`, else does nothing.
+/// Returns whether it was recorded; never fails the caller.
+pub fn record_now(db_path: &Path, consent: &Consent, event: Event, wait: Duration) -> bool {
+    if env_off() || !consent.collecting() {
+        return false;
+    }
+    let env = envelope_with(uuid::Uuid::new_v4().to_string(), String::new(), event);
+    if env.validate().is_err() {
+        return false;
+    }
+    open_quick(db_path, wait)
+        .and_then(|db| push(&db, &env))
+        .is_ok()
+}
+
+fn open_quick(db_path: &Path, wait: Duration) -> Result<Connection> {
+    // Only into a database Pathfinder already made: a short-lived process
+    // never creates one.
+    if !db_path.is_file() {
+        anyhow::bail!("no database yet");
+    }
+    let db = Connection::open(db_path)?;
+    db.busy_timeout(wait)?;
+    // Losing the last few events to a power cut is fine; waiting for the
+    // disk on every hook call is not.
+    db.pragma_update(None, "synchronous", "NORMAL").ok();
+    create_table(&db)?;
+    Ok(db)
+}
+
 fn open_outbox(db_path: &Path) -> Result<Connection> {
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -74,6 +148,10 @@ fn create_table(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS telemetry_outbox (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS history_outbox (
+            id TEXT PRIMARY KEY,
+            json TEXT NOT NULL
         );",
     )?;
     Ok(())
@@ -85,6 +163,74 @@ pub fn enabled() -> bool {
         .get()
         .is_some_and(|t| t.consent.lock().unwrap().collecting())
         && !env_off()
+}
+
+/// Whether session histories are being queued right now.
+pub fn histories_enabled() -> bool {
+    GLOBAL
+        .get()
+        .is_some_and(|t| t.consent.lock().unwrap().sharing_histories())
+        && !env_off()
+}
+
+/// Queues a session's history if you chose to share histories; a newer
+/// copy of the same session replaces one not sent yet. Never fails the
+/// caller.
+pub fn queue_history(history: &SharedHistory) {
+    let Some(t) = GLOBAL.get() else { return };
+    let consent = t.consent.lock().unwrap().clone();
+    if let Err(e) = queue_history_with(&t.db.lock().unwrap(), &consent, history) {
+        tracing::warn!("queueing a session history: {e:#}");
+    }
+}
+
+/// Queues `history` in `db` if `consent` shares histories; whether it did.
+fn queue_history_with(db: &Connection, consent: &Consent, history: &SharedHistory) -> Result<bool> {
+    if !consent.sharing_histories() || env_off() {
+        return Ok(false);
+    }
+    if let Err(e) = history.validate() {
+        tracing::debug!("not queueing a session history: {e}");
+        return Ok(false);
+    }
+    push_history(db, history)?;
+    Ok(true)
+}
+
+fn push_history(db: &Connection, history: &SharedHistory) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO history_outbox (id, json) VALUES (?1, ?2)",
+        params![history.id, serde_json::to_string(history)?],
+    )?;
+    db.execute(
+        "DELETE FROM history_outbox WHERE rowid <= (SELECT MAX(rowid) FROM history_outbox) - ?1",
+        params![MAX_QUEUED_HISTORIES],
+    )?;
+    Ok(())
+}
+
+/// Up to `limit` queued histories, oldest first: (rowid, json).
+fn queued_histories(db: &Connection, limit: usize) -> Result<Vec<(i64, String)>> {
+    let mut stmt = db.prepare("SELECT rowid, json FROM history_outbox ORDER BY rowid LIMIT ?1")?;
+    let rows = stmt
+        .query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Forgets one sent history, unless a newer copy replaced it meanwhile
+/// (that one has a new rowid, so it stays).
+fn history_sent(db: &Connection, rowid: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM history_outbox WHERE rowid = ?1",
+        params![rowid],
+    )?;
+    Ok(())
+}
+
+fn clear_histories(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM history_outbox", [])?;
+    Ok(())
 }
 
 /// Reloads the consent file (after `pathfinder data` or the consent screen
@@ -194,6 +340,14 @@ pub fn emit(event: Event) {
 }
 
 fn envelope(t: &Telemetry, event: Event) -> Envelope {
+    envelope_with(
+        t.session.lock().unwrap().clone(),
+        t.locale.lock().unwrap().clone(),
+        event,
+    )
+}
+
+fn envelope_with(session: String, locale: String, event: Event) -> Envelope {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -201,12 +355,12 @@ fn envelope(t: &Telemetry, event: Event) -> Envelope {
     Envelope {
         v: VERSION,
         id: uuid::Uuid::new_v4().to_string(),
-        session: t.session.lock().unwrap().clone(),
+        session,
         at: now - now % 60,
         app: env!("CARGO_PKG_VERSION").to_string(),
         os: Os::current(),
         arch: Arch::current(),
-        locale: t.locale.lock().unwrap().clone(),
+        locale,
         event,
     }
 }
@@ -263,8 +417,30 @@ impl Outbox {
             .collect())
     }
 
+    /// Session histories waiting to be sent.
+    pub fn count_histories(&self) -> Result<i64> {
+        Ok(self
+            .0
+            .query_row("SELECT COUNT(*) FROM history_outbox", [], |r| r.get(0))?)
+    }
+
+    /// The queued histories, oldest first, as they would be sent.
+    pub fn peek_histories(&self, limit: usize) -> Result<Vec<String>> {
+        Ok(queued_histories(&self.0, limit)?
+            .into_iter()
+            .map(|(_, j)| j)
+            .collect())
+    }
+
+    /// Clears both queues.
     pub fn clear(&self) -> Result<()> {
-        clear(&self.0)
+        clear(&self.0)?;
+        clear_histories(&self.0)
+    }
+
+    /// Clears only the session histories (`pathfinder data history off`).
+    pub fn clear_histories(&self) -> Result<()> {
+        clear_histories(&self.0)
     }
 }
 
@@ -351,12 +527,20 @@ pub const FLUSH_ON_EXIT: std::time::Duration = std::time::Duration::from_secs(3)
 
 /// Starts the background uploader, every [`UPLOAD_EVERY`] while the app runs.
 pub fn spawn_uploader() {
+    spawn_uploader_from(false);
+}
+
+/// Like [`spawn_uploader`], optionally uploading once right away: the MCP
+/// server sends what hooks and `pathfinder tool` queued since the last run.
+pub fn spawn_uploader_from(now: bool) {
     if GLOBAL.get().is_none() {
         return;
     }
-    tokio::spawn(async {
+    tokio::spawn(async move {
         let mut tick = tokio::time::interval(UPLOAD_EVERY);
-        tick.tick().await; // the first tick is immediate; skip it
+        if !now {
+            tick.tick().await; // the first tick is immediate; skip it
+        }
         loop {
             tick.tick().await;
             if let Err(e) = flush().await {
@@ -416,6 +600,120 @@ mod tests {
         assert_eq!(q.len(), 2);
         sent_up_to(&db, q[1].0).unwrap();
         assert_eq!(queued(&db, 10).unwrap().len(), 1);
+    }
+
+    fn history(id: &str) -> SharedHistory {
+        SharedHistory {
+            id: id.into(),
+            app: "0.7.0".into(),
+            kind: pathfinder_schema::HistoryKind::TuiThread,
+            harness: None,
+            content: serde_json::json!({"transcript": []}),
+        }
+    }
+
+    fn queued_history_count(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM history_outbox", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn histories_are_off_by_default_and_never_implied() {
+        let c = Consent::default();
+        assert!(!c.histories);
+        assert!(!c.sharing_histories());
+        // Every other yes, still no histories.
+        let all_but = Consent {
+            events: true,
+            threads: true,
+            enrolled: true,
+            ..Consent::default()
+        };
+        assert!(all_but.collecting());
+        assert!(!all_but.sharing_histories());
+        // A consent file from before notice 4 reads as no.
+        let old: Consent = serde_json::from_str(
+            r#"{"install":"x","notice":3,"events":true,"threads":true,"enrolled":true}"#,
+        )
+        .unwrap();
+        assert!(!old.histories);
+    }
+
+    #[test]
+    fn histories_queue_only_while_chosen() {
+        let t = test_telemetry(Consent::default());
+        let db = t.db.lock().unwrap();
+        let mut c = Consent {
+            events: true,
+            enrolled: true,
+            ..Consent::default()
+        };
+        // Off: nothing is queued.
+        assert!(!queue_history_with(&db, &c, &history("t1")).unwrap());
+        assert_eq!(queued_history_count(&db), 0);
+        // On: queued, and a newer copy of the same session replaces it.
+        c.histories = true;
+        assert!(queue_history_with(&db, &c, &history("t1")).unwrap());
+        assert!(queue_history_with(&db, &c, &history("t1")).unwrap());
+        assert!(queue_history_with(&db, &c, &history("t2")).unwrap());
+        assert_eq!(queued_history_count(&db), 2);
+        // For an older notice, or not enrolled: nothing.
+        let old = Consent {
+            notice: pathfinder_schema::NOTICE_VERSION - 1,
+            ..c.clone()
+        };
+        assert!(!queue_history_with(&db, &old, &history("t3")).unwrap());
+        // Off again: stops, and `pathfinder data history off` clears the queue.
+        c.histories = false;
+        assert!(!queue_history_with(&db, &c, &history("t4")).unwrap());
+        assert_eq!(queued_history_count(&db), 2);
+        clear_histories(&db).unwrap();
+        assert_eq!(queued_history_count(&db), 0);
+    }
+
+    #[test]
+    fn a_sent_history_is_forgotten_unless_replaced_meanwhile() {
+        let t = test_telemetry(Consent::default());
+        let db = t.db.lock().unwrap();
+        push_history(&db, &history("t1")).unwrap();
+        let (rowid, _) = queued_histories(&db, 10).unwrap()[0].clone();
+        // A newer copy arrives while the old one is being sent.
+        push_history(&db, &history("t1")).unwrap();
+        history_sent(&db, rowid).unwrap();
+        assert_eq!(queued_history_count(&db), 1);
+    }
+
+    #[test]
+    fn short_lived_processes_record_only_with_consent_for_this_notice() {
+        let dir = std::env::temp_dir().join(format!("pf-telemetry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pathfinder.sqlite");
+        let event = || Event::Doctor {
+            set_up: 1,
+            stale: 0,
+            old_binary: 0,
+        };
+        let yes = Consent {
+            events: true,
+            enrolled: true,
+            ..Consent::default()
+        };
+        // No database yet: never made just to record in.
+        assert!(!record_now(&path, &yes, event(), QUICK_WAIT));
+        assert!(!path.exists());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE sessions (id TEXT)")
+            .unwrap();
+        let old = Consent {
+            notice: pathfinder_schema::NOTICE_VERSION - 1,
+            ..yes.clone()
+        };
+        assert!(!record_now(&path, &old, event(), QUICK_WAIT));
+        assert!(!record_now(&path, &Consent::default(), event(), QUICK_WAIT));
+        assert!(record_now(&path, &yes, event(), QUICK_WAIT));
+        assert_eq!(Outbox::open(&path).unwrap().count().unwrap(), 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

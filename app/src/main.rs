@@ -30,7 +30,7 @@ Usage: pathfinder [command]
   pathfinder auth login       Connect a model account (do this first)
   pathfinder auth [status|logout]
                               Your model accounts and keys
-  pathfinder data [status|show|join|on|off|delete]
+  pathfinder data [status|show|join|on|off|history on|off|delete]
                               Joining the beta and the data you share
   pathfinder bug [what happened]
                               Send a bug report (you see it all first)

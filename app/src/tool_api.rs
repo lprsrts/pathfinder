@@ -92,7 +92,7 @@ impl ToolContext {
         })
     }
 
-    fn resolve_workspace(&self, args: &Value) -> PathBuf {
+    pub(crate) fn resolve_workspace(&self, args: &Value) -> PathBuf {
         args.get("workspace")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -2040,6 +2040,16 @@ fn finalize_judgment(
     session.push_turn("user", user_judgment);
     ctx.runtime
         .api_record_verdict(session, &pending, pass, misconception.as_deref());
+    // The same usage event a check in the terminal app sends.
+    crate::telemetry::emit(pathfinder_schema::Event::Check {
+        outcome: if pass {
+            pathfinder_schema::CheckOutcome::Right
+        } else {
+            pathfinder_schema::CheckOutcome::Wrong
+        },
+        concepts: pending.targets.len() as u32,
+        quick: session.quick_check || session.exam,
+    });
 
     let status = ctx.runtime.api_understanding_status(session, &part_id);
     let understood = match status {
@@ -2081,7 +2091,34 @@ fn finalize_judgment(
     }))
 }
 
+/// The gate, counted with the same usage event as in the terminal app
+/// when a secret was waiting (with none, there was nothing to check).
 async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
+    use pathfinder_schema::{ErrorCode, Event, GateOutcome};
+    let started = std::time::Instant::now();
+    let out = gate_check_inner(ctx, args).await?;
+    if out["active_secrets"].as_u64().unwrap_or(0) > 0 {
+        let (outcome, cause) = match out["gate_mode"].as_str() {
+            Some("decision_service_error") => (GateOutcome::Failed, Some(ErrorCode::Gate)),
+            _ if out["blocked"] == true => (GateOutcome::Fixed, None),
+            _ => (GateOutcome::Passed, None),
+        };
+        let score = out["scores"]
+            .as_array()
+            .and_then(|s| s.iter().filter_map(Value::as_f64).reduce(f64::max))
+            .map(|s| s.clamp(0.0, 1.0));
+        crate::telemetry::emit(Event::Gate {
+            score,
+            outcome,
+            via: None,
+            ms: Some(started.elapsed().as_millis() as u64),
+            cause,
+        });
+    }
+    Ok(out)
+}
+
+async fn gate_check_inner(ctx: &ToolContext, args: Value) -> Result<Value> {
     let cwd = ctx.resolve_workspace(&args);
     let session = ctx.load_session(&cwd, &args)?;
     let draft = args
