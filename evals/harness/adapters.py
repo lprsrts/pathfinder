@@ -110,6 +110,7 @@ class ClaudeAdapter(Adapter):
         # Keep account-level claude.ai connectors out of the eval context.
         env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
         if self.opts.openrouter:
+            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
             # OpenRouter's Anthropic-compatible endpoint, billed to OpenRouter credits.
             env["ANTHROPIC_BASE_URL"] = "https://openrouter.ai/api"
             env["ANTHROPIC_AUTH_TOKEN"] = env["OPENROUTER_API_KEY"]

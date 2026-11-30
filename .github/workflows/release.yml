@@ -1,19 +1,73 @@
-# The Linux and Windows builds of a release. scripts/release.sh builds the Mac
-# one locally (signed and notarised), downloads these artifacts from the run
-# for the same commit, puts them in the signed manifest and publishes them.
-# Integrity comes from that manifest's sha256 for every archive.
+# Every release, built and published from GitHub Actions.
+#
+# On a push to main whose app/Cargo.toml version has no `v<version>` tag yet,
+# it builds Linux, Windows and the Mac (signed with the Developer ID and
+# notarised by Apple), writes the release manifest with every archive's
+# sha256, signs it with the release key, tags the commit and creates the
+# GitHub release. Pathfinder's server picks the release up from GitHub,
+# checks the manifest signature and publishes it; nothing here reaches into it.
+#
+# A manual run (workflow_dispatch) only builds, unless `publish` is set;
+# scripts/release.sh still uses it for its Linux and Windows builds.
+#
+# Secrets: MACOS_CERT_P12 (base64 .p12 of the Developer ID Application
+# certificate and key), MACOS_CERT_PASSWORD, APPLE_API_KEY (base64 .p8 of an
+# App Store Connect API key), APPLE_API_KEY_ID, APPLE_API_ISSUER,
+# PATHFINDER_RELEASE_KEY (the base64 Ed25519 release key).
 name: Release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Tag and publish this version if it has no tag yet"
+        type: boolean
+        default: false
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          untagged=true
+          git rev-parse -q --verify "refs/tags/v$version" >/dev/null && untagged=false
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            build=true
+            publish=$([[ "${{ inputs.publish }}" == true && $untagged == true ]] && echo true || echo false)
+          else
+            build=$untagged
+            publish=$untagged
+          fi
+          if [[ $publish == true ]] && ! grep -q "^## $version\( \|$\)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no \"## $version\" section"; exit 1
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Pathfinder $version: build=$build publish=$publish"
+
   linux:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +102,8 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -84,3 +140,108 @@ jobs:
           name: pathfinder-${{ matrix.target }}
           path: pathfinder-*-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+
+  macos:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: macos-latest
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build a universal binary
+        working-directory: app
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p ../pkg
+          lipo -create -output ../pkg/pathfinder \
+            target/aarch64-apple-darwin/release/pathfinder \
+            target/x86_64-apple-darwin/release/pathfinder
+      - name: Sign and notarise
+        if: env.HAS_SIGNING == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/sign"; mkdir -p "$work"
+          keychain="$work/build.keychain-db"; kpass="$(uuidgen)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$work/cert.p12"
+          security create-keychain -p "$kpass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kpass" "$keychain"
+          security import "$work/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kpass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)"
+          [[ -n "$identity" ]] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
+          codesign --force --options runtime --timestamp --identifier com.lprsrts.pathfinder --sign "$identity" pkg/pathfinder
+          codesign --verify --strict --verbose=2 pkg/pathfinder
+          echo "$APPLE_API_KEY" | base64 --decode > "$work/key.p8"
+          ditto -c -k pkg/pathfinder "$work/pathfinder.zip"
+          xcrun notarytool submit "$work/pathfinder.zip" --key "$work/key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --output-format json | tee "$work/notary.json"
+          [[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$work/notary.json")" == Accepted ]] \
+            || { echo "::error::notarisation was not accepted"; exit 1; }
+          security delete-keychain "$keychain"
+          rm -f "$work/cert.p12" "$work/key.p8"
+      - name: Refuse to publish an unsigned Mac build
+        if: env.HAS_SIGNING != 'true' && needs.decide.outputs.publish == 'true'
+        run: |
+          echo "::error::the signing secrets are missing; a published Mac build must be signed and notarised"
+          exit 1
+      - name: Package
+        run: |
+          version="${{ needs.decide.outputs.version }}"
+          # As `harness` too (a hard link), for apps before 0.3 that update by that name.
+          ln pkg/pathfinder pkg/harness
+          cp LICENSE NOTICE pkg/ && cp -R LICENSES pkg/
+          tar -czf "pathfinder-$version-universal-apple-darwin.tar.gz" -C pkg pathfinder harness LICENSE NOTICE LICENSES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pathfinder-universal-apple-darwin
+          path: pathfinder-*-universal-apple-darwin.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [decide, linux, windows, macos]
+    if: needs.decide.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: ci
+      - name: Manifest, signature and source
+        env:
+          PATHFINDER_RELEASE_KEY: ${{ secrets.PATHFINDER_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PATHFINDER_RELEASE_KEY" ]] || { echo "::error::PATHFINDER_RELEASE_KEY is not set"; exit 1; }
+          version="${{ needs.decide.outputs.version }}"
+          out="dist/releases/$version"; mkdir -p "$out"
+          cp ci/pathfinder-*/pathfinder-"$version"-*.tar.gz "$out/"
+          git archive --format=tar.gz --prefix="pathfinder-$version/" -o "$out/pathfinder-$version-source.tar.gz" HEAD
+          pip install --quiet cryptography==43.0.3
+          python3 scripts/ci/release_manifest.py dist/releases "$version" "$GITHUB_SHA"
+          ls -la "$out"
+      - name: Tag and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.decide.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$version" -m "Pathfinder $version" "$GITHUB_SHA"
+          git push origin "v$version"
+          scripts/github-release.sh "$version" "dist/releases/$version"

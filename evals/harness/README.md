@@ -23,7 +23,13 @@ The runs use real model calls. By default each harness uses your own account for
 python3 evals/harness/run.py --openrouter anthropic/claude-sonnet-5 -n 3
 ```
 
-The runner strips variables from the session that launched it, such as a Claude Code host's `CLAUDE_CODE_*`, `USE_LOCAL_OAUTH` and `ANTHROPIC_BASE_URL`. Otherwise a nested `claude` borrows that session's sign-in and usage.
+The runner strips variables from the session that launched it, such as a Claude Code host's `CLAUDE_CODE_*`, `USE_LOCAL_OAUTH` and `ANTHROPIC_BASE_URL`. Otherwise a nested `claude` borrows that session's sign-in and usage. The one it keeps is `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`), the way a headless run signs in to a Claude subscription; `--openrouter` drops it.
+
+Judged checks such as `no_leak_judged` need a grader. `--grader claude` uses the Claude Code CLI on its signed-in account (`haiku` unless `--grader-model` says otherwise), so a run needs nothing but a Claude subscription. For example:
+
+```sh
+python3 evals/harness/run.py -H claude --grader claude -n 3 -s sources-only,check-isolation
+```
 
 ## Isolation
 

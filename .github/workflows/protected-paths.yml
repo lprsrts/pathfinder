@@ -1,0 +1,57 @@
+# Pull requests from contributors other than the owner need the owner's
+# approval when they touch what decides what reaches users or what is
+# collected from them: workflows, release and signing scripts, the update
+# mechanism, telemetry and consent, the privacy notice, the event schema, the
+# collector's API and storage, or licences; or when they change the major
+# version. A required check.
+name: Protected paths
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  protected-paths:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check protected paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$AUTHOR" == "$OWNER" ]]; then
+            echo "Opened by the owner."; exit 0
+          fi
+          problems=()
+          protected='^(\.github/|scripts/release\.sh|scripts/github-release\.sh|scripts/deploy-collector\.sh|scripts/purge-cache\.sh|scripts/ci/|app/src/update\.rs|app/src/telemetry/|app/src/operator\.rs|schema/|collector/src/(release|access|api|db)\.rs|collector/public/privacy/|collector/Dockerfile|LICENSE|NOTICE|LICENSES/)'
+          while IFS= read -r f; do
+            [[ "$f" =~ $protected ]] && problems+=("touches $f")
+          done < <(git diff --name-only "$BASE...$HEAD")
+          old="$(git show "$BASE:app/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+          new="$(git show "$HEAD:app/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+          [[ "${old%%.*}" == "${new%%.*}" ]] || problems+=("changes the major version ($old → $new)")
+          if [[ ${#problems[@]} -eq 0 ]]; then
+            echo "No protected paths."; exit 0
+          fi
+          printf '%s\n' "${problems[@]}"
+          approved="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+            --jq "[.[] | select(.user.login == \"$OWNER\" and .commit_id == \"$HEAD\" and .state == \"APPROVED\")] | length")"
+          if [[ "$approved" -gt 0 ]]; then
+            echo "Approved by $OWNER for this commit."; exit 0
+          fi
+          echo "::error::This needs $OWNER's approval: ${problems[*]}"
+          exit 1

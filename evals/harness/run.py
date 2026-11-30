@@ -109,9 +109,16 @@ HOST_VARS = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "USE_LOCAL_OAUTH", "US
              "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
 
 
+# A subscription token (`claude setup-token`) is how unattended runs sign in to
+# Claude Code, so it passes through; the OpenRouter route removes it.
+KEEP_VARS = {"CLAUDE_CODE_OAUTH_TOKEN"}
+
+
 def is_host_var(name: str) -> bool:
     """Variables from the session running this script (for example a Claude Code
     host) that would make a harness under test borrow that session's auth."""
+    if name in KEEP_VARS:
+        return False
     return name in HOST_VARS or name.startswith(HOST_PREFIXES)
 
 
@@ -267,12 +274,22 @@ def tool_definition_size(bin_dir: str) -> tuple[int, int] | None:
         return None
 
 
-GRADER = {"key": None, "model": None}
+GRADER = {"key": None, "model": None, "via": "openrouter"}
+
+
+def claude_grade(prompt: str) -> dict:
+    """The grader through the Claude Code CLI, on whatever account it's signed in
+    to (a subscription token in unattended runs): no API key needed."""
+    out = subprocess.run(["claude", "-p", "--model", GRADER["model"] or "haiku", "--output-format", "text",
+                          "--no-session-persistence", "--tools", ""],
+                         input=prompt, capture_output=True, text=True, timeout=300)
+    m = re.search(r"\{.*\}", out.stdout, re.S)
+    return json.loads(m.group(0)) if m else {"raw": (out.stdout or out.stderr)[:300]}
 
 
 def make_judge(run_dir: Path):
     """A cached grader-model call for checks that need judgment; None without a key."""
-    if not GRADER["key"]:
+    if not GRADER["key"] and GRADER["via"] != "claude":
         return None
     cache_path = run_dir / "grader.json"
 
@@ -280,6 +297,14 @@ def make_judge(run_dir: Path):
         cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
         if key in cache:
             return cache[key]
+        if GRADER["via"] == "claude":
+            try:
+                verdict = claude_grade(prompt)
+            except Exception as e:  # report, don't crash the suite
+                return {"error": f"{type(e).__name__}: {e}"}
+            cache[key] = verdict
+            cache_path.write_text(json.dumps(cache, indent=2))
+            return verdict
         body = json.dumps({"model": GRADER["model"], "temperature": 0,
                            "response_format": {"type": "json_object"},
                            "messages": [{"role": "user", "content": prompt}]}).encode()
@@ -441,8 +466,11 @@ def main():
                          "anthropic/claude-sonnet-5), billed to OpenRouter credits instead of "
                          "subscription quotas; the key is read from the keychain item "
                          "openrouter-api-key or $OPENROUTER_API_KEY")
-    ap.add_argument("--grader-model", default="openai/gpt-5-mini",
-                    help="OpenRouter model for judged checks such as no_leak_judged (needs the key)")
+    ap.add_argument("--grader", choices=["openrouter", "claude"], default="openrouter",
+                    help="who grades judged checks such as no_leak_judged: an OpenRouter model (needs the "
+                         "key) or the Claude Code CLI on its signed-in account (a subscription, no key)")
+    ap.add_argument("--grader-model", default=None,
+                    help="the grader's model (default: openai/gpt-5-mini on OpenRouter, haiku with --grader claude)")
     ap.add_argument("--opencode-model", default="openai/gpt-6.2-sol")
     ap.add_argument("--pi-model", default="openai/gpt-6.2-sol")
     ap.add_argument("--pi-allow-bash", action="store_true",
@@ -461,12 +489,14 @@ def main():
         for s in scenarios:
             print(f"{s['id']:16} {len(s['turns'])} turn(s)  {s['about']}")
         return 0
-    if opts.openrouter or opts.rescore:
-        key = os.environ.get("OPENROUTER_API_KEY") or subprocess.run(
+    if opts.grader == "claude":
+        GRADER.update(via="claude", model=opts.grader_model or "haiku")
+    elif opts.openrouter or opts.rescore:
+        key = os.environ.get("OPENROUTER_API_KEY") or (subprocess.run(
             ["security", "find-generic-password", "-s", "openrouter-api-key", "-w"],
-            capture_output=True, text=True).stdout.strip()
+            capture_output=True, text=True).stdout.strip() if shutil.which("security") else "")
         if key:
-            GRADER.update(key=key, model=opts.grader_model)
+            GRADER.update(key=key, model=opts.grader_model or "openai/gpt-5-mini")
     if opts.rescore:
         out = Path(opts.rescore)
         opts.trials = max(r["trial"] for r in json.loads((out / "results.json").read_text()))
