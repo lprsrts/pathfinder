@@ -1279,7 +1279,7 @@
     var more = shown.length < log.length
       ? h("button", { class: "link", type: "button", key: "allnotes-" + p.id, onclick: function () { ui.allNotes[p.id] = true; rerender("allnotes-" + p.id); } }, "Show all " + log.length)
       : null;
-    var cut = total > log.length && (all || shown.length === log.length) ? h("p", { class: "note" }, "The " + (total - log.length) + " oldest aren't shown here.") : null;
+    var cut = total > log.length && (all || shown.length === log.length) ? h("p", { class: "note" }, log.length ? "The " + (total - log.length) + " oldest aren't shown here." : "This session has too many notes to show these here.") : null;
     return h("div", { class: "notes-box" }, [toggle, list, more, cut]);
   }
 
@@ -1349,7 +1349,7 @@
   // The heading a check sits under: the part it was about, or for one from
   // another session in this folder, that.
   function checkGroup(view, c) {
-    if (!c.this_session) return { key: "earlier", title: "Earlier sessions" };
+    if (!c.this_session) return { key: "earlier", title: "Other sessions" };
     var p = byId(view.parts)[c.part];
     return p ? { key: "part:" + p.id, title: p.title } : { key: "other", title: "Other checks" };
   }

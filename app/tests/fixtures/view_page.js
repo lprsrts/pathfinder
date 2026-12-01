@@ -269,7 +269,7 @@ const view = (goal) => ({
   check(/with its one check\./.test(pf.nextAction({ ...elsewhere, ended: true }).text), "an ended session counts only its own checks");
   pf.render(elsewhere);
   click(byKey(ids.main, "tab-checks"));
-  check(/Earlier sessions.*Wrong · C one, C two.*Part <img>.*Wrong · C one/.test(shown()), "checks under their part, older sessions apart, got " + shown());
+  check(/Other sessions.*Wrong · C one, C two.*Part <img>.*Wrong · C one/.test(shown()), "checks under their part, older sessions apart, got " + shown());
   const statuses = [{ id: "a", status: "understood" }, { id: "b", status: "open", depends_on: ["a"] }, { id: "c", status: "open", depends_on: ["b"] }];
   check(pf.ready(statuses).map((p) => p.id).join() === "b", "ready parts have settled prerequisites");
 
