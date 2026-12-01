@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.3
+
+- **Moving on from a part offers a check on it first.** In other harnesses, saying you were done with a part made the agent switch to the next one straight away, so a part you had worked through could end with only log entries and no judged check. The skill now has it offer a check in one line before switching (sum the part up, then judge a candidate), and switch once you answer, whether you take the check or skip it.
+
 ## 0.7.2
 
 - **Web search from other harnesses finds lines for long queries.** A result line is kept when it holds half of the search words, and `pathfinder_source` with `web` used every word of the query: a query that named the topic plus units or sites to look at needed six or more of them on one line, so it came back **Not found** with a long list of terms to try. It now keeps lines by the query's first five words, as `/web` in the terminal does.

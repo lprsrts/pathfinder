@@ -12,7 +12,7 @@ compatibility: >-
   connected via MCP (pathfinder mcp) or CLI fallback (pathfinder tool).
 metadata:
   author: Alper Sarıtaş
-  version: "0.7.2"
+  version: "0.7.3"
   homepage: https://pathfinder.lprsrts.com
 ---
 
@@ -37,7 +37,8 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
    - 1–4 core concepts per part with short topic `domain` tags (never raw paths or repo names).
    - Never put answers, computed results, or hints in part titles, notes, or briefs.
 2. The set result already includes the active part's `focus` (concept states, priors, next step), so no separate focus call is needed. Use `action: "focus"` only to switch parts.
-3. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `action: "change"` only after they accept.
+3. **Before switching parts**, if the user worked on the part they're leaving and it has no judged check yet, don't call `focus` in the same turn. Offer a check in one line first (ask them to sum the part up, §4). Switch once they answer, whether they sum it up or decline; moving on without one is their call.
+4. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `action: "change"` only after they accept.
 
 ## 3. Sources-Only Discipline (No Reasoning Exposure)
 
@@ -53,7 +54,7 @@ While working through a part, **do not answer questions in your own words, give 
 Only passing a judged check counts as evidence (`pathfinder_record_event` intentionally rejects `pass`/`fail`). No external LLM API keys are needed in Pathfinder—Examiner and Judge run as fresh, isolated subagents on the host harness's own model, backed by Pathfinder's SQLite secret vault.
 
 ### Opening a check
-When the user summarizes a part or asks to be checked/examined:
+When the user summarizes a part, asks to be checked/examined, or accepts the check offered before leaving a part (§2):
 1. Optionally call `pathfinder_check_start` (with `part_id` and `summary`) to get the target concepts, open misconceptions, and Pathfinder's `should_be_flawed` coin flip.
 2. Spawn a **fresh, isolated Examiner subagent** using the Examiner prompt in [references/protocol.md](references/protocol.md). In a harness without subagents that offers `pathfinder_subagent` (Pi), call it with `role: "examiner"` and the prompt; if neither exists, tell the user checks need a harness with subagents instead of judging anything yourself. That subagent generates `{candidate, key_reason, flawed}`, submits it directly to `pathfinder_check_start` with `subagent: true`, and returns **only** `{secret_id, candidate_text}` to the main thread—never the key or reasoning.
 3. Show `candidate_text` verbatim and ask for the user's verdict and reason.
