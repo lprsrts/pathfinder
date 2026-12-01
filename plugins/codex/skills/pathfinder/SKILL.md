@@ -37,7 +37,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
    - 1–4 core concepts per part with short topic `domain` tags (never raw paths or repo names).
    - Never put answers, computed results, or hints in part titles, notes, or briefs.
 2. The set result already includes the active part's `focus` (concept states, priors, next step), so no separate focus call is needed. Use `action: "focus"` only to switch parts.
-3. **Before switching parts**, if the user worked on the part they're leaving and it has no judged check yet, don't call `focus` in the same turn. Offer a check in one line first (ask them to sum the part up, §4). Switch once they answer, whether they sum it up or decline; moving on without one is their call.
+3. **Before switching parts**, if the user worked through the part they're leaving themselves (not delegated or claimed as known) and it has no judged check, don't call `focus` in that turn. Offer a check in one line, once per part: they sum the part up, then judge a candidate (§4). If they take it, switch after the verdict is judged; if they decline, switch right away, since moving on is their call. If a candidate is already waiting, ask for the verdict instead: `focus` retires it.
 4. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `action: "change"` only after they accept.
 
 ## 3. Sources-Only Discipline (No Reasoning Exposure)

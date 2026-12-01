@@ -4,7 +4,7 @@ What changed in each release of Pathfinder, newest first. `pathfinder update` sh
 
 ## 0.7.3
 
-- **Moving on from a part offers a check on it first.** In other harnesses, saying you were done with a part made the agent switch to the next one straight away, so a part you had worked through could end with only log entries and no judged check. The skill now has it offer a check in one line before switching (sum the part up, then judge a candidate), and switch once you answer, whether you take the check or skip it.
+- **Moving on from a part offers a check on it first.** In other harnesses, saying you were done with a part made the agent switch to the next one straight away, so a part you had worked through could end with only log entries and no judged check. The skill now has it offer a check in one line before switching (sum the part up, then judge a candidate), once per part and not for parts you delegated or said you already know. Take it and the switch comes after your verdict is judged; skip it and the switch happens right away.
 
 ## 0.7.2
 
