@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "pathfinder",
-      "version": "0.7.6",
+      "version": "0.7.7",
       "description": "Make sure you understand a task before an AI agent does it — verified sources, understanding checks, and hash-chained provenance across general work.",
       "author": {
         "name": "Alper Sarıtaş",

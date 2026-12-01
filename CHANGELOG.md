@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.7
+
+- **`pathfinder auth` tells you about the web search keys.** The Brave Search and OpenAlex keys had commands (`pathfinder auth set brave`, `pathfinder auth set openalex`), but you could only find them in the reference docs: `pathfinder auth --help` showed your account status instead of the help, `pathfinder auth set --help` named only the model accounts, and the status didn't mention search at all. `--help` and `-h` now show the help after any auth command, the help lists the Brave, OpenAlex and Gemini keys on lines of their own, `pathfinder auth status` ends with a Web search section saying which keys you have and how to add a missing one, and `pathfinder auth set` without a name lists those keys too.
+
 ## 0.7.6
 
 - **The MCP server finishes properly when the harness stops it.** Harnesses like Codex stop their MCP servers with a signal while stdin is still open, and the server had no handler for it, so it died on the spot. It never recorded the connection's end, never queued the final copy of the session histories you share, and never did its last upload. On macOS and Linux, a stop signal (SIGTERM, SIGINT or SIGHUP) now takes the same way out as a closed connection: the end and the histories are saved locally first, and whatever the last upload doesn't get to goes up the next time the server starts. Nothing new is collected; what was meant to be saved on exit now gets saved.

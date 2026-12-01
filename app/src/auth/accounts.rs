@@ -602,6 +602,27 @@ pub fn status_lines(views: &[RowView]) -> Vec<String> {
     out
 }
 
+/// `auth status`'s web search keys. They aren't accounts, so they have no
+/// row in the pickers, but without them here nothing says they exist.
+pub fn search_lines(creds: &Credentials, env: Env) -> Vec<String> {
+    use crate::web::{BRAVE_ENV, BRAVE_KEY, OPENALEX_ENV, OPENALEX_KEY};
+    let brave = match key_state(creds, env, Some(BRAVE_ENV), BRAVE_KEY) {
+        State::NotSet => "not configured · `pathfinder auth set brave`".into(),
+        s => s.label(),
+    };
+    let openalex = match key_state(creds, env, Some(OPENALEX_ENV), OPENALEX_KEY) {
+        State::NotSet => {
+            "no key · a few free searches a day · `pathfinder auth set openalex`".into()
+        }
+        s => s.label(),
+    };
+    vec![
+        "Web search · `/web` and questions your files don't answer".into(),
+        format!("  {:<14}{brave}", "Brave Search"),
+        format!("  {:<14}{openalex}", "OpenAlex"),
+    ]
+}
+
 /// The widest name `auth status` keeps in its name column.
 const STATUS_NAME_MAX: usize = 20;
 
@@ -644,6 +665,28 @@ mod tests {
 
     fn state(views: &[RowView], row: Row) -> State {
         views.iter().find(|v| v.row == row).unwrap().state.clone()
+    }
+
+    #[test]
+    fn status_shows_the_search_keys_and_how_to_set_them() {
+        let none = search_lines(&creds(Arc::new(MemoryStore::default())), &no_env).join("\n");
+        assert!(none.starts_with("Web search"), "{none}");
+        assert!(
+            none.contains("  Brave Search  not configured · `pathfinder auth set brave`"),
+            "{none}"
+        );
+        assert!(none.contains("`pathfinder auth set openalex`"), "{none}");
+
+        let store = Arc::new(MemoryStore::default());
+        store.set(crate::web::BRAVE_KEY, SECRET).unwrap();
+        let env = |v: &str| (v == crate::web::OPENALEX_ENV).then(|| "oa-key-0042".to_string());
+        let set = search_lines(&creds(store), &env).join("\n");
+        assert!(set.contains("Brave Search  key …zQAA · auth file"), "{set}");
+        assert!(
+            set.contains("OpenAlex      key …0042 · $OPENALEX_API_KEY"),
+            "{set}"
+        );
+        assert!(!set.contains("VERYSECRET"), "{set}");
     }
 
     #[test]

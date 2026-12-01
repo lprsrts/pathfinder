@@ -22,10 +22,15 @@ const AUTH_USAGE: &str = "Usage:
       --with-api-key                            Read the key from stdin instead (also: --stdin)
   pathfinder auth logout [account] [--forget]   Remove one sign-in or key (pick when not named);
                                                 --forget also drops the ChatGPT registration
-  pathfinder auth status                        Your accounts and what each uses
-  pathfinder auth set <account> [--stdin]       Same as `auth login <account>`; also gemini,
-                                                brave (`/web`) and openalex keys
-  pathfinder auth remove <provider>             Remove Pathfinder's stored key
+  pathfinder auth status                        Your accounts, search keys and what each uses
+  pathfinder auth set <account> [--stdin]       Same as `auth login <account>`
+
+Keys that aren't model accounts:
+  pathfinder auth set brave                     Brave Search: web pages for `/web` and online answers
+  pathfinder auth set openalex                  OpenAlex: past its few free searches a day
+  pathfinder auth set gemini                    Gemini Decision 1: a decision service
+
+  pathfinder auth remove <provider>             Remove Pathfinder's stored key (these three too)
   pathfinder auth import <provider>             Copy a <provider>-api-key macOS keychain item";
 
 pub async fn auth(args: &[String]) -> Result<()> {
@@ -37,6 +42,10 @@ pub async fn auth(args: &[String]) -> Result<()> {
         .map(String::as_str)
         .filter(|a| !a.starts_with("--"))
         .collect();
+    if wants_help(args) {
+        println!("{AUTH_USAGE}");
+        return Ok(());
+    }
     match positional.first().copied() {
         Some("login") => login(&creds, positional.get(1).copied(), from_stdin).await,
         Some("logout") => logout(&creds, positional.get(1).copied(), flag("--forget")).await,
@@ -63,6 +72,9 @@ pub async fn auth(args: &[String]) -> Result<()> {
         }
         Some("set") => match positional.get(1).copied() {
             Some("gemini") => set_decision(&creds, Provider::Gemini, from_stdin).await,
+            None if from_stdin || !prompt::interactive() => Err(anyhow::anyhow!(
+                "Name what to set: pathfinder auth set <{NAMES}|brave|openalex|gemini>"
+            )),
             name => login(&creds, name, from_stdin).await,
         },
         Some("remove" | "import") if decision_only(positional.get(1).copied()).is_some() => {
@@ -107,12 +119,14 @@ pub async fn auth(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("status") | None => status(&creds),
-        Some("help") => {
-            println!("{AUTH_USAGE}");
-            Ok(())
-        }
         Some(other) => bail!("unknown auth command `{other}`\n\n{AUTH_USAGE}"),
     }
+}
+
+/// `auth help`, or `--help`/`-h` after any auth command. Without this,
+/// `auth --help` showed the status and `auth set --help` started a login.
+fn wants_help(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "--help" || a == "-h")
 }
 
 pub async fn models(args: &[String]) -> Result<()> {
@@ -406,15 +420,30 @@ fn status(creds: &Credentials) -> Result<()> {
     let cfg = Config::load();
     let catalog = cfg.catalog();
     // A status report: nothing is cut; a long line wraps in the terminal.
-    for line in status_text(&account_rows(creds, &cfg), cfg.local_only, catalog.len()) {
+    let search = if cfg.local_only {
+        Vec::new()
+    } else {
+        accounts::search_lines(creds, &process_env)
+    };
+    for line in status_text(
+        &account_rows(creds, &cfg),
+        cfg.local_only,
+        catalog.len(),
+        search,
+    ) {
         println!("{line}");
     }
     Ok(())
 }
 
 /// `auth status`: the accounts, then how many models the pickers list (the
-/// same catalog: discovered, CLI and server models).
-fn status_text(views: &[accounts::RowView], local_only: bool, models: usize) -> Vec<String> {
+/// same catalog: discovered, CLI and server models), then the search keys.
+fn status_text(
+    views: &[accounts::RowView],
+    local_only: bool,
+    models: usize,
+    search: Vec<String>,
+) -> Vec<String> {
     let mut out = accounts::status_lines(views);
     if local_only {
         out.push("Local only: endpoints only, no cloud models or decision services".into());
@@ -425,6 +454,10 @@ fn status_text(views: &[accounts::RowView], local_only: bool, models: usize) -> 
         1 => "1 model listed; `pathfinder models` shows it.".into(),
         n => format!("{n} models listed; `pathfinder models` shows them."),
     });
+    if !search.is_empty() {
+        out.push(String::new());
+        out.extend(search);
+    }
     out
 }
 
@@ -866,7 +899,7 @@ mod tests {
             )],
             &catalog,
         );
-        let text = super::status_text(&views, false, catalog.len()).join("\n");
+        let text = super::status_text(&views, false, catalog.len(), Vec::new()).join("\n");
         assert!(text.starts_with("Your servers\n"), "{text}");
         assert!(
             text.contains("  local  ✓ no key needed · 2 models"),
@@ -877,8 +910,56 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("connects"), "{text}");
-        let none = super::status_text(&[], false, 0);
+        let none = super::status_text(&[], false, 0, Vec::new());
         assert!(none.last().unwrap().starts_with("No models listed yet"));
+        let with_search = super::status_text(&[], false, 0, vec!["Web search".into()]).join("\n");
+        assert!(
+            with_search.ends_with("`pathfinder auth login` connects an account.\n\nWeb search"),
+            "{with_search}"
+        );
+    }
+
+    #[test]
+    fn help_is_asked_for_after_any_auth_command() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for asked in [
+            &["--help"][..],
+            &["-h"],
+            &["help"],
+            &["set", "--help"],
+            &["login", "-h"],
+        ] {
+            assert!(super::wants_help(&args(asked)), "{asked:?}");
+        }
+        for not in [
+            &[][..],
+            &["status"],
+            &["set", "brave"],
+            &["login", "--stdin"],
+        ] {
+            assert!(!super::wants_help(&args(not)), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn help_names_every_search_key_on_its_own_line() {
+        for key in ["brave", "openalex", "gemini"] {
+            assert!(
+                super::AUTH_USAGE.lines().any(|l| l
+                    .trim_start()
+                    .starts_with(&format!("pathfinder auth set {key} "))),
+                "{key}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn set_without_a_name_lists_the_search_keys() {
+        let err = super::auth(&["set".into(), "--stdin".into()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("|brave|openalex|gemini>"), "{err}");
     }
 
     #[tokio::test]
