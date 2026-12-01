@@ -41,7 +41,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same on macOS and Linux.
+CI runs the same on macOS, Linux and Windows (the collector only on macOS and Linux).
 
 `pathfinder eval` runs the live evals against your configured models (see [docs/reference.md](docs/reference.md#evals)). Run the `gate` suite when you change anything the gate depends on.
 
