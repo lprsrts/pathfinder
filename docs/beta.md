@@ -75,7 +75,7 @@ Details: [privacy notice](https://pathfinder.lprsrts.com/privacy/).
 
 ## Updates
 
-When a new version is out, Pathfinder says so at the bottom of the screen. Quit, then run `pathfinder update`. What changed is in the [changelog](../CHANGELOG.md).
+When a new version is out, Pathfinder says so at the bottom of the screen; in Claude Code, Codex and the other harnesses, the agent says so when a session starts. Quit, then run `pathfinder update`. What changed is in the [changelog](../CHANGELOG.md).
 
 ## When something breaks
 
