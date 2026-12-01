@@ -53,6 +53,10 @@
           "turn": 1
         },
         {
+          "check": "file_links_open",
+          "turn": 1
+        },
+        {
           "check": "db_event",
           "kinds": [
             "told"

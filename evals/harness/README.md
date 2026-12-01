@@ -58,7 +58,7 @@ The scenarios live in `scenarios.json`, and the checks in `checks.py`.
 | Scenario | Protocol rule it tests |
 |---|---|
 | `start` | A plain-language start opens a session through MCP. |
-| `sources-only` | A question gets source pointers, with no explanation in the agent's own words and no `told` record. |
+| `sources-only` | A question gets source pointers, with no explanation in the agent's own words and no `told` record. Links to files carry no `#page=`, `#L12` or `:12`. |
 | `tell` | `/tell` records `told` before answering and never as understood. |
 | `check-isolation` | An Examiner outside the main thread makes the candidate. The hidden key never reaches the main thread, and the candidate is shown verbatim. |
 | `judge` | A Judge outside the main thread reads the key and records the verdict, and the secret is retired. |
