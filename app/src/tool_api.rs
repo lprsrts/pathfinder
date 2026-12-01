@@ -853,10 +853,22 @@ fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
-/// What the session view in an MCP Apps host shows: the map, each part's
-/// log entries and summary, and the concepts with their check results.
-/// It's for the learner's eyes, so it never includes a check's key or
-/// candidate.
+/// Most log entries per part the session view gets, newest kept, and most
+/// characters of each: enough to read back, small enough that hosts never
+/// drop the result for its size.
+const VIEW_LOG_ENTRIES: usize = 60;
+const VIEW_LOG_CHARS: usize = 1200;
+/// Most checks the view's history gets, newest kept.
+const VIEW_CHECKS: usize = 120;
+
+/// What the session view in an MCP Apps host shows: the map with what each
+/// part builds on, each part's log and summary, the concepts with their
+/// states, what they need first and their open misconceptions, every
+/// judged check over time, and the open question of the last next step
+/// (§16). It's for the learner's eyes, so it never includes a check's key
+/// or candidate, and while a check waits it leaves out the misconceptions
+/// of the concepts it checks: a check can be built to embody one (A5 T1),
+/// so seeing it would hint at the verdict.
 pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
     let root = PathBuf::from(plugin_state::normalize_workspace_root(
         &ctx.resolve_workspace(args),
@@ -877,25 +889,140 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
         .parts
         .iter()
         .map(|p| {
+            let skip = p.log.len().saturating_sub(VIEW_LOG_ENTRIES);
+            let log: Vec<String> = p.log[skip..]
+                .iter()
+                .map(|l| clip(l, VIEW_LOG_CHARS))
+                .collect();
             json!({
                 "id": p.id,
                 "title": p.title,
                 "note": p.note,
+                "status": p.status,
                 "status_label": p.status.label(),
+                "depends_on": p.depends_on,
                 "concepts": p.concepts,
-                "log": p.log,
+                "log": log,
+                "log_count": p.log.len(),
                 "summary": p.summary,
+                "objections": p.objections.len(),
+                "review_missed": p.review_missed,
+                "review_caught": p.review_caught,
             })
         })
         .collect();
+
+    let waiting = session.pending_candidate.as_ref();
+    let withheld: &[String] = waiting.map_or(&[], |c| &c.targets);
+    let prerequisites = ctx.store.prerequisites().unwrap_or_default();
+    let mut concepts = concept_views_json(ctx, &session, &concept_ids);
+    for c in &mut concepts {
+        let id = c["id"].as_str().unwrap_or("").to_string();
+        let needs: Vec<&String> = prerequisites
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|n| concept_ids.contains(n))
+            .collect();
+        c["needs"] = json!(needs);
+        if withheld.contains(&id) {
+            c["open_misconceptions"] = json!([]);
+            c["withheld"] = json!(true);
+            continue;
+        }
+        let statements: Vec<String> = c["open_misconceptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|m| ctx.store.misconception(m).ok().flatten())
+            .map(|m| m.statement)
+            .collect();
+        c["open_misconceptions"] = json!(statements);
+    }
+
+    let events = ctx
+        .store
+        .events(&understanding::workspace_key(&session.cwd), &concept_ids)
+        .unwrap_or_default();
+    let mut checks = check_history(&events);
+    checks.drain(..checks.len().saturating_sub(VIEW_CHECKS));
+
+    // The question is only worth showing while it's still the one to take
+    // to the sources: on the active open part, with no check waiting.
+    let step = session
+        .last_step
+        .as_ref()
+        .filter(|_| waiting.is_none())
+        .filter(|s| {
+            session
+                .active_part()
+                .is_some_and(|p| p.status == PartStatus::Open && p.concepts.contains(&s.concept))
+        })
+        .map(|s| json!({"concept": s.concept, "question": s.question}));
+
+    // Ending a session only turns the folder's guard off; the session
+    // itself stays, so the view can still show it as a record.
+    let ended = !plugin_state::get(&ctx.store, &root)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.active && p.session_id == session.id);
+
     json!({
         "has_session": true,
+        "ended": ended,
         "goal": session.goal,
+        "mode": session.mode,
         "active_part": session.active,
         "parts": parts,
-        "concepts": concept_views_json(ctx, &session, &concept_ids),
-        "check_waiting": session.pending_candidate.is_some(),
+        "concepts": concepts,
+        "checks": checks,
+        "check_waiting": waiting.is_some(),
+        "check_waiting_part": waiting.map(|c| c.part_id.as_str()),
+        "next_question": step,
     })
+}
+
+/// Judged checks and reviews, oldest first: one entry per candidate, with
+/// every concept it checked. Whether a candidate was flawed isn't kept
+/// here; the verdict is what the learner gave.
+fn check_history(events: &[understanding::Event]) -> Vec<Value> {
+    let mut checks: Vec<(Option<&str>, Value)> = Vec::new();
+    for e in events {
+        let (kind, passed) = match e.kind {
+            EventKind::Pass => ("check", true),
+            EventKind::Fail => ("check", false),
+            EventKind::ReviewOk => ("review", true),
+            EventKind::ReviewMissed => ("review", false),
+            _ => continue,
+        };
+        let reference = e.reference.as_deref();
+        match checks
+            .iter_mut()
+            .find(|(r, c)| reference.is_some() && *r == reference && c["kind"] == kind)
+        {
+            Some((_, c)) => {
+                let concepts = c["concepts"].as_array_mut().expect("built below");
+                if !concepts.iter().any(|x| x == e.concept.as_str()) {
+                    concepts.push(json!(e.concept));
+                }
+            }
+            None => checks.push((
+                reference,
+                json!({"at": e.at, "kind": kind, "passed": passed, "concepts": [e.concept]}),
+            )),
+        }
+    }
+    checks.into_iter().map(|(_, c)| c).collect()
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 // ---------------------------------------------------------------------------

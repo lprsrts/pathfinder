@@ -1,106 +1,1012 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pathfinder</title>
 <style>
+  /* Host variables first (MCP Apps hands them over), Pathfinder's paper and
+     ink when a host gives none. Host values stay opaque: only used via var()
+     and color-mix(), never parsed. */
   :root {
-    color-scheme: light dark;
-    --bg: var(--color-background-primary, Canvas);
-    --fg: var(--color-text-primary, CanvasText);
-    --muted: var(--color-text-secondary, GrayText);
-    --line: var(--color-border-primary, rgba(127, 127, 127, 0.3));
-    --font: var(--font-sans, system-ui, sans-serif);
+    color-scheme: light;
+    --paper: #f6f3ec;
+    --ink: #1b1a17;
+    --warn-own: #a83f22;
+    --bg: var(--color-background-primary, var(--paper));
+    --fg: var(--color-text-primary, var(--ink));
+    --fg2: var(--color-text-secondary, color-mix(in srgb, var(--fg) 68%, var(--bg)));
+    --rule: color-mix(in srgb, var(--fg) 15%, transparent);
+    --rule-2: color-mix(in srgb, var(--fg) 38%, transparent);
+    --wash: color-mix(in srgb, var(--fg) 4.5%, transparent);
+    --signal: #f2b51d;
+    --warn: var(--warn-own);
+    --sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+    --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace);
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --pad: 14px;
+    --inset-top: 0px;
+    --inset-bottom: 0px;
   }
-  body { margin: 0; padding: 12px; background: var(--bg); color: var(--fg); font: 14px/1.4 var(--font); }
-  header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  h1 { font-size: 15px; margin: 0 0 8px; }
-  h2 { font-size: 14px; margin: 0; }
-  button { font: inherit; padding: 2px 8px; }
-  .part { border-top: 1px solid var(--line); padding: 8px 0; }
-  .part.active h2::before { content: "▶ "; }
-  .muted, .status { color: var(--muted); }
-  .status { font-size: 12px; margin-left: 6px; }
-  ul { margin: 4px 0 0; padding-left: 18px; }
-  .concepts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-  .concept { border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font-size: 12px; }
-  .concept.shown, .concept.solid { border-color: #2e8b57; }
-  .concept.misconception { border-color: #c0392b; }
-  .waiting { margin: 0 0 8px; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #1a1917; --ink: #ece8de; --warn-own: #ef8a66; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { color-scheme: dark; --paper: #1a1917; --ink: #ece8de; --warn-own: #ef8a66; }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+  :root.full, :root.full body { height: 100%; }
+  :root.full .app { height: 100%; overflow: auto; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
+  button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  .app { container-type: inline-size; padding: calc(10px + var(--inset-top)) var(--pad) calc(var(--pad) + var(--inset-bottom)); }
+  .eyebrow { font: 500 10.5px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg2); }
+
+  .top { display: flex; align-items: center; gap: 10px; min-height: 26px; }
+  .top .mark { width: 14px; height: 14px; flex: none; }
+  .top .eyebrow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--rule); color: var(--fg2); }
+  .tool:hover { color: var(--fg); border-color: var(--rule-2); }
+  .tool svg { width: 14px; height: 14px; }
+  .tool[hidden] { display: none; }
+  .tool.busy svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .layout { display: grid; gap: 0 28px; grid-template-columns: minmax(0, 1fr); }
+  @container (min-width: 600px) {
+    .layout { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+    .layout > .side { grid-column: 1; }
+    .layout > .body { grid-column: 2; grid-row: 1 / span 2; }
+  }
+
+  .goal { font: 400 17px/1.28 var(--serif); letter-spacing: -.005em; margin: 8px 0 10px; text-wrap: pretty; overflow-wrap: anywhere; }
+  .goal.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+  @container (min-width: 440px) { .goal { font-size: 19px; } }
+  .goal.none { color: var(--fg2); font-style: italic; }
+
+  .bar { display: flex; gap: 2px; height: 8px; margin: 0 0 7px; }
+  .seg { flex: 1 1 0; min-width: 3px; border: 1px solid var(--rule-2); }
+  .seg.understood { background: var(--fg); border-color: var(--fg); }
+  .seg.in_review { background: color-mix(in srgb, var(--fg) 50%, transparent); border-color: transparent; }
+  .seg.known { background: repeating-linear-gradient(135deg, var(--rule-2) 0 1px, transparent 1px 4px); }
+  .seg.delegated { border-style: dashed; }
+  .seg.active { background: var(--signal); border-color: var(--signal); }
+  .headline { margin: 0 0 10px; font-size: 14px; line-height: 1.35; }
+  .headline b { font-weight: 650; }
+  .headline .rest { display: block; color: var(--fg2); font-size: 12px; margin-top: 2px; }
+  .tally { margin: 0; color: var(--fg2); font-size: 12px; }
+  .tally b { color: var(--fg); font-weight: 600; }
+
+  .now { margin: 14px 0 4px; padding-top: 10px; border-top: 1px solid var(--rule-2); }
+  .now > .eyebrow { display: flex; align-items: center; gap: 7px; }
+  .now > .eyebrow::before { content: ""; width: 7px; height: 7px; background: var(--signal); flex: none; }
+  .now h2 { font-size: 15px; line-height: 1.3; font-weight: 600; margin: 5px 0 8px; overflow-wrap: anywhere; }
+  .next { margin: 0 0 8px; }
+  .next strong { font-weight: 600; }
+  .question { margin: 0 0 8px; color: var(--fg2); font-size: 12px; overflow-wrap: anywhere; }
+  .question .eyebrow { margin-right: 4px; }
+  .watch { margin: 0 0 6px; font-size: 12px; color: var(--fg2); display: flex; gap: 7px; align-items: baseline; }
+  .watch svg { flex: none; position: relative; top: 1px; }
+  .watch q { color: var(--fg); }
+
+  .stages { display: flex; list-style: none; padding: 0; margin: 0 0 9px; font: 500 10.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  .stages li { flex: 1 1 0; padding: 6px 0 0; border-top: 2px solid var(--rule); color: var(--fg2); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stages li + li { margin-left: 3px; }
+  .stages li.done { border-top-color: var(--fg); color: var(--fg); }
+  .stages li.here { border-top-color: var(--signal); color: var(--fg); }
+  .stages li.bad { border-top-color: var(--warn); color: var(--warn); }
+
+  .tabs { display: flex; margin: 14px 0 0; border-bottom: 1px solid var(--rule); }
+  .tab { padding: 8px 2px 7px; margin-right: 18px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--fg2); font-weight: 500; white-space: nowrap; }
+  .tab:hover { color: var(--fg); }
+  .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--fg); }
+  .tab .n { font: 10.5px var(--mono); margin-left: 4px; color: var(--fg2); }
+  @container (min-width: 600px) { .tabs { margin-top: 6px; } }
+
+  .panel { padding-top: 6px; }
+
+  /* The map: parts top to bottom, what each builds on drawn as hairlines in
+     the gutter, tighter arcs for nearer parts. */
+  .map { position: relative; }
+  .map > svg.wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .wire { fill: none; stroke: var(--rule-2); stroke-width: 1; }
+  .wire.hot { stroke: var(--fg); stroke-width: 1.3; }
+  .wire.cut { stroke-dasharray: 2 2.5; }
+  .node { stroke: var(--fg); stroke-width: 1.2; fill: var(--bg); }
+  .node.open { stroke: var(--rule-2); }
+  .node.understood, .node.done { fill: var(--fg); }
+  .node.known { stroke-dasharray: 2.2 1.6; }
+  .node.halo { fill: var(--signal); stroke: none; opacity: .3; }
+  .node.active { fill: var(--signal); stroke: var(--fg); }
+  .slash, .dot { stroke: var(--fg); stroke-width: 1.2; fill: var(--fg); }
+
+  .row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+  .row:hover .title { text-decoration: underline; text-decoration-color: var(--rule-2); text-underline-offset: 3px; }
+  .row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.active .title { font-weight: 600; }
+  .row.settled .title { color: var(--fg2); }
+  .row .pips { display: flex; gap: 3px; flex: none; }
+  .row .chev { flex: none; width: 10px; height: 10px; color: var(--fg2); transition: transform .15s; }
+  .row[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .more { display: flex; align-items: center; width: 100%; min-height: 30px; color: var(--fg2); font-size: 12px; border-bottom: 1px solid var(--rule); }
+  .more:hover { color: var(--fg); }
+
+  .detail { padding: 8px 0 14px; border-bottom: 1px solid var(--rule); }
+  .detail > * + * { margin-top: 10px; }
+  .detail .note { color: var(--fg2); margin: 0; overflow-wrap: anywhere; }
+  .links { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; font-size: 12px; color: var(--fg2); }
+  .links .eyebrow { margin-right: 2px; }
+  .chip { border: 1px solid var(--rule); padding: 1px 7px; color: var(--fg); font-size: 12px; }
+  .chip:hover { border-color: var(--rule-2); }
+  .flag { margin: 0; font-size: 12px; padding-left: 9px; border-left: 2px solid var(--fg); }
+  .flag.bad { border-left-color: var(--warn); }
+  .summary { margin: 0; font: 14px/1.45 var(--serif); overflow-wrap: anywhere; }
+  .summary-h, .notes-h { display: block; margin-bottom: 4px; }
+  .notes-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); border-bottom: 1px solid var(--rule-2); padding-bottom: 1px; }
+  .notes-toggle:hover { color: var(--fg); }
+  .notes { list-style: none; margin: 8px 0 0; padding: 0; counter-reset: n var(--first, 0); }
+  .notes li { position: relative; padding: 0 0 0 24px; border-top: 1px dotted var(--rule); }
+  .notes li::before { counter-increment: n; content: counter(n); position: absolute; left: 0; top: 7px; font: 10px var(--mono); color: var(--fg2); }
+  .entry { display: block; width: 100%; padding: 5px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .entry.full { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .entry:hover { color: var(--fg); }
+
+  .clist { list-style: none; margin: 0; padding: 0; }
+  .clist li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding: 5px 0; }
+  .clist li + li { border-top: 1px dotted var(--rule); }
+  .clist .glyph { position: relative; top: 1px; }
+  .clist .label { overflow-wrap: anywhere; }
+  .clist .state { font: 10.5px var(--mono); letter-spacing: .04em; color: var(--fg2); white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+  .clist .state.bad { color: var(--warn); }
+  .clist .sub { grid-column: 2 / span 2; font-size: 12px; color: var(--fg2); overflow-wrap: anywhere; }
+  .clist .sub.bad { color: var(--fg); }
+  .clist .sub.bad::before { content: "Open: "; color: var(--warn); font-weight: 600; }
+  .track { display: inline-flex; gap: 2px; }
+
+  .group-h { display: flex; justify-content: space-between; margin: 12px 0 2px; }
+  .group-h:first-child { margin-top: 6px; }
+  .ebar { display: flex; height: 8px; gap: 2px; margin: 6px 0 6px; }
+  .ebar span { min-width: 3px; }
+  .ebar .solid { background: var(--fg); }
+  .ebar .shown { background: color-mix(in srgb, var(--fg) 55%, transparent); }
+  .ebar .shaky { background: var(--warn); }
+  .ebar .none { border: 1px solid var(--rule-2); }
+
+  .strip { width: 100%; height: 64px; display: block; margin: 6px 0 2px; overflow: visible; }
+  .strip .axis { stroke: var(--rule-2); stroke-width: 1; }
+  .strip .day { stroke: var(--rule); stroke-width: 1; }
+  .strip text { font: 9.5px var(--mono); fill: var(--fg2); letter-spacing: .04em; }
+  .pass { fill: var(--fg); }
+  .fail { stroke: var(--warn); stroke-width: 1.6; fill: none; stroke-linecap: square; }
+  .rv-ok { fill: var(--fg); }
+  .rv-miss { stroke: var(--warn); stroke-width: 1.4; fill: none; }
+  .hist { list-style: none; margin: 6px 0 0; padding: 0; }
+  .hist li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 0; border-top: 1px solid var(--rule); align-items: baseline; }
+  .hist .what { overflow-wrap: anywhere; }
+  .hist .what b { font-weight: 600; }
+  .hist .what b.bad { color: var(--warn); }
+  .hist time { font: 10.5px var(--mono); color: var(--fg2); white-space: nowrap; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 0; font: 10.5px var(--mono); color: var(--fg2); }
+  .legend span { display: inline-flex; gap: 5px; align-items: center; }
+  .link { color: var(--fg2); font-size: 12px; border-bottom: 1px solid var(--rule-2); margin-top: 8px; display: inline-block; }
+  .link:hover { color: var(--fg); }
+
+  .glyph { flex: none; display: block; overflow: visible; }
+  .sq { fill: none; stroke: var(--rule-2); stroke-width: 1.1; }
+  .sq.solid { fill: var(--fg); stroke: var(--fg); }
+  .sq.shown { stroke: var(--fg); }
+  .sq.half { fill: var(--fg); stroke: none; }
+  .sq.shaky { fill: var(--warn); stroke: var(--warn); }
+  .sq.claimed { stroke: var(--fg); stroke-dasharray: 2 1.5; }
+  .sq.delegated { stroke: var(--fg); }
+
+  .empty { padding: 18px 0 8px; display: grid; gap: 10px; justify-items: start; }
+  .empty svg.fan { width: 132px; height: 66px; }
+  .fan path { fill: none; stroke: var(--fg); stroke-width: .7; opacity: .55; }
+  .empty h1, .empty h2 { margin: 0; font: 400 17px/1.3 var(--serif); }
+  .empty p { margin: 0; color: var(--fg2); max-width: 46ch; }
+  .start { display: grid; gap: 12px; width: 100%; max-width: 520px; margin-top: 4px; }
+  .say { margin: 0; padding: 8px 10px; border: 1px solid var(--rule); font: italic 14px/1.4 var(--serif); }
+  .say .eyebrow { display: block; font-style: normal; margin-bottom: 3px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; counter-reset: s; }
+  .steps li { display: grid; grid-template-columns: 22px 52px minmax(0, 1fr); padding: 6px 0; border-top: 1px solid var(--rule); color: var(--fg2); }
+  .steps li::before { counter-increment: s; content: counter(s); font: 10.5px/1.6 var(--mono); color: var(--fg2); }
+  .steps b { color: var(--fg); font-weight: 600; }
+  .retry { border: 1px solid var(--rule-2); padding: 5px 12px; }
+  .skel { display: grid; gap: 10px; padding: 10px 0; }
+  .skel i { display: block; height: 10px; background: var(--wash); }
+  .skel i:nth-child(1) { height: 18px; width: 70%; }
+  .skel i:nth-child(2) { width: 100%; height: 8px; }
+  .skel i:nth-child(3) { width: 45%; }
+  .skel i:nth-child(4) { width: 85%; }
+
+  /* One settling motion when the view first draws: the wires ink in. None
+     at all for reduced motion. */
+  .draw .wire { stroke-dasharray: var(--len) var(--len); stroke-dashoffset: var(--len); animation: ink .7s cubic-bezier(.2, .8, .3, 1) forwards; }
+  @keyframes ink { to { stroke-dashoffset: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .draw .wire { animation: none; stroke-dasharray: none; stroke-dashoffset: 0; }
+    .tool.busy svg { animation: none; }
+    .row .chev { transition: none; }
+  }
 </style>
 </head>
 <body>
-<header><h1 id="goal">Pathfinder</h1><button id="refresh" type="button">Refresh</button></header>
-<main id="main"><p class="muted">Loading the session…</p></main>
+<div class="app" id="app">
+  <header class="top">
+    <svg class="mark" viewBox="0 0 14 14" aria-hidden="true"><path d="M1 13 C 2 6, 6 2, 13 1" fill="none" stroke="currentColor" stroke-width="1"/><path d="M1 13 C 3 8, 8 3, 13 3" fill="none" stroke="currentColor" stroke-width=".6" opacity=".6"/><rect x="10.5" y="0" width="3" height="3" fill="#f2b51d"/></svg>
+    <span class="eyebrow" id="where">Pathfinder</span>
+    <button class="tool" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M12 7a5 5 0 1 1-1.5-3.6M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+    <button class="tool" id="expand" type="button" hidden aria-label="Open full screen" title="Open full screen"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5 8 6M1.5 12.5 6 8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+  </header>
+  <main id="main" aria-live="polite"><div class="skel" aria-label="Loading the session"><i></i><i></i><i></i><i></i></div></main>
+</div>
 <script>
 (function () {
   "use strict";
+
+  // ---- What the view says, worked out from the session (no DOM) ----------
+
+  var SETTLED = { understood: 1, done: 1, known: 1, delegated: 1 };
+  var STATE_WORD = {
+    solid: "solid", shown: "shown", shaky: "shaky", claimed: "claimed",
+    delegated: "handed off", unknown: "not checked yet"
+  };
+
+  function byId(list) {
+    var out = {};
+    (list || []).forEach(function (x) { out[x.id] = x; });
+    return out;
+  }
+
+  // Older servers sent only a label; the status is what the map is drawn from.
+  function statusOf(p) {
+    if (p.status) return p.status;
+    var l = String(p.status_label || "");
+    if (l.indexOf("done") >= 0) return "done";
+    if (l.indexOf("review") >= 0) return "in_review";
+    if (l.indexOf("handed off") >= 0) return "delegated";
+    if (l.indexOf("known") >= 0) return "known";
+    if (l.indexOf("understood") >= 0) return "understood";
+    return "open";
+  }
+
+  function tally(parts) {
+    var t = { total: parts.length, understood: 0, known: 0, delegated: 0, open: 0, review: 0 };
+    parts.forEach(function (p) {
+      var s = statusOf(p);
+      if (s === "understood" || s === "done" || s === "in_review") t.understood++;
+      if (s === "in_review") t.review++;
+      if (s === "known") t.known++;
+      if (s === "delegated") t.delegated++;
+      if (s === "open") t.open++;
+    });
+    return t;
+  }
+
+  // Parts whose prerequisites are all settled: what can be picked up next.
+  function ready(parts) {
+    var st = {};
+    parts.forEach(function (p) { st[p.id] = statusOf(p); });
+    return parts.filter(function (p) {
+      return st[p.id] === "open" && (p.depends_on || []).every(function (d) {
+        return SETTLED[st[d]] || st[d] === "in_review" || st[d] === undefined;
+      });
+    });
+  }
+
+  // The newest check that touched any of the part's concepts.
+  function lastCheckOn(view, part) {
+    var cs = part.concepts || [];
+    var hits = (view.checks || []).filter(function (c) {
+      return c.kind === "check" && (c.concepts || []).some(function (x) { return cs.indexOf(x) >= 0; });
+    });
+    return hits.length ? hits[hits.length - 1] : null;
+  }
+
+  // §5: log, summary, then a check decides it.
+  function stages(view, part) {
+    var logs = part.log_count != null ? part.log_count : (part.log || []).length;
+    var last = lastCheckOn(view, part);
+    var waiting = view.check_waiting && view.check_waiting_part === part.id;
+    var settled = SETTLED[statusOf(part)] || statusOf(part) === "in_review";
+    var check = waiting ? "waiting" : last ? (last.passed ? "passed" : "failed") : "none";
+    if (settled && check === "none" && statusOf(part) !== "open") check = "settled";
+    return { logs: logs, summary: !!part.summary, check: check };
+  }
+
+  function unchecked(view, part) {
+    var cs = byId(view.concepts);
+    return (part.concepts || []).filter(function (id) {
+      var c = cs[id];
+      return !c || (c.state !== "shown" && c.state !== "solid");
+    });
+  }
+
+  function label(view, id) {
+    var c = byId(view.concepts)[id];
+    return c ? c.label : id;
+  }
+
+  // The one thing to do now, in plain words: { title, text, part }.
+  function nextAction(view) {
+    var parts = view.parts || [];
+    if (view.ended) {
+      return { title: "This session has ended", text: "It stays here as your record. Ask the agent to start a new one to carry on." };
+    }
+    if (!parts.length) {
+      return { title: "The map comes next", text: "Talk the task through with the agent. It sketches the parts from what you tell it." };
+    }
+    var part = byId(parts)[view.active_part];
+    if (view.check_waiting) {
+      var on = byId(parts)[view.check_waiting_part] || part;
+      return { part: on, kind: "check", title: "A check is waiting for your verdict", text: "Say in the chat whether it's right, and why." };
+    }
+    var next = ready(parts)[0] || parts.filter(function (p) { return statusOf(p) === "open"; })[0];
+    if (!part) {
+      if (!next) return { title: "Every part is settled", text: "Review what the agent did, or end the session." };
+      return { part: next, title: "Pick a part to start", text: "Ready now: " + next.title + ". Ask the agent to focus on it." };
+    }
+    var s = statusOf(part);
+    if (s === "in_review") return { part: part, title: "Review the agent's result", text: "Approve it, or object and say why. Your review is what the understanding was for." };
+    if (s !== "open") {
+      if (!next) return { part: part, title: "Every part is settled", text: "Review what the agent did, or end the session." };
+      return { part: part, title: "This part is settled", text: "Next ready part: " + next.title + "." };
+    }
+    var st = stages(view, part);
+    if (st.check === "failed") {
+      var shaky = (part.concepts || []).filter(function (id) { var c = byId(view.concepts)[id]; return c && c.state === "shaky"; });
+      return { part: part, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "Your last check here missed. Log what you see differently now; another check follows." };
+    }
+    // A passed check can leave a part open: it didn't cover every concept.
+    var left = unchecked(view, part);
+    if (st.check === "passed" && left.length) {
+      return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." };
+    }
+    if (!st.logs) return { part: part, title: "Work through it and log your thinking", text: "Write down what you notice and why, as you go." };
+    if (!st.summary) return { part: part, title: "Put the part in your own words", text: "Then ask for a check: you'll judge a worked answer." };
+    return { part: part, title: "Ask for a check", text: "You'll judge a worked answer and say why it's right or wrong." };
+  }
+
+  // The parts the map shows inline: all of them, or a window around the
+  // active part with the rest folded into "earlier" and "later".
+  var WINDOW = 7;
+  function windowRows(parts, activeId, all) {
+    var n = parts.length;
+    if (all || n <= WINDOW + 1) return { from: 0, to: n };
+    var at = Math.max(0, parts.findIndex(function (p) { return p.id === activeId; }));
+    var from = Math.max(0, Math.min(at - 2, n - WINDOW));
+    return { from: from, to: from + WINDOW };
+  }
+
+  // Arc lanes for dependency wires between rows: nearer pairs inside, and
+  // no two wires on one lane where they'd overlap. Neighbours share the
+  // rail (lane 0).
+  function lanes(edges) {
+    var sorted = edges.slice().sort(function (a, b) { return (a.b - a.a) - (b.b - b.a); });
+    var used = [];
+    sorted.forEach(function (e) {
+      if (e.b - e.a <= 1) { e.lane = 0; return; }
+      var lane = 1;
+      for (;;) {
+        var busy = (used[lane] || []).some(function (u) { return e.a < u.b && u.a < e.b; });
+        if (!busy) break;
+        lane++;
+      }
+      (used[lane] = used[lane] || []).push(e);
+      e.lane = lane;
+    });
+    return edges;
+  }
+
+  function relTime(at, now) {
+    var d = Math.max(0, now - at);
+    if (d < 60) return "just now";
+    if (d < 3600) return Math.floor(d / 60) + " min ago";
+    if (d < 86400) return Math.floor(d / 3600) + " h ago";
+    if (d < 172800) return "yesterday";
+    if (d < 7 * 86400) return Math.floor(d / 86400) + " days ago";
+    return dayLabel(at);
+  }
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function dayLabel(at) {
+    var d = new Date(at * 1000);
+    return MONTHS[d.getMonth()] + " " + d.getDate();
+  }
+
+  // ---- Talking to the host -------------------------------------------------
+
   var nextId = 1;
-  var waiting = {};
+  var pending = {};
   var args = {};
+  var host = { theme: null, displayMode: "inline", modes: [] };
 
   function send(msg) { window.parent.postMessage(msg, "*"); }
   function request(method, params) {
     var id = nextId++;
     send({ jsonrpc: "2.0", id: id, method: method, params: params });
-    return new Promise(function (resolve, reject) { waiting[id] = { resolve: resolve, reject: reject }; });
+    return new Promise(function (resolve, reject) { pending[id] = { resolve: resolve, reject: reject }; });
   }
   function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params }); }
 
-  function el(tag, cls, text) {
-    var e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined && text !== null) e.textContent = String(text);
+  // ---- Drawing -------------------------------------------------------------
+
+  var SVG = "http://www.w3.org/2000/svg";
+  var keyed = {};
+  var focusKey = null;
+
+  function add(e, kids) {
+    if (kids == null || kids === false) return;
+    if (Array.isArray(kids)) { kids.forEach(function (k) { add(e, k); }); return; }
+    e.appendChild(typeof kids === "object" ? kids : document.createTextNode(String(kids)));
+  }
+  function set(e, props) {
+    Object.keys(props || {}).forEach(function (k) {
+      var v = props[k];
+      if (v == null || v === false) return;
+      if (k === "class") e.setAttribute("class", v);
+      else if (k === "key") { e.setAttribute("data-k", v); keyed[v] = e; }
+      else if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? "" : String(v));
+    });
     return e;
+  }
+  function h(tag, props, kids) { var e = set(document.createElement(tag), props); add(e, kids); return e; }
+  function s(tag, props, kids) { var e = set(document.createElementNS(SVG, tag), props); add(e, kids); return e; }
+
+  function conceptGlyph(state, size) {
+    var z = size || 10;
+    var kids = [];
+    if (state === "shown") {
+      kids.push(s("rect", { class: "sq half", x: 0.5, y: z / 2, width: z - 1, height: z / 2 - 0.5 }));
+      kids.push(s("rect", { class: "sq shown", x: 0.5, y: 0.5, width: z - 1, height: z - 1 }));
+    } else {
+      kids.push(s("rect", { class: "sq " + state, x: 0.5, y: 0.5, width: z - 1, height: z - 1 }));
+      if (state === "delegated") kids.push(s("path", { class: "sq delegated", d: "M1 " + (z - 1) + " L" + (z - 1) + " 1" }));
+    }
+    return s("svg", { class: "glyph", width: z, height: z, viewBox: "0 0 " + z + " " + z, "aria-hidden": "true" }, kids);
+  }
+
+  function checkGlyph(c, x, y, r) {
+    if (c.kind === "review") {
+      return c.passed
+        ? s("rect", { class: "rv-ok", x: x - r, y: y - r, width: 2 * r, height: 2 * r })
+        : s("rect", { class: "rv-miss", x: x - r + 0.5, y: y - r + 0.5, width: 2 * r - 1, height: 2 * r - 1 });
+    }
+    return c.passed
+      ? s("circle", { class: "pass", cx: x, cy: y, r: r })
+      : s("path", { class: "fail", d: "M" + (x - r) + " " + (y - r) + "L" + (x + r) + " " + (y + r) + "M" + (x + r) + " " + (y - r) + "L" + (x - r) + " " + (y + r) });
+  }
+  function checkIcon(c) {
+    return s("svg", { class: "glyph", width: 10, height: 10, viewBox: "0 0 10 10", "aria-hidden": "true" }, [checkGlyph(c, 5, 5, c.passed && c.kind === "check" ? 4 : 3.5)]);
+  }
+
+  function partNode(status, x, y, active) {
+    var r = 4.5;
+    var g = [];
+    if (active) g.push(s("circle", { class: "node halo", cx: x, cy: y, r: 9 }));
+    g.push(s("circle", { class: "node " + (active ? "active" : status), cx: x, cy: y, r: r }));
+    if (!active && status === "delegated") g.push(s("path", { class: "slash", d: "M" + (x - 3) + " " + (y + 3) + "L" + (x + 3) + " " + (y - 3) }));
+    if (!active && status === "in_review") g.push(s("circle", { class: "dot", cx: x, cy: y, r: 1.6 }));
+    return g;
+  }
+  function nodeIcon(status) {
+    return s("svg", { class: "glyph", width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": "true" }, partNode(status, 6, 6, false));
+  }
+
+  var PART_WORD = {
+    open: "open", understood: "understood", done: "understood, done", in_review: "in review",
+    known: "claimed as known", delegated: "handed off without understanding"
+  };
+
+  var ui = { tab: "map", open: {}, notes: {}, note: {}, allNotes: {}, allParts: false, allChecks: false, drawn: false };
+  var current = null;
+  var loadedAt = 0;
+
+  function now() { return Math.floor(Date.now() / 1000); }
+
+  function rerender(key) {
+    focusKey = key || null;
+    render(current);
   }
 
   function render(view) {
+    current = view;
+    keyed = {};
     var main = document.getElementById("main");
-    main.replaceChildren();
+    var where = document.getElementById("where");
     if (!view || !view.has_session) {
-      main.appendChild(el("p", "muted", "No session in this folder yet."));
+      where.textContent = "Pathfinder";
+      main.replaceChildren(empty("No session in this folder yet",
+        "Tell the agent what you want to understand. It starts a session here, and this view fills in as you work.",
+        h("div", { class: "start" }, [
+          h("p", { class: "say" }, [h("span", { class: "eyebrow" }, "You could say"), "“Start a Pathfinder session: I want to understand how my notes explain …”"]),
+          h("ol", { class: "steps" }, [
+            h("li", null, [h("b", null, "Map"), " The agent sketches the parts the goal depends on."]),
+            h("li", null, [h("b", null, "Log"), " You work through a part and note your thinking."]),
+            h("li", null, [h("b", null, "Check"), " You judge a worked answer. That's what shows a concept."])
+          ])
+        ]), true));
       return;
     }
-    document.getElementById("goal").textContent = view.goal || "Pathfinder";
-    if (view.check_waiting) main.appendChild(el("p", "waiting", "A check is waiting for your answer."));
-    var concepts = {};
-    (view.concepts || []).forEach(function (c) { concepts[c.id] = c; });
     var parts = view.parts || [];
-    if (!parts.length) main.appendChild(el("p", "muted", "No map yet."));
-    parts.forEach(function (p) {
-      var box = el("section", "part" + (p.id === view.active_part ? " active" : ""));
-      var h = el("h2", null, p.title);
-      h.appendChild(el("span", "status", p.status_label));
-      box.appendChild(h);
-      if (p.note) box.appendChild(el("div", "muted", p.note));
-      var row = el("div", "concepts");
-      (p.concepts || []).forEach(function (id) {
-        var c = concepts[id] || { label: id, state: "unknown", passes: 0, fails: 0 };
-        var state = String(c.state || "unknown").toLowerCase().replace(/[^a-z]+/g, "-");
-        var label = c.label + " · " + c.state;
-        if (c.passes || c.fails) label += " (" + c.passes + " right, " + c.fails + " wrong)";
-        var chip = el("span", "concept " + state, label);
-        if (c.open_misconceptions && c.open_misconceptions.length) {
-          chip.className += " misconception";
-          chip.title = c.open_misconceptions.join("\n");
-        }
-        row.appendChild(chip);
-      });
-      box.appendChild(row);
-      if (p.log && p.log.length) {
-        var ul = el("ul");
-        p.log.forEach(function (line) { ul.appendChild(el("li", null, line)); });
-        box.appendChild(ul);
-      }
-      if (p.summary) box.appendChild(el("p", "muted", "Your summary: " + p.summary));
-      main.appendChild(box);
-    });
+    var t = tally(parts);
+    where.textContent = view.ended ? "Pathfinder · session ended" : "Pathfinder";
+
+    var side = h("div", { class: "side" }, [
+      // A long goal folds to three lines; a click shows it all.
+      h("h1", {
+        class: "goal" + (view.goal ? "" : " none") + (ui.goal || host.displayMode === "fullscreen" ? "" : " clamp"),
+        title: view.goal || null,
+        onclick: function () { ui.goal = !ui.goal; rerender(); }
+      }, view.goal || "No goal written down yet"),
+      headline(view),
+      parts.length ? progress(view, t) : null,
+      nowCard(view)
+    ]);
+    var body = parts.length ? h("div", { class: "body" }, [tabs(view), panel(view)]) : null;
+    main.replaceChildren(h("div", { class: "layout" }, [side, body]));
+    if (focusKey && keyed[focusKey] && keyed[focusKey].focus) keyed[focusKey].focus();
+    afterLayout();
   }
 
+  // `top`: the view's only content, so its title is the page's heading.
+  function empty(title, text, action, top) {
+    var fan = s("svg", { class: "fan", viewBox: "0 0 132 66", "aria-hidden": "true" });
+    // Tangents of xy = k: the curve is only there where the lines crowd.
+    for (var i = 1; i <= 15; i++) {
+      var a = i * 0.55;
+      fan.appendChild(s("path", { d: "M2 " + (64 - 62 / a).toFixed(1) + " L" + (2 + 8.2 * a * 2).toFixed(1) + " 64" }));
+    }
+    return h("div", { class: "empty" }, [fan, h(top ? "h1" : "h2", null, title), h("p", null, text), action || null]);
+  }
+
+  // The headline is about concepts, since checks are what show them; the
+  // bar under it is the parts.
+  function headline(view) {
+    var cs = view.concepts || [];
+    if (!cs.length) return null;
+    var shown = cs.filter(function (c) { return c.state === "shown" || c.state === "solid"; });
+    var rest = cs.filter(function (c) { return shown.indexOf(c) < 0; });
+    var kids = [h("b", null, shown.length + " of " + cs.length), " concepts shown in a check"];
+    if (rest.length && rest.length <= 2) {
+      kids.push(h("span", { class: "rest" }, rest.map(function (c) { return c.label; }).join(" and ") + (rest.length > 1 ? " aren't" : " isn't") + " checked yet"));
+    }
+    return h("p", { class: "headline" }, kids);
+  }
+
+  function progress(view, t) {
+    var bar = h("div", { class: "bar", role: "img", "aria-label": t.understood + " of " + t.total + " parts understood" },
+      (view.parts || []).map(function (p) {
+        var st = statusOf(p);
+        var cls = st === "done" ? "understood" : st;
+        if (p.id === view.active_part && st === "open") cls += " active";
+        return h("span", { class: "seg " + cls, title: p.title + ": " + PART_WORD[st] });
+      }));
+    var bits = [t.understood + " of " + t.total + " parts understood"];
+    if (t.review) bits.push(" (" + t.review + " in review)");
+    if (t.known) bits.push(" · " + t.known + " claimed");
+    if (t.delegated) bits.push(" · " + t.delegated + " handed off");
+    if (t.open) bits.push(" · " + t.open + " open");
+    return h("div", null, [bar, h("p", { class: "tally" }, bits)]);
+  }
+
+  function nowCard(view) {
+    var act = nextAction(view);
+    var parts = view.parts || [];
+    var part = act.part;
+    var kids = [];
+    var idx = part ? parts.indexOf(part) : -1;
+    kids.push(h("div", { class: "eyebrow" }, part ? "Now · part " + (idx + 1) + " of " + parts.length : "Now"));
+    if (part) kids.push(h("h2", null, part.title));
+    if (part && statusOf(part) === "open") {
+      var st = stages(view, part);
+      var at = st.check === "waiting" || st.check === "failed" ? 2 : !st.logs ? 0 : !st.summary ? 1 : 2;
+      var n = (part.concepts || []).length;
+      var shownN = n - unchecked(view, part).length;
+      var checkWord = st.check === "failed" ? "Check ✗" : st.check === "waiting" ? "Check …"
+        : st.check === "passed" ? (shownN < n ? "Check · " + shownN + " of " + n : "Check ✓") : "Check";
+      var cells = [
+        { t: st.logs ? "Log · " + st.logs : "Log", done: st.logs > 0 },
+        { t: st.summary ? "Summary ✓" : "Summary", done: st.summary },
+        { t: checkWord, done: st.check === "passed" && shownN === n, bad: st.check === "failed" }
+      ];
+      if (st.check === "passed" && shownN < n) at = 2;
+      kids.push(h("ol", { class: "stages", "aria-label": "Evidence for this part" }, cells.map(function (c, i) {
+        return h("li", { class: c.bad ? "bad" : c.done ? "done" : i === at ? "here" : "" }, c.t);
+      })));
+    }
+    kids.push(h("p", { class: "next" }, [h("strong", null, act.title + ". "), act.text]));
+    // Often a fixed line rather than a question written for the part, so it
+    // stays quiet under the next step.
+    if (view.next_question && view.next_question.question && act.kind !== "check" && !view.ended) {
+      kids.push(h("p", { class: "question" }, [h("span", { class: "eyebrow" }, "Open question "), view.next_question.question]));
+    }
+    if (part) {
+      (part.concepts || []).forEach(function (id) {
+        var c = byId(view.concepts)[id];
+        if (!c || !(c.open_misconceptions || []).length) return;
+        kids.push(h("p", { class: "watch" }, [conceptGlyph("shaky"), h("span", null, [c.label + ": you said ", h("q", null, c.open_misconceptions[0])])]));
+      });
+    }
+    return h("section", { class: "now", "aria-label": "Now" }, kids);
+  }
+
+  function tabs(view) {
+    var list = [
+      { id: "map", t: "Map", n: (view.parts || []).length },
+      { id: "concepts", t: "Concepts", n: (view.concepts || []).length },
+      { id: "checks", t: "Checks", n: (view.checks || []).length }
+    ];
+    return h("div", { class: "tabs", role: "tablist", "aria-label": "Session" }, list.map(function (x, i) {
+      var on = ui.tab === x.id;
+      return h("button", {
+        class: "tab", role: "tab", type: "button", id: "tab-" + x.id, key: "tab-" + x.id,
+        "aria-selected": on ? "true" : "false", "aria-controls": "panel", tabindex: on ? "0" : "-1",
+        onclick: function () { ui.tab = x.id; rerender("tab-" + x.id); },
+        onkeydown: function (e) {
+          var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!d) return;
+          e.preventDefault();
+          var to = list[(i + d + list.length) % list.length].id;
+          ui.tab = to;
+          rerender("tab-" + to);
+        }
+      }, [x.t, h("span", { class: "n" }, x.n)]);
+    }));
+  }
+
+  function panel(view) {
+    var p = h("div", { class: "panel", role: "tabpanel", id: "panel", "aria-labelledby": "tab-" + ui.tab });
+    add(p, ui.tab === "map" ? mapPanel(view) : ui.tab === "concepts" ? conceptsPanel(view) : checksPanel(view));
+    return p;
+  }
+
+  // ---- Map -----------------------------------------------------------------
+
+  var mapState = null;
+
+  function mapPanel(view) {
+    var parts = view.parts || [];
+    var win = windowRows(parts, view.active_part, ui.allParts || host.displayMode === "fullscreen");
+    var concepts = byId(view.concepts);
+    var index = {};
+    parts.forEach(function (p, i) { index[p.id] = i; });
+    var rows = [];
+    var slots = {};
+    if (win.from > 0) {
+      var up = h("button", { class: "more", type: "button", key: "more-up", onclick: function () { ui.allParts = true; rerender("more-up"); } },
+        "Show " + win.from + " earlier part" + (win.from > 1 ? "s" : ""));
+      rows.push(up);
+      slots.up = up;
+    }
+    var rowEls = {};
+    parts.slice(win.from, win.to).forEach(function (p) {
+      var st = statusOf(p);
+      var open = !!ui.open[p.id];
+      var row = h("button", {
+        class: "row" + (p.id === view.active_part ? " active" : "") + (SETTLED[st] ? " settled" : ""),
+        type: "button", key: "row-" + p.id, "aria-expanded": open ? "true" : "false",
+        onclick: function () { ui.open[p.id] = !open; rerender("row-" + p.id); }
+      }, [
+        h("span", { class: "title" }, p.title),
+        h("span", { class: "sr" }, ", " + PART_WORD[st] + (p.id === view.active_part ? ", current part" : "")),
+        h("span", { class: "pips", "aria-hidden": "true" }, (p.concepts || []).map(function (id) {
+          var c = concepts[id];
+          return conceptGlyph(c ? (c.open_misconceptions || []).length ? "shaky" : c.state : "unknown");
+        })),
+        s("svg", { class: "chev", viewBox: "0 0 10 10", "aria-hidden": "true" }, [s("path", { d: "M3.5 2 L7 5 L3.5 8", fill: "none", stroke: "currentColor", "stroke-width": "1.3" })])
+      ]);
+      rowEls[p.id] = row;
+      rows.push(row);
+      if (open) rows.push(detail(view, p));
+    });
+    if (win.to < parts.length) {
+      var left = parts.length - win.to;
+      var down = h("button", { class: "more", type: "button", key: "more-down", onclick: function () { ui.allParts = true; rerender("more-down"); } },
+        "Show " + left + " later part" + (left > 1 ? "s" : ""));
+      rows.push(down);
+      slots.down = down;
+    }
+
+    var edges = [];
+    parts.forEach(function (p) {
+      (p.depends_on || []).forEach(function (d) {
+        if (index[d] == null) return;
+        var a = index[d], b = index[p.id];
+        if (a === b) return;
+        var lo = Math.min(a, b), hi = Math.max(a, b);
+        if (hi < win.from || lo >= win.to) return;
+        // Wires to folded parts end on the fold, dashed.
+        var top = lo < win.from ? "up" : parts[lo].id;
+        var bottom = hi >= win.to ? "down" : parts[hi].id;
+        var hot = p.id === view.active_part || d === view.active_part || ui.open[p.id] || ui.open[d];
+        // A wire to a folded part is only worth drawing when it's the
+        // current part's; the rest would just tangle at the folds.
+        if ((lo < win.from || hi >= win.to) && !hot) return;
+        edges.push({ a: lo, b: hi, top: top, bottom: bottom, hot: !!hot, cut: top === "up" || bottom === "down" });
+      });
+    });
+    lanes(edges);
+    var maxLane = edges.reduce(function (m, e) { return Math.max(m, e.lane); }, 0);
+    var gutter = 18 + Math.min(maxLane, 6) * 6;
+    var svg = s("svg", { class: "wires", "aria-hidden": "true" });
+    var box = h("div", { class: "map", style: "padding-left:" + gutter + "px" }, [svg].concat(rows));
+    mapState = { svg: svg, box: box, edges: edges, rowEls: rowEls, slots: slots, gutter: gutter, view: view, parts: parts };
+
+    // Only the marks this map uses, plus what the squares are.
+    var used = {};
+    parts.forEach(function (p) { used[statusOf(p) === "done" ? "understood" : statusOf(p)] = 1; });
+    var marks = [["understood", "understood"], ["in_review", "in review"], ["known", "claimed"], ["delegated", "handed off"], ["open", "open"]]
+      .filter(function (m) { return used[m[0]]; })
+      .map(function (m) { return h("span", null, [nodeIcon(m[0]), m[1]]); });
+    marks.push(h("span", null, [conceptGlyph("shown"), conceptGlyph("unknown"), "concepts: shown, not checked"]));
+    return [box, h("div", { class: "legend", "aria-hidden": "true" }, marks)];
+  }
+
+  // Wires and nodes need the rows' real positions, so they're drawn once
+  // the layout exists, and again whenever it changes size.
+  function drawWires() {
+    var m = mapState;
+    if (!m || !m.box.isConnected) return;
+    var cx = m.gutter - 9;
+    function center(el) { return el.offsetTop + Math.min(el.offsetHeight, 34) / 2; }
+    function y(id) { return center(id === "up" ? m.slots.up : id === "down" ? m.slots.down : m.rowEls[id]); }
+    var kids = [];
+    var animate = !ui.drawn;
+    m.edges.slice().sort(function (a, b) { return a.hot - b.hot; }).forEach(function (e) {
+      var y1 = y(e.top), y2 = y(e.bottom);
+      var d;
+      if (e.lane === 0) d = "M" + cx + " " + y1 + "V" + y2;
+      else {
+        var x = Math.max(1.5, cx - Math.min(e.lane, 6) * 6 - 3);
+        var r = Math.min(6, (y2 - y1) / 2, cx - x);
+        d = "M" + (cx - 5) + " " + y1 + "H" + (x + r) + "Q" + x + " " + y1 + " " + x + " " + (y1 + r) +
+            "V" + (y2 - r) + "Q" + x + " " + y2 + " " + (x + r) + " " + y2 + "H" + (cx - 5);
+      }
+      var len = Math.round((y2 - y1) + 2 * (cx - 5));
+      kids.push(s("path", { class: "wire" + (e.hot ? " hot" : "") + (e.cut ? " cut" : ""), d: d, style: "--len:" + len }));
+    });
+    m.parts.forEach(function (p) {
+      var el = m.rowEls[p.id];
+      if (!el) return;
+      kids.push.apply(kids, partNode(statusOf(p), cx, center(el), p.id === m.view.active_part && statusOf(p) === "open"));
+    });
+    m.svg.setAttribute("width", m.gutter);
+    m.svg.setAttribute("height", m.box.offsetHeight);
+    m.svg.setAttribute("class", "wires" + (animate ? " draw" : ""));
+    m.svg.replaceChildren.apply(m.svg, kids);
+    ui.drawn = true;
+  }
+
+  function afterLayout() {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(drawWires);
+  }
+
+  function detail(view, p) {
+    var parts = view.parts || [];
+    var ids = byId(parts);
+    var kids = [];
+    if (p.note) kids.push(h("p", { class: "note" }, p.note));
+    var before = (p.depends_on || []).filter(function (d) { return ids[d]; });
+    var after = parts.filter(function (q) { return (q.depends_on || []).indexOf(p.id) >= 0; });
+    function chips(list, word) {
+      if (!list.length) return null;
+      return h("div", { class: "links" }, [h("span", { class: "eyebrow" }, word)].concat(list.map(function (q) {
+        return h("button", { class: "chip", type: "button", key: "chip-" + p.id + "-" + q.id, onclick: function () { ui.open[q.id] = true; ui.allParts = true; rerender("row-" + q.id); } }, q.title);
+      })));
+    }
+    kids.push(chips(before.map(function (d) { return ids[d]; }), "Builds on"));
+    kids.push(chips(after, "Needed by"));
+
+    var st = statusOf(p);
+    if (st === "in_review") kids.push(h("p", { class: "flag" }, "The agent's result waits for your review."));
+    if (p.review_missed) kids.push(h("p", { class: "flag bad" }, "You approved the agent's result without catching the planted flaw, so that review doesn't count."));
+    if (p.review_caught) kids.push(h("p", { class: "flag" }, "You caught the planted flaw in your review."));
+    if (p.objections) kids.push(h("p", { class: "flag" }, "You sent the agent's result back " + (p.objections === 1 ? "once" : p.objections + " times") + "."));
+    if (st === "known") kids.push(h("p", { class: "flag" }, "Skipped as already known, on your word. A claim isn't evidence."));
+    if (st === "delegated") kids.push(h("p", { class: "flag" }, "Handed off without understanding: you won't be able to vouch for this part."));
+
+    if ((p.concepts || []).length) kids.push(conceptList(view, p.concepts));
+    if (p.summary) kids.push(h("div", null, [h("span", { class: "eyebrow summary-h" }, "Your summary"), h("p", { class: "summary" }, p.summary)]));
+    kids.push(notes(p));
+    return h("div", { class: "detail", role: "region", "aria-label": p.title }, kids);
+  }
+
+  var NOTES_SHOWN = 4;
+  function notes(p) {
+    var log = p.log || [];
+    var total = p.log_count != null ? p.log_count : log.length;
+    if (!total) return h("p", { class: "note" }, "No notes logged for this part yet.");
+    var open = !!ui.notes[p.id];
+    var toggle = h("button", {
+      class: "notes-toggle", type: "button", key: "notes-" + p.id, "aria-expanded": open ? "true" : "false",
+      onclick: function () { ui.notes[p.id] = !open; rerender("notes-" + p.id); }
+    }, (open ? "Hide your notes" : "Show your notes") + " · " + total);
+    if (!open) return h("div", null, toggle);
+    var all = !!ui.allNotes[p.id];
+    var shown = all ? log : log.slice(-NOTES_SHOWN);
+    var first = total - shown.length;
+    // Entries run to paragraphs: one line each until you open one.
+    var list = h("ol", { class: "notes", style: "--first:" + first }, shown.map(function (l, i) {
+      var k = p.id + ":" + (first + i);
+      var full = !!ui.note[k];
+      return h("li", null, h("button", {
+        class: "entry" + (full ? " full" : ""), type: "button", key: "note-" + k, "aria-expanded": full ? "true" : "false",
+        onclick: function () { ui.note[k] = !full; rerender("note-" + k); }
+      }, l));
+    }));
+    var more = shown.length < log.length
+      ? h("button", { class: "link", type: "button", key: "allnotes-" + p.id, onclick: function () { ui.allNotes[p.id] = true; rerender("allnotes-" + p.id); } }, "Show all " + log.length)
+      : null;
+    var cut = total > log.length && (all || shown.length === log.length) ? h("p", { class: "note" }, "The " + (total - log.length) + " oldest aren't shown here.") : null;
+    return h("div", null, [toggle, list, more, cut]);
+  }
+
+  function conceptList(view, ids) {
+    var cs = byId(view.concepts);
+    return h("ul", { class: "clist" }, ids.map(function (id) {
+      var c = cs[id] || { id: id, label: id, state: "unknown", passes: 0, fails: 0 };
+      var mis = c.open_misconceptions || [];
+      var state = mis.length ? "shaky" : c.state;
+      var word = STATE_WORD[c.state] || c.state;
+      if (c.prior && c.state === "unknown") word = c.prior === "solid_elsewhere" ? "solid elsewhere" : "shown elsewhere";
+      var kids = [
+        conceptGlyph(state),
+        h("span", { class: "label" }, c.label),
+        h("span", { class: "state" + (c.state === "shaky" ? " bad" : "") }, [track(view, id), word])
+      ];
+      mis.forEach(function (m) { kids.push(h("span", { class: "sub bad" }, m)); });
+      if (c.withheld) kids.push(h("span", { class: "sub" }, "A check on this is waiting. What it showed before stays hidden until your verdict."));
+      var needs = (c.needs || []).map(function (n) { return label(view, n); });
+      if (needs.length) kids.push(h("span", { class: "sub" }, "Needs first: " + needs.join(", ")));
+      return h("li", null, kids);
+    }));
+  }
+
+  // The concept's checks in order, newest last: what "2 right, 1 wrong"
+  // can't say is which came last.
+  function track(view, id) {
+    var mine = (view.checks || []).filter(function (c) { return (c.concepts || []).indexOf(id) >= 0; }).slice(-6);
+    if (!mine.length) return null;
+    var w = mine.length * 9;
+    var right = mine.filter(function (c) { return c.passed; }).length;
+    return h("span", { class: "track" }, [
+      s("svg", { class: "glyph", width: w, height: 8, viewBox: "0 0 " + w + " 8", "aria-hidden": "true" }, mine.map(function (c, i) { return checkGlyph(c, i * 9 + 4, 4, 3); })),
+      h("span", { class: "sr" }, right + " of the last " + mine.length + " checks right,")
+    ]);
+  }
+
+  // ---- Concepts ------------------------------------------------------------
+
+  function conceptsPanel(view) {
+    var cs = view.concepts || [];
+    if (!cs.length) return empty("No concepts yet", "Each part rests on a few concepts. They appear here once the map has them.");
+    var groups = [
+      { t: "Still shaky", ids: [], cls: "shaky" },
+      { t: "Not checked yet", ids: [], cls: "none" },
+      { t: "Shown", ids: [], cls: "shown" },
+      { t: "Solid", ids: [], cls: "solid" }
+    ];
+    cs.forEach(function (c) {
+      var g = c.state === "shaky" || (c.open_misconceptions || []).length ? 0 : c.state === "shown" ? 2 : c.state === "solid" ? 3 : 1;
+      groups[g].ids.push(c.id);
+    });
+    var bar = h("div", { class: "ebar", role: "img", "aria-label": groups.map(function (g) { return g.ids.length + " " + g.t.toLowerCase(); }).join(", ") },
+      [groups[3], groups[2], groups[0], groups[1]].filter(function (g) { return g.ids.length; }).map(function (g) {
+        return h("span", { class: g.cls, style: "flex:" + g.ids.length });
+      }));
+    var counts = h("p", { class: "tally" }, [
+      h("b", null, groups[3].ids.length + groups[2].ids.length + " of " + cs.length), " shown in a check",
+      groups[0].ids.length ? " · " + groups[0].ids.length + " shaky" : ""
+    ]);
+    var out = [bar, counts];
+    groups.forEach(function (g) {
+      if (!g.ids.length) return;
+      out.push(h("div", { class: "group-h" }, [h("span", { class: "eyebrow" }, g.t), h("span", { class: "eyebrow" }, String(g.ids.length))]));
+      out.push(conceptList(view, g.ids));
+    });
+    return out;
+  }
+
+  // ---- Checks --------------------------------------------------------------
+
+  var CHECKS_SHOWN = 8;
+  // Below this a timeline says less than the list does.
+  var STRIP_FROM = 6;
+
+  // A check is about the part whose concepts it checked; the first part
+  // holding all of them, else the first holding any.
+  function partOf(view, c) {
+    var parts = view.parts || [];
+    var cs = c.concepts || [];
+    function has(p, x) { return (p.concepts || []).indexOf(x) >= 0; }
+    return parts.filter(function (p) { return cs.length && cs.every(function (x) { return has(p, x); }); })[0]
+      || parts.filter(function (p) { return cs.some(function (x) { return has(p, x); }); })[0] || null;
+  }
+  function checksPanel(view) {
+    var checks = view.checks || [];
+    if (!checks.length) {
+      return empty("No checks yet", view.check_waiting
+        ? "Your first check is waiting in the chat. Its result shows up here after your verdict."
+        : "Once you've summarised a part, a check asks you to judge a worked answer and say why. Each one shows up here.");
+    }
+    var right = checks.filter(function (c) { return c.passed; }).length;
+    var out = [h("p", { class: "tally" }, [h("b", null, right + " of " + checks.length), " right", checks.length - right ? " · " + (checks.length - right) + " wrong" : "", " · last " + relTime(checks[checks.length - 1].at, now())])];
+    if (checks.length >= STRIP_FROM) out.push(strip(checks));
+    var list = checks.slice().reverse();
+    var shown = ui.allChecks ? list : list.slice(0, CHECKS_SHOWN);
+    // Grouped under the part they were about, newest part first.
+    var groups = [];
+    shown.forEach(function (c) {
+      var p = partOf(view, c);
+      var g = groups.filter(function (x) { return x.part === p; })[0];
+      if (!g) groups.push(g = { part: p, items: [] });
+      g.items.push(c);
+    });
+    groups.forEach(function (g) {
+      out.push(h("div", { class: "group-h" }, h("span", { class: "eyebrow" }, g.part ? g.part.title : "Other checks")));
+      out.push(h("ul", { class: "hist" }, g.items.map(function (c) {
+        var names = (c.concepts || []).map(function (id) { return label(view, id); }).join(", ");
+        var verdict = c.kind === "review"
+          ? (c.passed ? "Review approved" : "Missed the planted flaw")
+          : (c.passed ? "Right" : "Wrong");
+        return h("li", null, [
+          checkIcon(c),
+          h("span", { class: "what" }, [h("b", { class: c.passed ? "" : "bad" }, verdict), " · " + names]),
+          h("time", { datetime: new Date(c.at * 1000).toISOString() }, relTime(c.at, now()))
+        ]);
+      })));
+    });
+    if (shown.length < list.length) {
+      out.push(h("button", { class: "link", type: "button", key: "allchecks", onclick: function () { ui.allChecks = true; rerender("allchecks"); } }, "Show all " + list.length));
+    }
+    return out;
+  }
+
+  // Every check in order: right ones above the line, wrong ones below, a
+  // hairline where a new day starts.
+  function strip(checks) {
+    // Drawn at its own pixel size and only squeezed when the frame is
+    // narrower, so the marks and dates stay legible.
+    var H = 64, mid = 30, padL = 4;
+    var n = checks.length;
+    var step = n > 40 ? 9 : 22;
+    var W = Math.max(240, padL + (n - 1) * step + 44);
+    var x0 = padL;
+    var kids = [s("line", { class: "axis", x1: 0, x2: W, y1: mid, y2: mid })];
+    var lastDay = null;
+    var lastLabel = -100;
+    checks.forEach(function (c, i) {
+      var x = x0 + i * step;
+      var day = dayLabel(c.at);
+      if (day !== lastDay) {
+        var dx = i ? x - step / 2 : x;
+        if (i) kids.push(s("line", { class: "day", x1: dx, x2: dx, y1: 6, y2: H - 10 }));
+        var tx = i ? dx + 3 : 0;
+        if (tx - lastLabel >= 44) {
+          kids.push(s("text", { x: tx, y: H - 1 }, day));
+          lastLabel = tx;
+        }
+        lastDay = day;
+      }
+      var r = n > 40 ? 2.5 : 3.5;
+      var y = c.passed ? mid - 9 : mid + 9;
+      kids.push(checkGlyph(c, x + (i ? 0 : r), y, r));
+    });
+    var right = checks.filter(function (c) { return c.passed; }).length;
+    return s("svg", { class: "strip", style: "max-width:" + W + "px", viewBox: "0 0 " + W + " " + H, preserveAspectRatio: "xMinYMid meet", role: "img", "aria-label": right + " of " + n + " checks right, oldest first" }, kids);
+  }
+
+  // ---- Loading -------------------------------------------------------------
+
   function showError(what, e) {
-    document.getElementById("main").replaceChildren(
-      el("p", "muted", what + ": " + (e && e.message ? e.message : e)));
+    var retry = h("button", { class: "retry", type: "button", onclick: function () { load(); } }, "Try again");
+    document.getElementById("main").replaceChildren(empty(what, String(e && e.message ? e.message : e), retry, true));
   }
 
   // A tool result and a Refresh can overlap: only the newest load renders.
@@ -110,28 +1016,74 @@
     var params = {};
     if (args.workspace) params.workspace = args.workspace;
     if (args.session_id) params.session_id = args.session_id;
+    var btn = document.getElementById("refresh");
+    btn.setAttribute("class", "tool busy");
     return request("tools/call", { name: "pathfinder_view", arguments: params }).then(function (result) {
       if (mine !== loads) return;
       var view = result && result.structuredContent;
       if (!view && result && result.content && result.content[0]) view = JSON.parse(result.content[0].text);
+      loadedAt = now();
       render(view);
     }).catch(function (e) {
       if (mine === loads) showError("Couldn't load the session", e);
+    }).then(function () {
+      if (mine === loads) btn.setAttribute("class", "tool");
     });
   }
 
-  function applyTheme(ctx) {
-    var vars = ctx && ctx.styles && ctx.styles.variables;
-    if (!vars) return;
-    Object.keys(vars).forEach(function (k) { document.documentElement.style.setProperty(k, vars[k]); });
+  // The tool's own result names the session it's about; the view follows it
+  // rather than whatever session is newest in the folder.
+  function fromResult(params) {
+    var text = params && params.content && params.content[0] && params.content[0].text;
+    var r = params && params.structuredContent;
+    if (!r && text) { try { r = JSON.parse(text); } catch (e) { r = null; } }
+    if (r && typeof r === "object") {
+      if (r.session_id && !args.session_id) args.session_id = r.session_id;
+      if (r.workspace_root && !args.workspace) args.workspace = r.workspace_root;
+    }
+  }
+
+  function applyHost(ctx) {
+    if (!ctx) return;
+    var root = document.documentElement;
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars) Object.keys(vars).forEach(function (k) { if (vars[k] != null) root.style.setProperty(k, vars[k]); });
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      host.theme = ctx.theme;
+      root.setAttribute("data-theme", ctx.theme);
+      root.style.colorScheme = ctx.theme;
+    }
+    var ins = ctx.safeAreaInsets;
+    if (ins) {
+      root.style.setProperty("--inset-top", (ins.top || 0) + "px");
+      root.style.setProperty("--inset-bottom", (ins.bottom || 0) + "px");
+    }
+    if (ctx.availableDisplayModes) host.modes = ctx.availableDisplayModes;
+    if (ctx.displayMode) host.displayMode = ctx.displayMode;
+    showMode();
+  }
+
+  function showMode() {
+    var full = host.displayMode === "fullscreen";
+    var root = document.documentElement;
+    root.setAttribute("class", full ? "full" : "");
+    var btn = document.getElementById("expand");
+    var target = full ? "inline" : "fullscreen";
+    if (host.modes.indexOf(target) >= 0) btn.removeAttribute("hidden");
+    else btn.setAttribute("hidden", "");
+    var word = full ? "Back to the chat" : "Open full screen";
+    btn.setAttribute("aria-label", word);
+    btn.setAttribute("title", word);
+    if (current) render(current);
   }
 
   window.addEventListener("message", function (event) {
+    if (event.source && event.source !== window.parent) return;
     var msg = event.data;
     if (!msg || msg.jsonrpc !== "2.0") return;
-    if (msg.id !== undefined && !msg.method && waiting[msg.id]) {
-      var w = waiting[msg.id];
-      delete waiting[msg.id];
+    if (msg.id !== undefined && !msg.method && pending[msg.id]) {
+      var w = pending[msg.id];
+      delete pending[msg.id];
       if (msg.error) w.reject(new Error(msg.error.message || "error"));
       else w.resolve(msg.result);
       return;
@@ -139,9 +1091,10 @@
     if (msg.method === "ui/notifications/tool-input") {
       args = (msg.params && msg.params.arguments) || {};
     } else if (msg.method === "ui/notifications/tool-result") {
+      fromResult(msg.params);
       load();
     } else if (msg.method === "ui/notifications/host-context-changed") {
-      applyTheme(msg.params);
+      applyHost(msg.params);
     } else if (msg.method && msg.id !== undefined) {
       // Teardown and ping only need an answer; nothing else is asked of the page.
       if (msg.method === "ui/resource-teardown" || msg.method === "ping") {
@@ -152,7 +1105,14 @@
     }
   });
 
-  document.getElementById("refresh").addEventListener("click", load);
+  document.getElementById("refresh").addEventListener("click", function () { load(); });
+  document.getElementById("expand").addEventListener("click", function () {
+    var mode = host.displayMode === "fullscreen" ? "inline" : "fullscreen";
+    request("ui/request-display-mode", { mode: mode }).then(function (r) {
+      host.displayMode = (r && r.mode) || host.displayMode;
+      showMode();
+    }).catch(function () {});
+  });
 
   if (typeof ResizeObserver !== "undefined") {
     // The body's own box, not the document's scroll size, which never
@@ -160,17 +1120,23 @@
     new ResizeObserver(function () {
       var box = document.body.getBoundingClientRect();
       notify("ui/notifications/size-changed", { width: Math.ceil(box.width), height: Math.ceil(box.height) });
+      drawWires();
     }).observe(document.body);
   }
 
   request("ui/initialize", {
     appInfo: { name: "pathfinder", version: "1" },
-    appCapabilities: {},
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
     protocolVersion: "2026-01-26"
   }).then(function (result) {
-    applyTheme(result && result.hostContext);
+    applyHost(result && result.hostContext);
     notify("ui/notifications/initialized", {});
   }).catch(function (e) { showError("The host didn't accept the view", e); });
+
+  window.pathfinderView = {
+    tally: tally, ready: ready, stages: stages, nextAction: nextAction,
+    windowRows: windowRows, lanes: lanes, relTime: relTime, render: render
+  };
 })();
 </script>
 </body>
