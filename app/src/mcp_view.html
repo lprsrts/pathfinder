@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pathfinder</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-primary, Canvas);
+    --fg: var(--color-text-primary, CanvasText);
+    --muted: var(--color-text-secondary, GrayText);
+    --line: var(--color-border-primary, rgba(127, 127, 127, 0.3));
+    --font: var(--font-sans, system-ui, sans-serif);
+  }
+  body { margin: 0; padding: 12px; background: var(--bg); color: var(--fg); font: 14px/1.4 var(--font); }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  h2 { font-size: 14px; margin: 0; }
+  button { font: inherit; padding: 2px 8px; }
+  .part { border-top: 1px solid var(--line); padding: 8px 0; }
+  .part.active h2::before { content: "▶ "; }
+  .muted, .status { color: var(--muted); }
+  .status { font-size: 12px; margin-left: 6px; }
+  ul { margin: 4px 0 0; padding-left: 18px; }
+  .concepts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .concept { border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font-size: 12px; }
+  .concept.shown, .concept.solid { border-color: #2e8b57; }
+  .concept.misconception { border-color: #c0392b; }
+  .waiting { margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<header><h1 id="goal">Pathfinder</h1><button id="refresh" type="button">Refresh</button></header>
+<main id="main"><p class="muted">Loading the session…</p></main>
+<script>
+(function () {
+  "use strict";
+  var nextId = 1;
+  var waiting = {};
+  var args = {};
+
+  function send(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    var id = nextId++;
+    send({ jsonrpc: "2.0", id: id, method: method, params: params });
+    return new Promise(function (resolve, reject) { waiting[id] = { resolve: resolve, reject: reject }; });
+  }
+  function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params }); }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+
+  function render(view) {
+    var main = document.getElementById("main");
+    main.replaceChildren();
+    if (!view || !view.has_session) {
+      main.appendChild(el("p", "muted", "No session in this folder yet."));
+      return;
+    }
+    document.getElementById("goal").textContent = view.goal || "Pathfinder";
+    if (view.check_waiting) main.appendChild(el("p", "waiting", "A check is waiting for your answer."));
+    var concepts = {};
+    (view.concepts || []).forEach(function (c) { concepts[c.id] = c; });
+    var parts = view.parts || [];
+    if (!parts.length) main.appendChild(el("p", "muted", "No map yet."));
+    parts.forEach(function (p) {
+      var box = el("section", "part" + (p.id === view.active_part ? " active" : ""));
+      var h = el("h2", null, p.title);
+      h.appendChild(el("span", "status", p.status_label));
+      box.appendChild(h);
+      if (p.note) box.appendChild(el("div", "muted", p.note));
+      var row = el("div", "concepts");
+      (p.concepts || []).forEach(function (id) {
+        var c = concepts[id] || { label: id, state: "unknown", passes: 0, fails: 0 };
+        var state = String(c.state || "unknown").toLowerCase().replace(/[^a-z]+/g, "-");
+        var label = c.label + " · " + c.state;
+        if (c.passes || c.fails) label += " (" + c.passes + " right, " + c.fails + " wrong)";
+        var chip = el("span", "concept " + state, label);
+        if (c.open_misconceptions && c.open_misconceptions.length) {
+          chip.className += " misconception";
+          chip.title = c.open_misconceptions.join("\n");
+        }
+        row.appendChild(chip);
+      });
+      box.appendChild(row);
+      if (p.log && p.log.length) {
+        var ul = el("ul");
+        p.log.forEach(function (line) { ul.appendChild(el("li", null, line)); });
+        box.appendChild(ul);
+      }
+      if (p.summary) box.appendChild(el("p", "muted", "Your summary: " + p.summary));
+      main.appendChild(box);
+    });
+  }
+
+  function load() {
+    var params = {};
+    if (args.workspace) params.workspace = args.workspace;
+    if (args.session_id) params.session_id = args.session_id;
+    return request("tools/call", { name: "pathfinder_view", arguments: params }).then(function (result) {
+      var view = result && result.structuredContent;
+      if (!view && result && result.content && result.content[0]) view = JSON.parse(result.content[0].text);
+      render(view);
+    }).catch(function (e) {
+      var main = document.getElementById("main");
+      main.replaceChildren(el("p", "muted", "Couldn't load the session: " + (e && e.message ? e.message : e)));
+    });
+  }
+
+  function applyTheme(ctx) {
+    var vars = ctx && ctx.styles && ctx.styles.variables;
+    if (!vars) return;
+    Object.keys(vars).forEach(function (k) { document.documentElement.style.setProperty(k, vars[k]); });
+  }
+
+  window.addEventListener("message", function (event) {
+    var msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.id !== undefined && !msg.method && waiting[msg.id]) {
+      var w = waiting[msg.id];
+      delete waiting[msg.id];
+      if (msg.error) w.reject(new Error(msg.error.message || "error"));
+      else w.resolve(msg.result);
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-input") {
+      args = (msg.params && msg.params.arguments) || {};
+    } else if (msg.method === "ui/notifications/tool-result") {
+      load();
+    } else if (msg.method === "ui/notifications/host-context-changed") {
+      applyTheme(msg.params);
+    } else if (msg.method === "ui/resource-teardown" && msg.id !== undefined) {
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  });
+
+  document.getElementById("refresh").addEventListener("click", load);
+
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(function () {
+      notify("ui/notifications/size-changed", {
+        width: document.documentElement.scrollWidth,
+        height: document.documentElement.scrollHeight
+      });
+    }).observe(document.body);
+  }
+
+  request("ui/initialize", {
+    appInfo: { name: "pathfinder", version: "1" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26"
+  }).then(function (result) {
+    applyTheme(result && result.hostContext);
+    notify("ui/notifications/initialized", {});
+  });
+})();
+</script>
+</body>
+</html>

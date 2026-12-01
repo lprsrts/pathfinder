@@ -19,6 +19,7 @@ use anyhow::Result;
 use pathfinder_schema::{Event, Harness, Surface, ToolVia};
 use serde_json::{Value, json};
 
+use crate::mcp_view;
 use crate::telemetry;
 use crate::tool_api::{self, ToolContext};
 
@@ -35,6 +36,8 @@ pub struct Connection {
     pub tool_calls: u32,
     /// Sessions the calls touched, for their histories on the way out.
     pub sessions: BTreeSet<String>,
+    /// The harness can show MCP Apps pages (see `mcp_view`).
+    pub shows_views: bool,
 }
 
 impl Default for Connection {
@@ -44,6 +47,7 @@ impl Default for Connection {
             started: Instant::now(),
             tool_calls: 0,
             sessions: BTreeSet::new(),
+            shows_views: false,
         }
     }
 }
@@ -234,15 +238,16 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
                 });
             }
             conn.harness = Some(harness);
+            conn.shows_views = mcp_view::host_supports(&params);
+            let mut capabilities = json!({"tools": {"listChanged": false}});
+            if conn.shows_views {
+                capabilities["resources"] = json!({});
+            }
             json_rpc_ok(
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": false
-                        }
-                    },
+                    "capabilities": capabilities,
                     "serverInfo": {
                         "name": "pathfinder",
                         "version": env!("CARGO_PKG_VERSION")
@@ -251,12 +256,21 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
             )
         }
         "ping" => json_rpc_ok(id, json!({})),
-        "tools/list" => json_rpc_ok(
-            id,
-            json!({
-                "tools": tool_api::tool_definitions()
-            }),
-        ),
+        "tools/list" => {
+            let mut tools = tool_api::tool_definitions();
+            if conn.shows_views {
+                tools = mcp_view::tool_definitions(tools);
+            }
+            json_rpc_ok(id, json!({ "tools": tools }))
+        }
+        "resources/list" if conn.shows_views => json_rpc_ok(id, mcp_view::resources_list()),
+        "resources/read" if conn.shows_views => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            match mcp_view::resource_read(uri) {
+                Some(r) => json_rpc_ok(id, r),
+                None => json_rpc_error(id, -32002, &format!("resource not found: {uri}")),
+            }
+        }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(json_rpc_error(
@@ -269,6 +283,10 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            // The page's own call: not the agent's, so it isn't counted.
+            if conn.shows_views && name == mcp_view::TOOL {
+                return Some(json_rpc_ok(id, mcp_view::call(ctx, &arguments)));
+            }
             conn.tool_calls += 1;
             let for_history = telemetry::histories_enabled().then(|| arguments.clone());
             let result =
@@ -488,6 +506,141 @@ mod tests {
         assert_eq!(call["args"]["query"], "./notes.md");
         assert!(!call["result"].to_string().contains("supersecretvalue"));
         assert!(!h.content.to_string().contains(&root));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Runs `frames` through a fresh server in `dir` and returns the replies.
+    async fn replies(dir: &std::path::Path, frames: &[Value]) -> (Connection, Vec<Value>) {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let rt =
+            Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
+        let ctx = ToolContext::with_runtime(rt, store, dir.to_path_buf()).unwrap();
+        let input: String = frames.iter().map(|f| f.to_string() + "\n").collect();
+        let mut out = Vec::new();
+        let conn = run_io(
+            &ctx,
+            Cursor::new(input.into_bytes()),
+            &mut out,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        let replies = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (conn, replies)
+    }
+
+    fn init(capabilities: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":capabilities,"clientInfo":{"name":"test"}}})
+    }
+
+    fn call(id: u32, name: &str, arguments: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+    }
+
+    #[tokio::test]
+    async fn a_host_without_mcp_apps_sees_no_view() {
+        let (_, r) = replies(
+            &std::env::temp_dir(),
+            &[
+                init(json!({})),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+                json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+                call(4, mcp_view::TOOL, json!({})),
+            ],
+        )
+        .await;
+        assert!(r[0]["result"]["capabilities"].get("resources").is_none());
+        let tools = r[1]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools, &tool_api::tool_definitions());
+        assert_eq!(r[2]["error"]["code"], -32601);
+        assert_eq!(r[3]["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn an_mcp_apps_host_gets_the_session_view() {
+        let dir = std::env::temp_dir().join(format!("pf-view-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui = json!({"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}});
+        let (conn, r) = replies(
+            &dir,
+            &[
+                init(ui),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+                json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+                json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":mcp_view::URI}}),
+                json!({"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"ui://other"}}),
+                call(6, mcp_view::TOOL, json!({})),
+                call(7, "pathfinder_session", json!({"action": "start", "goal": "Learn optics"})),
+                call(8, "pathfinder_map", json!({
+                    "action": "set",
+                    "brief": "One part.",
+                    "concepts": [{"id": "snell", "label": "Snell's law", "domain": "optics"}],
+                    "parts": [{"id": "refr", "title": "Refraction", "concepts": ["snell"]}]
+                })),
+                call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass."})),
+                call(10, "pathfinder_check_start", json!({
+                    "part_id": "refr",
+                    "subagent": true,
+                    "candidate": "The angle grows in the denser medium.",
+                    "flawed": true,
+                    "key_reason": "HIDDEN-KEY: it shrinks."
+                })),
+                call(11, mcp_view::TOOL, json!({})),
+            ],
+        )
+        .await;
+        assert!(conn.shows_views);
+        assert_eq!(r[0]["result"]["capabilities"]["resources"], json!({}));
+
+        let tools = r[1]["result"]["tools"].as_array().unwrap();
+        let linked: Vec<&str> = tools
+            .iter()
+            .filter(|t| t["_meta"]["ui"]["resourceUri"] == mcp_view::URI)
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            linked,
+            ["pathfinder_session", "pathfinder_map", mcp_view::TOOL]
+        );
+        let view_tool = tools.iter().find(|t| t["name"] == mcp_view::TOOL).unwrap();
+        assert_eq!(view_tool["_meta"]["ui"]["visibility"], json!(["app"]));
+
+        assert_eq!(r[2]["result"]["resources"][0]["uri"], mcp_view::URI);
+        let page = &r[3]["result"]["contents"][0];
+        assert_eq!(page["mimeType"], "text/html;profile=mcp-app");
+        let html = page["text"].as_str().unwrap();
+        for needed in [
+            "ui/initialize",
+            "ui/notifications/initialized",
+            "ui/notifications/tool-result",
+            mcp_view::TOOL,
+        ] {
+            assert!(html.contains(needed), "page lacks {needed}");
+        }
+        assert!(!html.contains("innerHTML"));
+        assert_eq!(r[4]["error"]["code"], -32002);
+
+        assert_eq!(r[5]["result"]["structuredContent"]["has_session"], false);
+
+        assert_eq!(r[9]["result"]["isError"], false, "{}", r[9]);
+        let view = &r[10]["result"]["structuredContent"];
+        assert_eq!(view["goal"], "Learn optics");
+        assert_eq!(view["active_part"], "refr");
+        assert_eq!(view["parts"][0]["title"], "Refraction");
+        assert_eq!(
+            view["parts"][0]["log"],
+            json!(["Light bends toward the normal in glass."])
+        );
+        assert_eq!(view["concepts"][0]["label"], "Snell's law");
+        assert_eq!(view["check_waiting"], true);
+        assert!(!r[10].to_string().contains("HIDDEN-KEY"));
+        // The page's calls aren't the agent's.
+        assert_eq!(conn.tool_calls, 4);
 
         std::fs::remove_dir_all(&dir).ok();
     }
