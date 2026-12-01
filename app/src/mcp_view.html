@@ -408,6 +408,9 @@
     var settled = SETTLED[statusOf(part)] || statusOf(part) === "in_review";
     var check = waiting ? "waiting" : last ? (last.passed ? "passed" : "failed") : "none";
     if (settled && check === "none" && statusOf(part) !== "open") check = "settled";
+    // While a check waits on this part the server leaves its notes out; the
+    // log was done all the same, only the count stays unknown here.
+    if (part.log_withheld) return { logs: 1, logsHidden: true, summary: !!part.summary, check: check };
     return { logs: logs, summary: !!part.summary, check: check };
   }
 
@@ -888,7 +891,7 @@
     var checkWord = st.check === "waiting" ? "Check · waiting"
       : st.check === "passed" && shownN < n ? "Check · " + shownN + " of " + n : "Check";
     var cells = [
-      { t: st.logs ? "Log · " + st.logs : "Log", done: st.logs > 0 },
+      { t: st.logs && !st.logsHidden ? "Log · " + st.logs : "Log", done: st.logs > 0 },
       { t: "Summary", done: st.summary },
       { t: checkWord, done: st.check === "passed" && shownN === n, bad: st.check === "failed" }
     ];
@@ -1121,6 +1124,7 @@
   function notes(p) {
     var log = p.log || [];
     var total = p.log_count != null ? p.log_count : log.length;
+    if (p.log_withheld) return h("p", { class: "note" }, "Notes on this part come back after your verdict.");
     if (!total) return null;
     var open = !!ui.notes[p.id];
     var toggle = h("button", {

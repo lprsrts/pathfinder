@@ -585,7 +585,7 @@ mod tests {
                     "concepts": [{"id": "snell", "label": "Snell's law", "domain": "optics"}],
                     "parts": [{"id": "refr", "title": "Refraction", "concepts": ["snell"]}]
                 })),
-                call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass."})),
+                call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass; they think it speeds up there."})),
                 call(10, "pathfinder_check_start", json!({
                     "part_id": "refr",
                     "subagent": true,
@@ -659,10 +659,12 @@ mod tests {
         assert_eq!(view["goal"], "Learn optics");
         assert_eq!(view["active_part"], "refr");
         assert_eq!(view["parts"][0]["title"], "Refraction");
-        assert_eq!(
-            view["parts"][0]["log"],
-            json!(["Light bends toward the normal in glass."])
-        );
+        // The notes on the part a check waits on can name the belief the
+        // check embodies, so they stay out of the data until the verdict.
+        assert_eq!(view["parts"][0]["log"], json!([]));
+        assert_eq!(view["parts"][0]["log_count"], 0);
+        assert_eq!(view["parts"][0]["log_withheld"], true);
+        assert!(!r[10].to_string().contains("speeds up"));
         assert_eq!(view["concepts"][0]["label"], "Snell's law");
         assert_eq!(view["check_waiting"], true);
         assert_eq!(view["check_waiting_part"], "refr");
@@ -676,6 +678,11 @@ mod tests {
         assert_eq!(r[12]["result"]["isError"], false, "{}", r[12]);
         let view = &r[13]["result"]["structuredContent"];
         assert_eq!(view["check_waiting"], false);
+        assert_eq!(view["parts"][0]["log_withheld"], false);
+        assert_eq!(
+            view["parts"][0]["log"],
+            json!(["Light bends toward the normal in glass; they think it speeds up there."])
+        );
         let checks = view["checks"].as_array().unwrap();
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0]["kind"], "check");
@@ -693,6 +700,7 @@ mod tests {
         assert_eq!(view["check_waiting"], true);
         assert_eq!(view["concepts"][0]["withheld"], true);
         assert_eq!(view["concepts"][0]["open_misconceptions"], json!([]));
+        assert_eq!(view["parts"][0]["log"], json!([]));
         assert!(!r[15].to_string().contains("speeds up"));
         assert!(!r[15].to_string().contains("SECOND-KEY"));
         assert_eq!(view["ended"], false);

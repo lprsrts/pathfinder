@@ -867,8 +867,9 @@ const VIEW_CHECKS: usize = 120;
 /// judged check over time, and the open question of the last next step
 /// (§16). It's for the learner's eyes, so it never includes a check's key
 /// or candidate, and while a check waits it leaves out the misconceptions
-/// of the concepts it checks: a check can be built to embody one (A5 T1),
-/// so seeing it would hint at the verdict.
+/// of the concepts it checks and the notes on the parts they belong to: a
+/// check can be built to embody one (A5 T1), so seeing it would hint at the
+/// verdict.
 pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
     let root = PathBuf::from(plugin_state::normalize_workspace_root(
         &ctx.resolve_workspace(args),
@@ -884,16 +885,26 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
             }
         }
     }
+    let waiting = session.pending_candidate.as_ref();
+    let withheld: &[String] = waiting.map_or(&[], |c| &c.targets);
     let parts: Vec<Value> = session
         .map
         .parts
         .iter()
         .map(|p| {
+            // The notes on a part a check waits on (or that shares a concept
+            // with it) can name the very belief the check embodies.
+            let hide_log = waiting.is_some_and(|c| c.part_id == p.id)
+                || p.concepts.iter().any(|c| withheld.contains(c));
             let skip = p.log.len().saturating_sub(VIEW_LOG_ENTRIES);
-            let log: Vec<String> = p.log[skip..]
-                .iter()
-                .map(|l| clip(l, VIEW_LOG_CHARS))
-                .collect();
+            let log: Vec<String> = if hide_log {
+                Vec::new()
+            } else {
+                p.log[skip..]
+                    .iter()
+                    .map(|l| clip(l, VIEW_LOG_CHARS))
+                    .collect()
+            };
             json!({
                 "id": p.id,
                 "title": p.title,
@@ -903,7 +914,8 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
                 "depends_on": p.depends_on,
                 "concepts": p.concepts,
                 "log": log,
-                "log_count": p.log.len(),
+                "log_count": if hide_log { 0 } else { p.log.len() },
+                "log_withheld": hide_log,
                 "summary": p.summary,
                 "objections": p.objections.len(),
                 "review_missed": p.review_missed,
@@ -912,8 +924,6 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
         })
         .collect();
 
-    let waiting = session.pending_candidate.as_ref();
-    let withheld: &[String] = waiting.map_or(&[], |c| &c.targets);
     let prerequisites = ctx.store.prerequisites().unwrap_or_default();
     let mut concepts = concept_views_json(ctx, &session, &concept_ids);
     for c in &mut concepts {
