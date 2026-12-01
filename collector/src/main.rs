@@ -837,6 +837,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_home_page_reading_the_latest_release_isnt_an_install() {
+        let dir = std::env::temp_dir().join(format!("collector-latest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("releases")).unwrap();
+        std::fs::write(dir.join("releases/latest.json"), "{}").unwrap();
+        let mut st = Arc::try_unwrap(state(10)).ok().unwrap();
+        st.settings.public_dir = dir.clone();
+        let st = Arc::new(st);
+        let get = |site: Option<&'static str>| {
+            let st = st.clone();
+            async move {
+                let mut req =
+                    Request::get("/releases/latest.json").header("user-agent", "curl/8.5.0");
+                if let Some(site) = site {
+                    req = req.header("sec-fetch-site", site);
+                }
+                let res = api::router(st)
+                    .oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+            }
+        };
+        // The home page's fetch, then an installer's, then a link followed from elsewhere.
+        get(Some("same-origin")).await;
+        get(None).await;
+        get(Some("cross-site")).await;
+        let report = st.db.report().unwrap();
+        assert!(
+            report.contains("Downloads by app version (7 days): latest.json from other 2\n"),
+            "{report}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
     async fn sign_in_forms_post_the_way_browsers_post_them() {
         let st = state(10);
         st.db.allow("friend@example.com").unwrap();

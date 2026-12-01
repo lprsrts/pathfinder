@@ -234,10 +234,18 @@ async fn cache_headers(req: Request, next: Next) -> Response {
 }
 
 /// Counts downloads of the installer and releases by app version (from the
-/// user agent), so adoption shows without any install id.
+/// user agent), so adoption shows without any install id. The home page reads
+/// latest.json to show the newest release; that isn't a download, and counting
+/// it would blur the installers' fetches, so the browser's own same-origin
+/// fetches aren't counted. curl and PowerShell never send `Sec-Fetch-Site`.
 async fn count_fetches(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let from_own_page = req
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|v| v.as_bytes() == b"same-origin");
     let path = req.uri().path();
     let what = match path {
+        _ if from_own_page => None,
         "/install.sh" => Some("install.sh"),
         "/releases/latest.json" => Some("latest.json"),
         p if p.starts_with("/releases/") && p.ends_with(".tar.gz") => Some("release"),
