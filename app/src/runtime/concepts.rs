@@ -678,6 +678,18 @@ impl Runtime {
             }
         }
         self.append_events(session, events);
+        self.note_verdict_part(session, &pending.id, &pending.part_id);
+    }
+
+    /// Which part a verdict was about, for the session view: its concepts
+    /// can belong to other parts too.
+    pub(super) fn note_verdict_part(&self, session: &Session, reference: &str, part_id: &str) {
+        if reference.is_empty() {
+            return;
+        }
+        if let Err(e) = self.store.add_verdict_part(reference, &session.id, part_id) {
+            tracing::warn!("recording a verdict's part: {e:#}");
+        }
     }
 
     /// `claim` or `delegated` on the core concepts of a part (§6). Returns

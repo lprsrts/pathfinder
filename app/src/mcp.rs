@@ -558,6 +558,7 @@ mod tests {
         )
         .await;
         assert!(r[0]["result"]["capabilities"].get("resources").is_none());
+        assert!(r[0]["result"]["capabilities"].get("extensions").is_none());
         let tools = r[1]["result"]["tools"].as_array().unwrap();
         assert_eq!(tools, &tool_api::tool_definitions());
         assert_eq!(r[2]["error"]["code"], -32601);
@@ -583,7 +584,10 @@ mod tests {
                     "action": "set",
                     "brief": "One part.",
                     "concepts": [{"id": "snell", "label": "Snell's law", "domain": "optics"}],
-                    "parts": [{"id": "refr", "title": "Refraction", "concepts": ["snell"]}]
+                    "parts": [
+                        {"id": "refr", "title": "Refraction", "concepts": ["snell"]},
+                        {"id": "lens", "title": "Lenses", "depends_on": ["refr"], "concepts": ["snell"]}
+                    ]
                 })),
                 call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass; they think it speeds up there."})),
                 call(10, "pathfinder_check_start", json!({
@@ -659,11 +663,11 @@ mod tests {
         assert_eq!(view["goal"], "Learn optics");
         assert_eq!(view["active_part"], "refr");
         assert_eq!(view["parts"][0]["title"], "Refraction");
-        // The notes on the part a check waits on can name the belief the
-        // check embodies, so they stay out of the data until the verdict.
+        // Notes can name the belief a check embodies, so they stay out of
+        // the data until the verdict.
         assert_eq!(view["parts"][0]["log"], json!([]));
         assert_eq!(view["parts"][0]["log_count"], 0);
-        assert_eq!(view["parts"][0]["log_withheld"], true);
+        assert_eq!(view["parts"][0]["has_log"], true);
         assert!(!r[10].to_string().contains("speeds up"));
         assert_eq!(view["concepts"][0]["label"], "Snell's law");
         assert_eq!(view["check_waiting"], true);
@@ -678,7 +682,7 @@ mod tests {
         assert_eq!(r[12]["result"]["isError"], false, "{}", r[12]);
         let view = &r[13]["result"]["structuredContent"];
         assert_eq!(view["check_waiting"], false);
-        assert_eq!(view["parts"][0]["log_withheld"], false);
+        assert_eq!(view["parts"][0]["log_count"], 1);
         assert_eq!(
             view["parts"][0]["log"],
             json!(["Light bends toward the normal in glass; they think it speeds up there."])
@@ -688,6 +692,9 @@ mod tests {
         assert_eq!(checks[0]["kind"], "check");
         assert_eq!(checks[0]["passed"], false);
         assert_eq!(checks[0]["concepts"], json!(["snell"]));
+        // Lenses rests on Snell's law too, but the check was on Refraction.
+        assert_eq!(checks[0]["part"], "refr");
+        assert_eq!(checks[0]["this_session"], true);
         assert_eq!(view["concepts"][0]["state"], "shaky");
         assert_eq!(
             view["concepts"][0]["open_misconceptions"],
@@ -698,7 +705,7 @@ mod tests {
         // so it stays out of the view until the verdict.
         let view = &r[15]["result"]["structuredContent"];
         assert_eq!(view["check_waiting"], true);
-        assert_eq!(view["concepts"][0]["withheld"], true);
+        assert!(view["concepts"][0].get("withheld").is_none());
         assert_eq!(view["concepts"][0]["open_misconceptions"], json!([]));
         assert_eq!(view["parts"][0]["log"], json!([]));
         assert!(!r[15].to_string().contains("speeds up"));

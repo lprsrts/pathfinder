@@ -9,27 +9,38 @@
 const fs = require("fs");
 const vm = require("vm");
 const html = fs.readFileSync(process.argv[2], "utf8");
-const script = html.split("<script>")[1].split("</script>")[0];
+// The page's functions live in a closure; the test reaches them by adding
+// one line at its end, so the page itself carries no hook.
+const hook = "window.pathfinderView = { ready, stages, nextAction, conceptState, conceptGroups, shakyWhy, " +
+  "dagLayout, noteParts, windowRows, lanes, relTime, render, stepState, notSolidWhy };\n})();";
+const script = html.split("<script>")[1].split("</script>")[0].replace(/\}\)\(\);\s*$/, hook);
 
 function check(ok, what) { if (!ok) throw new Error(what); }
+check(script.endsWith(hook), "the page's script ends its closure where the test expects");
 
 function node(tag) {
   return {
     tag, children: [], attrs: {}, listeners: {}, style: { setProperty(k, v) { this[k] = v; } },
-    _text: "",
+    _text: "", isConnected: true, clientWidth: 400, offsetTop: 0, offsetHeight: 30,
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); },
     set textContent(v) { this._text = String(v); this.children = []; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     removeAttribute(k) { delete this.attrs[k]; },
     appendChild(c) { this.children.push(c); return c; },
-    replaceChildren(...c) { this.children = c; this._text = ""; },
+    // Like a browser, focus inside what's replaced falls back to the body.
+    replaceChildren(...c) {
+      const had = document.activeElement;
+      if (had && this.children.some((k) => within(k, had))) document.activeElement = document.body;
+      this.children = c; this._text = "";
+    },
     addEventListener(t, f) { this.listeners[t] = f; },
-    focus() {},
+    focus() { document.activeElement = this; },
     getBoundingClientRect() { return { width: 300.2, height: 120.6 }; },
   };
 }
 function text(v) { return { children: [], textContent: String(v) }; }
+function within(n, target) { return n === target || (n.children || []).some((c) => within(c, target)); }
 function all(n, pred, out = []) { if (pred(n)) out.push(n); (n.children || []).forEach((c) => all(c, pred, out)); return out; }
 const byKey = (root, k) => all(root, (n) => n.attrs && n.attrs["data-k"] === k)[0];
 const click = (n) => n.listeners.click({ preventDefault() {} });
@@ -51,12 +62,17 @@ const document = {
   createTextNode: text,
   documentElement: root,
   body: node("body"),
+  activeElement: null,
 };
 class ResizeObserver { constructor(f) { this.f = f; } observe(t) { observed = { f: this.f, t }; } }
+// Frames run when the test says so: the map and the list's wires are drawn in one.
+const frames = [];
+const requestAnimationFrame = (f) => frames.push(f);
+const frame = () => { while (frames.length) frames.shift()(); };
 const deliver = (m) => listeners.forEach((f) => f({ data: m, source: window.parent }));
 const last = () => sent[sent.length - 1];
 const tick = () => new Promise((r) => setImmediate(r));
-vm.runInNewContext(script, { window, document, ResizeObserver, Promise, setImmediate });
+vm.runInNewContext(script, { window, document, ResizeObserver, requestAnimationFrame, Promise, setImmediate, setTimeout });
 const pf = window.pathfinderView;
 const shown = () => ids.main.textContent;
 
@@ -64,15 +80,14 @@ const t0 = Math.floor(Date.now() / 1000);
 const view = (goal) => ({
   has_session: true, ended: false, goal, active_part: "p2", check_waiting: false, check_waiting_part: null,
   parts: [
-    { id: "p1", title: "Part <img>", status: "understood", depends_on: [], concepts: ["c1"], log: ["first <script>"], log_count: 1, summary: "mine" },
-    { id: "p2", title: "Second part", status: "open", depends_on: ["p1"], concepts: ["c1", "c2"], log: ["a note"], log_count: 1, summary: null },
+    { id: "p1", title: "Part <img>", status: "understood", depends_on: [], concepts: ["c1"], log: ["first <script>"], log_count: 1, has_log: true, summary: "mine" },
+    { id: "p2", title: "Second part", status: "open", depends_on: ["p1"], concepts: ["c1", "c2"], log: ["a note"], log_count: 1, has_log: true, summary: null },
   ],
   concepts: [
     { id: "c1", label: "C one", state: "shown", passes: 1, fails: 0, open_misconceptions: [], needs: [] },
     { id: "c2", label: "C two", state: "unknown", passes: 0, fails: 0, open_misconceptions: ["Light speeds up in glass."], needs: ["c1"] },
   ],
-  checks: [{ at: t0 - 60, kind: "check", passed: true, concepts: ["c1"] }],
-  next_question: null,
+  checks: [{ at: t0 - 60, kind: "check", passed: true, concepts: ["c1"], this_session: true, part: "p2" }],
 });
 
 (async () => {
@@ -112,10 +127,25 @@ const view = (goal) => ({
   check(shown().includes("Now") && !/Now · part/i.test(shown()), "the eyebrow doesn't repeat the part's number");
   check(shown().includes("Not checked yet: C two"), "names the concept still to check");
   check(shown().includes("1 of 2 parts understood"), "parts tally");
-  check(shown().includes("Light speeds up in glass."), "open misconception in plain words");
+  check(shown().includes("C two: you thought Light speeds up in glass."), "open misconception in plain words, got " + shown());
   check(shown().includes("Part <img>"), "titles are text");
   check(!shown().includes("a note") && !shown().includes("first <script>"), "notes stay folded");
   check(!("hidden" in ids.legend.attrs), "the marks are explained once there's a map");
+
+  // The map's nodes and the list's wires are drawn a frame later.
+  check(!byKey(ids.main, "dag-p1"), "nothing drawn before the frame");
+  frame();
+  const dagNode = byKey(ids.main, "dag-p1");
+  check(dagNode && dagNode.attrs.role === "button", "the map's nodes are drawn");
+  check(all(ids.main, (n) => n.tag === "path" && /^wire\b/.test(n.attrs.class || "")).length === 1, "one wire from part 1 to part 2");
+  // Enter on a node opens its part and redraws the map; focus stays on it.
+  dagNode.focus();
+  dagNode.listeners.keydown({ key: "Enter", preventDefault() {} });
+  frame();
+  const refocused = document.activeElement;
+  check(refocused !== dagNode && refocused.attrs && refocused.attrs["data-k"] === "dag-p1", "focus back on the node after Enter");
+  check(byKey(ids.main, "row-p1").attrs["aria-expanded"] === "true", "and its part opened");
+  click(byKey(ids.main, "row-p1"));
 
   // Open the part, then its notes.
   click(byKey(ids.main, "row-p2"));
@@ -138,7 +168,6 @@ const view = (goal) => ({
   // doesn't, and while a check waits it's withheld, so going by it would
   // give the check away.
   check(pf.conceptState({ state: "shown", open_misconceptions: ["x"] }) === "shown", "a log misconception doesn't demote");
-  check(pf.conceptState({ state: "shown", open_misconceptions: [], withheld: true }) === "shown", "a waiting check changes nothing");
   check(pf.conceptState({ state: "claimed" }) === "none" && pf.conceptState({ state: "delegated" }) === "none", "claims and hand-offs aren't checks");
   const sv = view("x");
   sv.concepts[1].state = "shaky";
@@ -150,6 +179,14 @@ const view = (goal) => ({
   sv.concepts[1].open_misconceptions = [];
   check(pf.shakyWhy(sv, sv.concepts[1]).endsWith("until a check on it passes."), "without a misconception, a pass clears it");
   check(pf.shakyWhy(sv, sv.concepts[0]) === null, "nothing to explain for a shown concept");
+  // A misconception keeps a shown concept from solid, but a solid one
+  // stays solid through it (A5).
+  check(/^It can't count as solid until/.test(pf.shakyWhy(sv, { id: "c1", state: "shown", open_misconceptions: ["x"] })), "shown with a misconception");
+  check(pf.shakyWhy(sv, { id: "c1", state: "solid", open_misconceptions: ["x"] }) === null, "solid with a misconception");
+  // While a check waits, no concept says why: the checked ones and the
+  // others read the same.
+  const held = { ...sv, check_waiting: true, check_waiting_part: "p2" };
+  check(sv.concepts.every((c) => pf.shakyWhy(held, c) === null && pf.notSolidWhy(held, c) === null), "no reasons while a check waits");
   const g = pf.conceptGroups({ ...sv, concepts: [...sv.concepts, { id: "c3", label: "C three", state: "unknown" }], active_part: "p1" });
   check(g.shaky.length === 1 && g.shown.length === 1 && g.none.map((c) => c.id).join() === "c3", "groups by the four words");
 
@@ -179,11 +216,17 @@ const view = (goal) => ({
 
   // The steps: after a missed check the action is to log again, so Log is
   // where you are; a check without a summary leaves the summary skipped.
-  check(pf.stepState({ logs: 3, summary: false, check: "failed" }, 2, 0).join() === "here,skip,bad", "after a miss, got " + pf.stepState({ logs: 3, summary: false, check: "failed" }, 2, 0));
-  check(pf.stepState({ logs: 3, summary: true, check: "failed" }, 2, 0).join() === "here,done,bad", "after a miss with a summary");
-  check(pf.stepState({ logs: 2, summary: false, check: "none" }, 2, 0).join() === "done,here,", "summary next");
-  check(pf.stepState({ logs: 2, summary: true, check: "waiting" }, 2, 0).join() === "done,done,here", "waiting");
-  check(pf.stepState({ logs: 0, summary: false, check: "passed" }, 2, 1).join() === ",skip,here", "a pass that left a concept");
+  check(pf.stepState({ logged: true, summary: false, check: "failed" }, 2, 0).join() === "here,skip,bad", "after a miss, got " + pf.stepState({ logged: true, summary: false, check: "failed" }, 2, 0));
+  check(pf.stepState({ logged: true, summary: true, check: "failed" }, 2, 0).join() === "here,done,bad", "after a miss with a summary");
+  check(pf.stepState({ logged: true, summary: false, check: "none" }, 2, 0).join() === "done,here,", "summary next");
+  check(pf.stepState({ logged: true, summary: true, check: "waiting" }, 2, 0).join() === "done,done,here", "waiting");
+  check(pf.stepState({ logged: false, summary: false, check: "passed" }, 2, 1).join() === ",skip,here", "a pass that left a concept");
+  // While a check waits the notes are out, but whether there are any isn't.
+  const quiet = view("x");
+  Object.assign(quiet.parts[1], { log: [], log_count: 0 });
+  check(pf.stages({ ...quiet, check_waiting: true, check_waiting_part: "p2" }, quiet.parts[1]).logged, "a part with notes is logged while a check waits");
+  quiet.parts[1].has_log = false;
+  check(!pf.stages({ ...quiet, check_waiting: true, check_waiting_part: "p2" }, quiet.parts[1]).logged, "and one without isn't");
 
   // Solid takes a pass on a flawed answer; two plain passes say why not.
   const twice = { checks: [{ kind: "check", passed: true, concepts: ["c1"] }, { kind: "check", passed: true, concepts: ["c1"] }] };
@@ -193,7 +236,6 @@ const view = (goal) => ({
   check(/^Passed 2 checks, .* and you found the planted flaw in a review\. A review doesn't count here/.test(pf.notSolidWhy(twice, { id: "c1", state: "shown" })), "a review catch named, got " + pf.notSolidWhy(twice, { id: "c1", state: "shown" }));
   twice.checks[1].flawed = true;
   check(pf.notSolidWhy(twice, { id: "c1", state: "shown" }) === null, "nothing to explain once a flaw was caught");
-  check(pf.notSolidWhy(twice, { id: "c1", state: "shown", withheld: true }) === null, "nor while a check waits");
 
   // A review that counts is one where you caught the planted flaw.
   pf.render({ ...sv, concepts: view("x").concepts });
@@ -212,13 +254,39 @@ const view = (goal) => ({
   review.parts[1].status = "in_review";
   check(pf.nextAction(review).title === "Review the agent's result", "in review");
   const failed = view("x");
-  failed.checks.push({ at: t0, kind: "check", passed: false, concepts: ["c2"] });
+  failed.checks.push({ at: t0, kind: "check", passed: false, concepts: ["c2"], this_session: true, part: "p2" });
   failed.concepts[1].state = "shaky";
   check(pf.nextAction(failed).title === "Go back over C two", "after a failed check");
+  // The history is the folder's. A miss on another part that shares a
+  // concept, or one in another session, isn't this part's.
+  const elsewhere = view("x");
+  elsewhere.checks = [
+    { at: t0 - 30, kind: "check", passed: false, concepts: ["c1"], this_session: true, part: "p1" },
+    { at: t0 - 20, kind: "check", passed: false, concepts: ["c1", "c2"], this_session: false, part: null },
+  ];
+  check(pf.nextAction(elsewhere).title === "Put the part in your own words", "another part's miss, got " + pf.nextAction(elsewhere).title);
+  check(pf.stages(elsewhere, elsewhere.parts[1]).check === "none", "leaves this part's steps alone");
+  check(/with its one check\./.test(pf.nextAction({ ...elsewhere, ended: true }).text), "an ended session counts only its own checks");
+  pf.render(elsewhere);
+  click(byKey(ids.main, "tab-checks"));
+  check(/Earlier sessions.*Wrong · C one, C two.*Part <img>.*Wrong · C one/.test(shown()), "checks under their part, older sessions apart, got " + shown());
   const statuses = [{ id: "a", status: "understood" }, { id: "b", status: "open", depends_on: ["a"] }, { id: "c", status: "open", depends_on: ["b"] }];
   check(pf.ready(statuses).map((p) => p.id).join() === "b", "ready parts have settled prerequisites");
-  // Older servers sent only the label.
-  check(pf.tally([{ status_label: "understood, done" }, { status_label: "claimed as known" }, { status_label: "open" }]).understood === 1, "status from the label");
+
+  // While a check waits the server sends no misconceptions and no notes:
+  // every part and concept reads the same, the checked ones included.
+  const waiting = view("x");
+  waiting.check_waiting = true;
+  waiting.check_waiting_part = "p2";
+  waiting.concepts.forEach((c) => { c.open_misconceptions = []; });
+  waiting.parts.forEach((p) => { p.log = []; p.log_count = 0; });
+  pf.render(waiting);
+  click(byKey(ids.main, "tab-concepts"));
+  const panel = () => all(ids.main, (n) => n.attrs && n.attrs.id === "panel")[0].textContent;
+  check(!/waiting|stays shaky|can't count|thought/.test(panel()), "no concept singled out while a check waits, got " + panel());
+  click(byKey(ids.main, "tab-map"));
+  ["p1", "p2"].forEach((id) => { if (byKey(ids.main, "row-" + id).attrs["aria-expanded"] !== "true") click(byKey(ids.main, "row-" + id)); });
+  check(panel().split("back after your verdict").length === 3, "every part's notes are out until the verdict, got " + panel());
 
   // Wires: neighbours on the rail, longer spans on lanes that never overlap.
   const e = pf.lanes([{ a: 0, b: 1 }, { a: 0, b: 3 }, { a: 1, b: 3 }, { a: 4, b: 6 }]);

@@ -137,6 +137,14 @@ impl Store {
                 statement TEXT NOT NULL,
                 source TEXT NOT NULL
             );
+            -- Which part a judged check or review was about, by the id its
+            -- verdict events carry as `ref`. Kept out of `events` so a shared
+            -- session history (telemetry/history.rs) holds what it always did.
+            CREATE TABLE IF NOT EXISTS verdict_parts (
+                ref TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                part_id TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS plugin_sessions (
                 workspace_root TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -879,6 +887,38 @@ impl Store {
         }
         out.sort_by_key(|e| e.id);
         Ok(out)
+    }
+
+    /// Notes which part the check or review behind `reference` was about.
+    pub fn add_verdict_part(&self, reference: &str, session_id: &str, part_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO verdict_parts (ref, session_id, part_id) VALUES (?1, ?2, ?3)",
+            params![reference, session_id, part_id],
+        )?;
+        Ok(())
+    }
+
+    /// The part of each check and review judged in `session_id`, by `ref`.
+    /// Verdicts from before this was kept have none.
+    pub fn verdict_parts(&self, session_id: &str) -> Result<HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT ref, part_id FROM verdict_parts WHERE session_id = ?1")?;
+        let rows = stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Ids of the verdict events (pass, fail and both review outcomes)
+    /// given in `session_id`.
+    pub fn verdict_event_ids(&self, session_id: &str) -> Result<HashSet<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM events WHERE session_id = ?1 \
+             AND kind IN ('pass', 'fail', 'review_ok', 'review_missed')",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // The ledger (theory A7).

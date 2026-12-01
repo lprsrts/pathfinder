@@ -553,6 +553,7 @@ impl Runtime {
                     })
                     .collect();
                 self.append_events(session, events);
+                self.note_verdict_part(session, &planted.id, &part.id);
                 self.record_review(session, &part.id, &part.unreviewed, "checked_missed", None);
                 if let Some(p) = session.map.get_mut(&part.id) {
                     p.review_missed = true;
@@ -614,6 +615,7 @@ impl Runtime {
                     .map(|c| NewEvent::new(c, EventKind::ReviewOk).reference(planted.id.clone()))
                     .collect();
                 self.append_events(session, events);
+                self.note_verdict_part(session, &planted.id, &part.id);
                 self.record_review(
                     session,
                     &part.id,

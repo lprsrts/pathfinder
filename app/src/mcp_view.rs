@@ -46,7 +46,10 @@ pub fn advertise(capabilities: &mut Value) {
 
 /// `defs` with the page linked from the tools it belongs to, plus the
 /// page's own tool. The flat `ui/resourceUri` key is the one hosts read
-/// before the extension's first stable version.
+/// before the extension's first stable version. A host that reads only that
+/// key may ignore `visibility` and offer the page's tool to the agent too;
+/// that's harmless (it gets no key, and nothing a waiting check hides), but
+/// the agent's calls to it then go uncounted, like the page's.
 pub fn tool_definitions(mut defs: Vec<Value>) -> Vec<Value> {
     for def in &mut defs {
         if WITH_VIEW.contains(&def["name"].as_str().unwrap_or("")) {

@@ -179,7 +179,6 @@
   .map > svg.wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   .wire { fill: none; stroke: var(--rule); stroke-width: 1; }
   .wire.hot { stroke: var(--fg); stroke-width: 1.3; }
-  .wire.cut { stroke-dasharray: 2 2.5; }
 
   .row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 4px 0; border-bottom: 1px solid var(--rule); }
   .row:hover .title { text-decoration: underline; text-decoration-color: var(--rule-2); text-underline-offset: 3px; }
@@ -336,35 +335,15 @@
     return out;
   }
 
-  // Older servers sent only a label; the status is what the map is drawn from.
-  function statusOf(p) {
-    if (p.status) return p.status;
-    var l = String(p.status_label || "");
-    if (l.indexOf("done") >= 0) return "done";
-    if (l.indexOf("review") >= 0) return "in_review";
-    if (l.indexOf("handed off") >= 0) return "delegated";
-    if (l.indexOf("known") >= 0) return "known";
-    if (l.indexOf("understood") >= 0) return "understood";
-    return "open";
-  }
-
-  function tally(parts) {
-    var t = { total: parts.length, understood: 0, known: 0, delegated: 0, open: 0, review: 0 };
-    parts.forEach(function (p) {
-      var s = statusOf(p);
-      if (s === "understood" || s === "done" || s === "in_review") t.understood++;
-      if (s === "in_review") t.review++;
-      if (s === "known") t.known++;
-      if (s === "delegated") t.delegated++;
-      if (s === "open") t.open++;
-    });
-    return t;
+  // A part in review was understood before the agent did it.
+  function understoodCount(parts) {
+    return parts.filter(function (p) { return p.status === "understood" || p.status === "done" || p.status === "in_review"; }).length;
   }
 
   // Parts whose prerequisites are all settled: what can be picked up next.
   function ready(parts) {
     var st = {};
-    parts.forEach(function (p) { st[p.id] = statusOf(p); });
+    parts.forEach(function (p) { st[p.id] = p.status; });
     return parts.filter(function (p) {
       return st[p.id] === "open" && (p.depends_on || []).every(function (d) {
         return SETTLED[st[d]] || st[d] === "in_review" || st[d] === undefined;
@@ -374,9 +353,8 @@
 
   // The four words the view uses for a concept, everywhere. Claimed, handed
   // off and shown in another folder are all "not checked yet" here. Only a
-  // verdict makes a concept shaky (A5); a misconception from your log
-  // doesn't, and while a check waits it's withheld, so going by it would
-  // give the check away.
+  // verdict makes a concept shaky (A5), so the state never moves while a
+  // check waits.
   function conceptState(c) {
     if (!c) return "none";
     if (c.state === "shaky") return "shaky";
@@ -404,11 +382,14 @@
   // Why a shaky concept is still shaky (A5): only a passed check clears it,
   // and with an open misconception only one built on that misconception. A
   // caught flaw in review (A8) keeps evidence fresh but moves nothing out of
-  // shaky.
+  // shaky. While a check waits no concept says why: the server leaves every
+  // misconception out then, so the reasons would be wrong.
   function shakyWhy(view, c) {
+    if (view.check_waiting) return null;
     if (conceptState(c) !== "shaky") {
-      return (c.open_misconceptions || []).length && conceptState(c) !== "none"
-        ? "It can't count as solid until you pass a check built on what you said." : null;
+      // A solid concept keeps its state through an open misconception (A5).
+      return (c.open_misconceptions || []).length && conceptState(c) === "shown"
+        ? "It can't count as solid until you pass a check built on what you thought." : null;
     }
     var mine = (view.checks || []).filter(function (x) { return (x.concepts || []).indexOf(c.id) >= 0; });
     var lastFail = -1;
@@ -419,7 +400,6 @@
       return (review ? "Finding the planted flaw in a review didn't clear it. " : after.length ? "A later pass didn't clear it. " : "") +
         "It stays shaky until you pass a check built on what you thought.";
     }
-    if (c.withheld) return null;
     return (review ? "Finding the planted flaw in a review didn't clear it. " : "") + "It stays shaky until a check on it passes.";
   }
 
@@ -427,7 +407,7 @@
   // one of those passes on a worked answer with a flaw in it, caught.
   // A review that caught the planted flaw (A8) doesn't count toward solid.
   function notSolidWhy(view, c) {
-    if (conceptState(c) !== "shown" || c.withheld || (c.open_misconceptions || []).length) return null;
+    if (view.check_waiting || conceptState(c) !== "shown" || (c.open_misconceptions || []).length) return null;
     var mine = (view.checks || []).filter(function (x) { return x.passed && (x.concepts || []).indexOf(c.id) >= 0; });
     var passes = mine.filter(function (x) { return x.kind === "check"; });
     if (passes.length < 2 || passes.some(function (x) { return x.flawed; })) return null;
@@ -437,27 +417,21 @@
       " takes spotting the mistake in a check's worked answer.";
   }
 
-  // The newest check that touched any of the part's concepts.
+  // The newest check on this part in this session. The history is the
+  // folder's, and a concept can belong to more than one part.
   function lastCheckOn(view, part) {
-    var cs = part.concepts || [];
-    var hits = (view.checks || []).filter(function (c) {
-      return c.kind === "check" && (c.concepts || []).some(function (x) { return cs.indexOf(x) >= 0; });
-    });
+    var hits = (view.checks || []).filter(function (c) { return c.kind === "check" && c.part === part.id; });
     return hits.length ? hits[hits.length - 1] : null;
   }
 
-  // §5: log, summary, then a check decides it.
+  // §5: log, summary, then a check decides it. While a check waits the
+  // notes stay out, so their count is unknown, but not whether there are any.
   function stages(view, part) {
-    var logs = part.log_count != null ? part.log_count : (part.log || []).length;
     var last = lastCheckOn(view, part);
     var waiting = view.check_waiting && view.check_waiting_part === part.id;
-    var settled = SETTLED[statusOf(part)] || statusOf(part) === "in_review";
     var check = waiting ? "waiting" : last ? (last.passed ? "passed" : "failed") : "none";
-    if (settled && check === "none" && statusOf(part) !== "open") check = "settled";
-    // While a check waits on this part the server leaves its notes out; the
-    // log was done all the same, only the count stays unknown here.
-    if (part.log_withheld) return { logs: 1, logsHidden: true, summary: !!part.summary, check: check };
-    return { logs: logs, summary: !!part.summary, check: check };
+    if (check === "none" && (SETTLED[part.status] || part.status === "in_review")) check = "settled";
+    return { logged: !!part.has_log, logs: part.log_count || 0, summary: !!part.summary, check: check };
   }
 
   function unchecked(view, part) {
@@ -477,8 +451,9 @@
   function nextAction(view) {
     var parts = view.parts || [];
     if (view.ended) {
-      // The line under the map already sums up parts and concepts.
-      var nc = (view.checks || []).length;
+      // The line under the map already sums up parts and concepts. The
+      // history is the folder's: only this session's checks count here.
+      var nc = (view.checks || []).filter(function (c) { return c.this_session && c.kind === "check"; }).length;
       var rec = nc ? ", with " + (nc === 1 ? "its one check" : "all " + nc + " checks") : "";
       return { title: "This session has ended", text: "It stays here as your record" + rec + ". Ask the agent to start a new one to carry on." };
     }
@@ -490,12 +465,12 @@
       var on = byId(parts)[view.check_waiting_part] || part;
       return { part: on, kind: "check", title: "A check is waiting for your verdict", text: "Say in the chat whether it's right, and why." };
     }
-    var next = ready(parts)[0] || parts.filter(function (p) { return statusOf(p) === "open"; })[0];
+    var next = ready(parts)[0] || parts.filter(function (p) { return p.status === "open"; })[0];
     if (!part) {
       if (!next) return { title: "Every part is settled", text: "Review what the agent did, or end the session." };
       return { part: next, title: "Pick a part to start", text: "Ready now: " + next.title + ". Ask the agent to focus on it." };
     }
-    var s = statusOf(part);
+    var s = part.status;
     if (s === "in_review") return { part: part, title: "Review the agent's result", text: "Approve it, or object and say why. Your review is what the understanding was for." };
     if (s !== "open") {
       if (!next) return { part: part, title: "Every part is settled", text: "Review what the agent did, or end the session." };
@@ -511,7 +486,7 @@
     if (st.check === "passed" && left.length) {
       return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." };
     }
-    if (!st.logs) return { part: part, title: "Work through it and log your thinking", text: "Tell the agent what you notice and why, as you go." };
+    if (!st.logged) return { part: part, title: "Work through it and log your thinking", text: "Tell the agent what you notice and why, as you go." };
     if (!st.summary) return { part: part, title: "Put the part in your own words", text: "Then ask for a check: you'll judge a worked answer." };
     return { part: part, title: "Ask for a check", text: "You'll judge a worked answer and say why it's right or wrong." };
   }
@@ -779,7 +754,8 @@
     if (focusKey && keyed[focusKey] && keyed[focusKey].focus) keyed[focusKey].focus();
     if (scrollKey && keyed[scrollKey] && keyed[scrollKey].scrollIntoView) keyed[scrollKey].scrollIntoView({ block: "nearest" });
     scrollKey = null;
-    afterLayout();
+    // The map's nodes only exist once it's drawn, a frame from now.
+    afterLayout(focusKey && !keyed[focusKey] ? focusKey : null);
   }
 
   // How a session goes, with step `on` marked as where you are.
@@ -803,7 +779,7 @@
     function item(glyph, word, text) { return h("li", null, [glyph, h("span", null, [h("b", null, word), text ? " " + text : ""])]); }
     return h("section", { class: "key", "aria-label": "What the marks mean" }, [
       h("div", null, [h("h2", { class: "eyebrow" }, "Concepts"), h("ul", null, [
-        item(conceptGlyph("solid"), "Solid", "passed twice, and one of those times you caught the flaw in a wrong worked answer"),
+        item(conceptGlyph("solid"), "Solid", "passed twice, and one of those times you caught the flaw in a wrong worked answer; or passed again after it had been solid, here or in another folder"),
         item(conceptGlyph("shown"), "Shown", "passed a check"),
         item(conceptGlyph("shaky"), "Shaky", "a check went wrong, or a review missed a planted flaw"),
         item(conceptGlyph("none"), "Not checked yet", "no check here so far, whatever was said")
@@ -850,16 +826,13 @@
     var parts = view.parts || [];
     var p = byId(parts)[id];
     if (p && ui.hover) {
-      return [h("b", null, "Part " + (parts.indexOf(p) + 1) + " of " + parts.length), " · " + p.title + " · " + PART_WORD[statusOf(p)]];
+      return [h("b", null, "Part " + (parts.indexOf(p) + 1) + " of " + parts.length), " · " + p.title + " · " + PART_WORD[p.status]];
     }
     // An ended session has no part you're on: the record instead.
     if (view.ended) p = null;
     var bits;
     if (p) bits = [h("b", null, "Part " + (parts.indexOf(p) + 1) + " of " + parts.length)];
-    else {
-      var t = tally(parts);
-      bits = [h("b", null, t.understood + " of " + t.total), " parts understood"];
-    }
+    else bits = [h("b", null, understoodCount(parts) + " of " + parts.length), " parts understood"];
     var k = conceptCount(view);
     if (k.total) {
       bits.push(" · ", h("b", null, k.shown + " of " + k.total), h("span", { class: "wide" }, " concepts"), " shown");
@@ -885,11 +858,11 @@
 
   function dagStrip(view) {
     var parts = view.parts || [];
-    var t = tally(parts);
-    var svg = s("svg", { role: "group", "aria-label": "Map of the parts, " + t.understood + " of " + t.total + " understood" });
+    var done = understoodCount(parts) + " of " + parts.length;
+    var svg = s("svg", { role: "group", "aria-label": "Map of the parts, " + done + " understood" });
     var labels = h("div", { class: "dlabels", "aria-hidden": "true", hidden: true });
     var cap = h("p", { class: "cap", "aria-hidden": "true" }, dagCaption(view, focusPart(view)));
-    var box = h("div", { class: "dag" }, [svg, labels, cap, conceptBar(view), h("span", { class: "sr" }, t.understood + " of " + t.total + " parts understood")]);
+    var box = h("div", { class: "dag" }, [svg, labels, cap, conceptBar(view), h("span", { class: "sr" }, done + " parts understood")]);
     dagState = { svg: svg, box: box, cap: cap, labels: labels, view: view, layout: dagLayout(parts) };
     return box;
   }
@@ -953,7 +926,7 @@
     });
     parts.forEach(function (p, i) {
       var c = xy(p.id);
-      var st = statusOf(p);
+      var st = p.status;
       var active = p.id === m.view.active_part && st === "open" && !m.view.ended;
       var r = relations(m.view, p.id);
       var name = "Part " + (i + 1) + ": " + p.title + ", " + PART_WORD[st] + (p.id === m.view.active_part ? ", current part" : "") +
@@ -1013,10 +986,11 @@
     // The part's number is in the map's caption; the eyebrow only says when.
     kids.push(h("div", { class: "eyebrow" }, part && !view.active_part && !view.ended ? "Next" : word));
     if (part) kids.push(h("h2", null, part.title));
-    if (part && statusOf(part) === "open" && !view.ended) kids.push(stepper(view, part));
+    if (part && part.status === "open" && !view.ended) kids.push(stepper(view, part));
     kids.push(h("p", { class: "next" }, [h("strong", null, act.title + ". "), act.text]));
     if (part) {
-      // What you said that isn't so: one line, tap to read it whole.
+      // What a verdict found you thought that isn't so: one line, tap to
+      // read it whole. Ones from your log never get here (A5 T1).
       (part.concepts || []).forEach(function (id) {
         var c = byId(view.concepts)[id];
         if (!c || !(c.open_misconceptions || []).length) return;
@@ -1024,7 +998,7 @@
         kids.push(h("p", { class: "watch" }, [h("button", {
           type: "button", key: "said-" + id, "aria-expanded": open ? "true" : "false",
           onclick: function () { ui.said[id] = !open; rerender("said-" + id); }
-        }, h("span", { class: "said" }, [c.label + ": you said ", h("q", null, c.open_misconceptions[0])]))]));
+        }, h("span", { class: "said" }, [c.label + ": you thought ", h("q", null, c.open_misconceptions[0])]))]));
       });
     }
     var kidsAfter = parts.length || view.ended ? null : howto(0);
@@ -1038,7 +1012,7 @@
     var s = stepState(st, n, shownN);
     var checkWord = st.check === "waiting" ? "Check · waiting"
       : st.check === "passed" && shownN < n ? "Check · " + shownN + " of " + n : "Check";
-    var words = [st.logs && !st.logsHidden ? "Log · " + st.logs : "Log", "Summary", checkWord];
+    var words = [st.logs ? "Log · " + st.logs : "Log", "Summary", checkWord];
     return h("ol", { class: "stepper", "aria-label": "Steps for this part" }, s.map(function (cls, i) {
       var mark = cls === "done" ? "✓" : cls === "bad" ? "✗" : cls === "skip" ? "–" : cls === "here" ? "" : String(i + 1);
       var sr = cls === "done" ? ", done" : cls === "bad" ? ", missed" : cls === "here" ? ", next" : "";
@@ -1052,8 +1026,8 @@
   // After a missed check the next action is to log again, so Log is here.
   function stepState(st, n, shownN) {
     var checked = st.check !== "none" && st.check !== "settled";
-    var at = st.check === "waiting" || (st.check === "passed" && shownN < n) ? 2 : st.check === "failed" || !st.logs ? 0 : !st.summary && !checked ? 1 : 2;
-    var log = at === 0 ? "here" : st.logs > 0 ? "done" : "";
+    var at = st.check === "waiting" || (st.check === "passed" && shownN < n) ? 2 : st.check === "failed" || !st.logged ? 0 : !st.summary && !checked ? 1 : 2;
+    var log = at === 0 ? "here" : st.logged ? "done" : "";
     var summary = at === 1 ? "here" : st.summary ? "done" : checked ? "skip" : "";
     var check = st.check === "failed" ? "bad" : at === 2 && !(st.check === "passed" && shownN === n) ? "here"
       : st.check === "passed" && shownN === n ? "done" : "";
@@ -1139,16 +1113,13 @@
     parts.forEach(function (p, i) { index[p.id] = i; });
     var focus = focusPart(view);
     var rows = [];
-    var slots = {};
     if (win.from > 0) {
-      var up = h("button", { class: "more", type: "button", key: "more-up", onclick: function () { ui.allParts = true; rerender("more-up"); } },
-        "Show " + win.from + " earlier part" + (win.from > 1 ? "s" : ""));
-      rows.push(up);
-      slots.up = up;
+      rows.push(h("button", { class: "more", type: "button", key: "more-up", onclick: function () { ui.allParts = true; rerender("more-up"); } },
+        "Show " + win.from + " earlier part" + (win.from > 1 ? "s" : "")));
     }
     var rowEls = {};
     parts.slice(win.from, win.to).forEach(function (p) {
-      var st = statusOf(p);
+      var st = p.status;
       var open = !!ui.open[p.id];
       var row = h("button", {
         // Claimed and handed-off parts step back; understood ones keep
@@ -1171,12 +1142,13 @@
     });
     if (win.to < parts.length) {
       var left = parts.length - win.to;
-      var down = h("button", { class: "more", type: "button", key: "more-down", onclick: function () { ui.allParts = true; rerender("more-down"); } },
-        "Show " + left + " later part" + (left > 1 ? "s" : ""));
-      rows.push(down);
-      slots.down = down;
+      rows.push(h("button", { class: "more", type: "button", key: "more-down", onclick: function () { ui.allParts = true; rerender("more-down"); } },
+        "Show " + left + " later part" + (left > 1 ? "s" : "")));
     }
 
+    // Wires only between parts in the list: one running into a fold can't
+    // say where it goes, and the open part's "Needed by" line and the map
+    // already do.
     var edges = [];
     parts.forEach(function (p) {
       (p.depends_on || []).forEach(function (d) {
@@ -1184,16 +1156,8 @@
         var a = index[d], b = index[p.id];
         if (a === b) return;
         var lo = Math.min(a, b), hi = Math.max(a, b);
-        if (hi < win.from || lo >= win.to) return;
-        // Wires to folded parts end on the fold, dashed.
-        var top = lo < win.from ? "up" : parts[lo].id;
-        var bottom = hi >= win.to ? "down" : parts[hi].id;
-        var hot = p.id === focus || d === focus;
-        // Wires to folded parts aren't drawn: one running the list's whole
-        // height into a fold can't say where it goes, and the open part's
-        // "Needed by" line and the map already do.
         if (lo < win.from || hi >= win.to) return;
-        edges.push({ a: lo, b: hi, top: top, bottom: bottom, hot: !!hot, cut: top === "up" || bottom === "down" });
+        edges.push({ a: lo, b: hi, top: parts[lo].id, bottom: parts[hi].id, hot: p.id === focus || d === focus });
       });
     });
     lanes(edges);
@@ -1201,7 +1165,7 @@
     var gutter = 18 + Math.min(maxLane, 6) * 6;
     var svg = s("svg", { class: "wires", "aria-hidden": "true" });
     var box = h("div", { class: "map", style: "padding-left:" + gutter + "px" }, [svg].concat(rows));
-    mapState = { svg: svg, box: box, edges: edges, rowEls: rowEls, slots: slots, gutter: gutter, view: view, parts: parts };
+    mapState = { svg: svg, box: box, edges: edges, rowEls: rowEls, gutter: gutter, view: view, parts: parts };
     return box;
   }
 
@@ -1212,10 +1176,9 @@
     if (!m || !m.box.isConnected) return;
     var cx = m.gutter - 9;
     function center(el) { return el.offsetTop + Math.min(el.offsetHeight, 34) / 2; }
-    function y(id) { return center(id === "up" ? m.slots.up : id === "down" ? m.slots.down : m.rowEls[id]); }
     var kids = [];
     m.edges.slice().sort(function (a, b) { return a.hot - b.hot; }).forEach(function (e) {
-      var y1 = y(e.top), y2 = y(e.bottom);
+      var y1 = center(m.rowEls[e.top]), y2 = center(m.rowEls[e.bottom]);
       var d;
       if (e.lane === 0) d = "M" + cx + " " + y1 + "V" + y2;
       else {
@@ -1225,12 +1188,12 @@
             "V" + (y2 - r) + "Q" + x + " " + y2 + " " + (x + r) + " " + y2 + "H" + (cx - 5);
       }
       var len = Math.round((y2 - y1) + 2 * (cx - 5));
-      kids.push(s("path", { class: "wire" + (e.hot ? " hot" : "") + (e.cut ? " cut" : ""), d: d, style: "--len:" + len }));
+      kids.push(s("path", { class: "wire" + (e.hot ? " hot" : ""), d: d, style: "--len:" + len }));
     });
     m.parts.forEach(function (p) {
       var el = m.rowEls[p.id];
       if (!el) return;
-      kids.push.apply(kids, partNode(statusOf(p), cx, center(el), p.id === m.view.active_part && statusOf(p) === "open" && !m.view.ended));
+      kids.push.apply(kids, partNode(p.status, cx, center(el), p.id === m.view.active_part && p.status === "open" && !m.view.ended));
     });
     m.svg.setAttribute("width", m.gutter);
     m.svg.setAttribute("height", m.box.offsetHeight);
@@ -1239,11 +1202,12 @@
   }
 
   var lastW = -1;
-  function afterLayout() {
+  function afterLayout(focusAfter) {
     if (typeof requestAnimationFrame !== "function") return;
     requestAnimationFrame(function () {
       drawDag();
       drawWires();
+      if (focusAfter && keyed[focusAfter]) keyed[focusAfter].focus();
       ui.drawn = true;
       lastW = document.body.clientWidth;
     });
@@ -1269,7 +1233,7 @@
       ]));
     }
 
-    var st = statusOf(p);
+    var st = p.status;
     if (st === "in_review") kids.push(h("p", { class: "flag" }, [h("b", null, "In review. "), "The agent's result waits for you."]));
     if (p.review_missed) kids.push(h("p", { class: "flag bad" }, [h("b", null, "Review missed. "), "You approved the result without catching the planted flaw, so that review doesn't count."]));
     if (p.review_caught) kids.push(h("p", { class: "flag" }, [h("b", null, "Flaw caught. "), "You caught the planted flaw in your review."]));
@@ -1279,15 +1243,17 @@
 
     if ((p.concepts || []).length) kids.push(conceptList(view, p.concepts));
     if (p.summary) kids.push(h("div", null, [h("span", { class: "eyebrow summary-h" }, "Your summary"), h("p", { class: "summary" }, p.summary)]));
-    kids.push(notes(p));
+    kids.push(notes(view, p));
     return h("div", { class: "detail", role: "region", "aria-label": p.title }, kids);
   }
 
   var NOTES_SHOWN = 4;
-  function notes(p) {
+  function notes(view, p) {
     var log = p.log || [];
-    var total = p.log_count != null ? p.log_count : log.length;
-    if (p.log_withheld) return h("div", { class: "notes-box" }, h("p", { class: "notes-toggle held" }, "The agent's notes on this part · back after your verdict"));
+    var total = p.log_count || 0;
+    // Every part's notes stay out while a check waits: any of them could
+    // name what it's built on.
+    if (view.check_waiting && p.has_log) return h("div", { class: "notes-box" }, h("p", { class: "notes-toggle held" }, "The agent's notes on this part · back after your verdict"));
     if (!total) return null;
     var open = !!ui.notes[p.id];
     var toggle = h("button", {
@@ -1339,7 +1305,6 @@
           : c.prior === "shown_elsewhere" ? "Shown in another folder; not checked here yet." : null;
         if (reason) kids.push(h("span", { class: "sub" }, reason));
       }
-      if (c.withheld) kids.push(h("span", { class: "sub" }, "A check on this is waiting."));
       var needs = (c.needs || []).map(function (n) { return label(view, n); });
       if (needs.length) kids.push(h("span", { class: "sub" }, "Needs first: " + needs.join(", ")));
       return h("li", null, kids);
@@ -1381,14 +1346,12 @@
   var LANES = 10;
   var LANE_CHECKS = 40;
 
-  // A check is about the part whose concepts it checked; the first part
-  // holding all of them, else the first holding any.
-  function partOf(view, c) {
-    var parts = view.parts || [];
-    var cs = c.concepts || [];
-    function has(p, x) { return (p.concepts || []).indexOf(x) >= 0; }
-    return parts.filter(function (p) { return cs.length && cs.every(function (x) { return has(p, x); }); })[0]
-      || parts.filter(function (p) { return cs.some(function (x) { return has(p, x); }); })[0] || null;
+  // The heading a check sits under: the part it was about, or for one from
+  // another session in this folder, that.
+  function checkGroup(view, c) {
+    if (!c.this_session) return { key: "earlier", title: "Earlier sessions" };
+    var p = byId(view.parts)[c.part];
+    return p ? { key: "part:" + p.id, title: p.title } : { key: "other", title: "Other checks" };
   }
 
   // Checks and reviews counted apart: a review that found the planted
@@ -1423,13 +1386,13 @@
     // Grouped under the part they were about, newest part first.
     var groups = [];
     shown.forEach(function (x) {
-      var p = partOf(view, x.c);
-      var g = groups.filter(function (y) { return y.part === p; })[0];
-      if (!g) groups.push(g = { part: p, items: [] });
+      var at = checkGroup(view, x.c);
+      var g = groups.filter(function (y) { return y.key === at.key; })[0];
+      if (!g) groups.push(g = { key: at.key, title: at.title, items: [] });
       g.items.push(x);
     });
     groups.forEach(function (g) {
-      out.push(h("div", { class: "group-h" }, h("h3", { class: "ph" }, g.part ? g.part.title : "Other checks")));
+      out.push(h("div", { class: "group-h" }, h("h3", { class: "ph" }, g.title)));
       out.push(h("ul", { class: "hist" }, g.items.map(function (x) {
         var c = x.c;
         var names = (c.concepts || []).map(function (id) { return label(view, id); }).join(", ");
@@ -1656,12 +1619,6 @@
     applyHost(result && result.hostContext);
     notify("ui/notifications/initialized", {});
   }).catch(function (e) { showError("The host didn't accept the view", e); });
-
-  window.pathfinderView = {
-    tally: tally, ready: ready, stages: stages, nextAction: nextAction, conceptState: conceptState,
-    conceptGroups: conceptGroups, shakyWhy: shakyWhy, dagLayout: dagLayout, noteParts: noteParts,
-    windowRows: windowRows, lanes: lanes, relTime: relTime, render: render, stepState: stepState, notSolidWhy: notSolidWhy
-  };
 })();
 </script>
 </body>
