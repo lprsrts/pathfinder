@@ -5,10 +5,12 @@
 
 <releases dir>/<version>/ holds the archives (pathfinder-<version>-<target>.tar.gz)
 and the source tarball. It writes <releases dir>/latest.json with every file's
-path, sha256 and size, the version's CHANGELOG section as notes and the commit,
-signs it with the Ed25519 key in $PATHFINDER_RELEASE_KEY (base64, 32 bytes) into
-latest.json.sig (base64), the format `collector sign` writes and the app checks,
-and copies both into <version>/, where apps from 0.3.1 read them.
+path, sha256 and size, the version's CHANGELOG section as notes, the sections
+of the releases before it as earlier (so an app that skipped some can show what
+it missed) and the commit, signs it with the Ed25519 key in
+$PATHFINDER_RELEASE_KEY (base64, 32 bytes) into latest.json.sig (base64), the
+format `collector sign` writes and the app checks, and copies both into
+<version>/, where apps from 0.3.1 read them.
 """
 import base64
 import hashlib
@@ -18,8 +20,6 @@ import re
 import shutil
 import sys
 from pathlib import Path
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 # The public key the app carries (app/src/update.rs RELEASE_PUBLIC_KEY): the
 # signature is checked against it before anything is written.
@@ -47,6 +47,32 @@ def notes(changelog: str, version: str) -> str:
     return "\n".join(out).strip()
 
 
+# How many earlier releases' notes a manifest carries, and how many bytes of
+# them. Every install fetches it daily, so it stays small; anyone further
+# behind gets a link to the changelog.
+EARLIER = 20
+EARLIER_BYTES = 16_000
+
+
+def earlier(changelog: str, version: str) -> list:
+    """The notes of the releases older than `version`, newest first, within
+    EARLIER and EARLIER_BYTES."""
+    found, seen, size = [], False, 0
+    for line in changelog.splitlines():
+        m = re.match(r"^## (\d+\.\d+\.\d+\S*)( |$)", line)
+        if not m:
+            continue
+        if seen:
+            text = notes(changelog, m.group(1))
+            if len(found) == EARLIER or size + len(text.encode()) > EARLIER_BYTES:
+                break
+            if text:
+                found.append({"version": m.group(1), "notes": text})
+                size += len(text.encode())
+        seen = seen or m.group(1) == version
+    return found
+
+
 def entry(root: Path, rel: str) -> dict:
     data = (root / rel).read_bytes()
     return {"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
@@ -55,7 +81,8 @@ def entry(root: Path, rel: str) -> dict:
 def main() -> None:
     root, version, commit = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
     repo = Path(__file__).resolve().parents[2]
-    text = notes((repo / "CHANGELOG.md").read_text(), version)
+    changelog = (repo / "CHANGELOG.md").read_text()
+    text = notes(changelog, version)
     if not text:
         sys.exit(f'no "## {version}" section in CHANGELOG.md')
     files = {}
@@ -65,9 +92,18 @@ def main() -> None:
             sys.exit(f"missing {rel}")
         files[target] = entry(root, rel)
     files["source"] = entry(root, f"{version}/pathfinder-{version}-source.tar.gz")
-    manifest = {"version": version, "files": files, "notes": text, "commit": commit}
+    manifest = {
+        "version": version,
+        "files": files,
+        "notes": text,
+        "earlier": earlier(changelog, version),
+        "commit": commit,
+    }
     body = json.dumps(manifest, indent=2).encode()
     (root / "latest.json").write_bytes(body)
+
+    # Imported here so the notes functions above load without it.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ["PATHFINDER_RELEASE_KEY"].strip()))
     sig = key.sign(body)

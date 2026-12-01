@@ -655,9 +655,19 @@ pub struct Release {
     pub files: BTreeMap<String, ReleaseFile>,
     #[serde(default)]
     pub notes: String,
+    /// The notes of the releases before this one, newest first, so an update
+    /// that skips some can show them. Older manifests have none.
+    #[serde(default)]
+    pub earlier: Vec<ReleaseNotes>,
     /// The source commit this release was built from.
     #[serde(default)]
     pub commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseNotes {
+    pub version: String,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

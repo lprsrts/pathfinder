@@ -55,15 +55,16 @@ fn client() -> reqwest::Client {
 /// Whether version `a` is newer than `b` (dotted numbers; anything after
 /// a `-` is ignored).
 pub fn newer(a: &str, b: &str) -> bool {
-    let parse = |v: &str| -> Vec<u64> {
-        v.split('-')
-            .next()
-            .unwrap_or("")
-            .split('.')
-            .map(|p| p.parse().unwrap_or(0))
-            .collect()
-    };
-    parse(a) > parse(b)
+    version_key(a) > version_key(b)
+}
+
+fn version_key(v: &str) -> Vec<u64> {
+    v.split('-')
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(|p| p.parse().unwrap_or(0))
+        .collect()
 }
 
 fn verify(manifest: &[u8], sig: &str, public: &str) -> Result<()> {
@@ -258,8 +259,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         "Pathfinder {} is out (you have {current}).",
         release.version
     );
-    if !release.notes.is_empty() {
-        println!("\n{}\n", release.notes.trim());
+    let changes = changes_since(&release, current);
+    if !changes.is_empty() {
+        println!("\n{changes}\n");
     }
     if args.iter().any(|a| a == "--check") {
         if build_for(&release).is_some() {
@@ -312,6 +314,46 @@ pub async fn run(args: &[String]) -> Result<()> {
     refresh_setups(&exe);
     Ok(())
 }
+
+/// What changed between `current` and `release`: the notes of every release
+/// in between, newest first, each under its version when there's more than
+/// one, so skipping releases doesn't hide what they changed.
+fn changes_since(release: &Release, current: &str) -> String {
+    let mut missed: Vec<(&str, &str)> = std::iter::once((&*release.version, &*release.notes))
+        .chain(
+            release
+                .earlier
+                .iter()
+                .filter(|e| newer(&e.version, current) && newer(&release.version, &e.version))
+                .map(|e| (&*e.version, &*e.notes)),
+        )
+        .filter(|(_, notes)| !notes.trim().is_empty())
+        .collect();
+    missed.sort_by_key(|(version, _)| std::cmp::Reverse(version_key(version)));
+    let mut blocks: Vec<String> = match missed.as_slice() {
+        [(version, notes)] if *version == release.version => vec![notes.trim().to_string()],
+        _ => missed
+            .iter()
+            .map(|(version, notes)| format!("## {version}\n\n{}", notes.trim()))
+            .collect(),
+    };
+    // The manifest carries only the last few releases' notes; when even the
+    // oldest of them is newer than this one, some may be missing.
+    if let Some(oldest) = release
+        .earlier
+        .iter()
+        .min_by_key(|e| version_key(&e.version))
+        && newer(&oldest.version, current)
+    {
+        blocks.push(format!(
+            "Releases before {} are in the changelog: {CHANGELOG}",
+            oldest.version
+        ));
+    }
+    blocks.join("\n\n")
+}
+
+const CHANGELOG: &str = "https://github.com/lprsrts/pathfinder/blob/main/CHANGELOG.md";
 
 /// Brings every harness Pathfinder is set up for to the new version: the new
 /// binary carries the new skill, plugin and hooks, so it runs the refresh.
@@ -572,6 +614,7 @@ mod tests {
             version: "0.9.0".into(),
             files: Default::default(),
             notes: String::new(),
+            earlier: Vec::new(),
             commit: String::new(),
         };
         assert!(build_for(&release).is_none());
@@ -579,6 +622,179 @@ mod tests {
             release.files.insert(target.to_string(), file);
             assert!(build_for(&release).is_some());
         }
+    }
+
+    fn manifest(version: &str, notes: &str, earlier: &[(&str, &str)]) -> Release {
+        Release {
+            version: version.into(),
+            files: Default::default(),
+            notes: notes.into(),
+            earlier: earlier
+                .iter()
+                .map(|(version, notes)| pathfinder_schema::ReleaseNotes {
+                    version: (*version).into(),
+                    notes: (*notes).into(),
+                })
+                .collect(),
+            commit: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_update_shows_every_release_it_skips_newest_first() {
+        let release = manifest(
+            "0.9.2",
+            "- c\n",
+            &[("0.9.1", "- b"), ("0.9.0", "- a"), ("0.8.0", "- old")],
+        );
+        assert_eq!(
+            changes_since(&release, "0.8.0"),
+            "## 0.9.2\n\n- c\n\n## 0.9.1\n\n- b\n\n## 0.9.0\n\n- a"
+        );
+        // One release behind: its notes alone, as before.
+        assert_eq!(changes_since(&release, "0.9.1"), "- c");
+        // Out of order in the manifest still comes out newest first, and
+        // anything not between the two versions stays out.
+        let shuffled = manifest(
+            "0.9.2",
+            "- c",
+            &[
+                ("0.9.0", "- a"),
+                ("0.8.0", "- old"),
+                ("0.9.3", "- future"),
+                ("0.9.1", "- b"),
+            ],
+        );
+        assert_eq!(
+            changes_since(&shuffled, "0.8.9"),
+            "## 0.9.2\n\n- c\n\n## 0.9.1\n\n- b\n\n## 0.9.0\n\n- a"
+        );
+        // Manifests from before `earlier` existed.
+        assert_eq!(
+            changes_since(&manifest("0.9.2", "- c", &[]), "0.5.0"),
+            "- c"
+        );
+        assert_eq!(changes_since(&manifest("0.9.2", "", &[]), "0.5.0"), "");
+        // Without notes of its own, an earlier release's notes still say
+        // which release they belong to.
+        assert_eq!(
+            changes_since(
+                &manifest("0.9.2", "", &[("0.9.1", "- b"), ("0.9.0", "- a")]),
+                "0.9.0"
+            ),
+            "## 0.9.1\n\n- b"
+        );
+    }
+
+    /// Every app that updates reads this manifest; one that refused fields
+    /// it doesn't know could never update again once a release added one.
+    #[test]
+    fn manifests_with_fields_this_app_doesnt_know_still_parse() {
+        let release: Release = serde_json::from_str(
+            r#"{"version":"9.0.0","files":{},"notes":"- n","earlier":[],"later":{"x":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(release.version, "9.0.0");
+    }
+
+    #[test]
+    fn an_update_further_behind_than_the_manifest_goes_points_to_the_changelog() {
+        let release = manifest("0.9.2", "- c", &[("0.9.1", "- b"), ("0.9.0", "- a")]);
+        let shown = changes_since(&release, "0.7.0");
+        assert!(shown.starts_with("## 0.9.2\n\n- c\n\n## 0.9.1"), "{shown}");
+        assert!(
+            shown.ends_with(&format!(
+                "Releases before 0.9.0 are in the changelog: {CHANGELOG}"
+            )),
+            "{shown}"
+        );
+        assert!(!changes_since(&release, "0.9.0").contains("changelog"));
+    }
+
+    /// The manifest script (scripts/ci/release_manifest.py) over the real
+    /// CHANGELOG gives `earlier` in the shape this app reads. Skipped where
+    /// python3 isn't installed, except on GitHub-hosted runners.
+    #[test]
+    fn the_release_manifest_carries_the_earlier_releases_notes() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let changelog = std::fs::read_to_string(repo.join("CHANGELOG.md")).unwrap();
+        let version = changelog
+            .lines()
+            .filter_map(|l| l.strip_prefix("## "))
+            .find(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_string();
+        let script = "import json, sys\n\
+            sys.path.insert(0, sys.argv[1])\n\
+            import release_manifest as m\n\
+            c = open(sys.argv[2], encoding='utf-8').read()\n\
+            v = sys.argv[3]\n\
+            print(json.dumps(dict(version=v, files=dict(), notes=m.notes(c, v), earlier=m.earlier(c, v))))";
+        // Windows installs Python as `python`; its `python3` may be a store
+        // placeholder that starts but fails.
+        let (first, second) = if cfg!(windows) {
+            ("python", "python3")
+        } else {
+            ("python3", "python")
+        };
+        let run = |python: &str| {
+            std::process::Command::new(python)
+                // -B: no __pycache__ left in the checkout.
+                .args(["-I", "-B", "-c"])
+                .arg(script)
+                .arg(repo.join("scripts/ci"))
+                .arg(repo.join("CHANGELOG.md"))
+                .arg(&version)
+                .output()
+        };
+        let out = match run(first).or_else(|_| run(second)) {
+            Ok(out) => out,
+            Err(e) => {
+                assert_ne!(
+                    std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+                    Ok("github-hosted"),
+                    "can't run python3: {e}"
+                );
+                eprintln!("skipped: can't run python3 ({e})");
+                return;
+            }
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let release: Release = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!release.notes.is_empty());
+        // Bounded, since every install fetches the manifest daily.
+        assert!((2..=20).contains(&release.earlier.len()));
+        assert!(release.earlier.iter().map(|e| e.notes.len()).sum::<usize>() <= 16_000);
+        for pair in release.earlier.windows(2) {
+            assert!(newer(&pair[0].version, &pair[1].version), "{pair:?}");
+        }
+        assert!(newer(&release.version, &release.earlier[0].version));
+        assert!(
+            release
+                .earlier
+                .iter()
+                .all(|e| !e.notes.trim().is_empty()
+                    && !e.notes.contains(&format!("## {}", e.version)))
+        );
+        // Two releases behind: this one's notes and the one before it.
+        let shown = changes_since(&release, &release.earlier[1].version);
+        assert_eq!(
+            shown,
+            format!(
+                "## {}\n\n{}\n\n## {}\n\n{}",
+                release.version,
+                release.notes.trim(),
+                release.earlier[0].version,
+                release.earlier[0].notes.trim()
+            )
+        );
     }
 
     #[test]
