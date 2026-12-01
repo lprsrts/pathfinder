@@ -4,7 +4,7 @@ What changed in each release of Pathfinder, newest first. `pathfinder update` sh
 
 ## 0.7.5
 
-- **Pathfinder in other harnesses tells you when a new version is out.** Only the terminal app checked for updates, so if you used Pathfinder from Claude Code, Codex or another harness you never heard about a release and kept the version you installed, skill and all. The MCP server now runs the same daily check, and when a newer version is out, starting a session tells you in one line to run `pathfinder update`. It asks the same server once a day as the terminal app does, and `PATHFINDER_NO_UPDATE_CHECK=1` turns it off.
+- **Pathfinder in other harnesses tells you when a new version is out.** Only the terminal app checked for updates, so if you used Pathfinder from Claude Code, Codex or another harness you never heard about a release and kept the version you installed, skill and all. The MCP server now makes the same once-a-day check, and when a newer version is out, starting a session tells you in one line to run `pathfinder update` and restart the harness. A failed check now also waits a day before trying again. `PATHFINDER_NO_UPDATE_CHECK=1` still turns it off. Pi, which runs Pathfinder without MCP, only hears of it after the terminal app has checked.
 
 ## 0.7.4
 

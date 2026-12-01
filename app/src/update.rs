@@ -1,9 +1,8 @@
 //! `pathfinder update`: the newest release from the collector, verified
 //! before it replaces this binary. The manifest (`latest.json`) is signed
 //! with the release key, whose public half is below; each file is checked
-//! against the manifest's SHA-256. Nothing updates by itself: the TUI, and a
-//! harness session through its start result, only say when a new version is
-//! out.
+//! against the manifest's SHA-256. Nothing updates by itself: the TUI and a
+//! harness's session start only say that a new version is out.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -194,13 +193,16 @@ pub async fn available() -> Option<String> {
     let version = if fresh {
         std::fs::read_to_string(&stamp).ok()?
     } else {
-        let release = latest().await.ok()?;
-        // A release without a build for this machine isn't worth announcing:
-        // `pathfinder update` couldn't install it. The stamp then stays empty.
-        let offered = if build_for(&release).is_some() {
-            release.version
-        } else {
-            String::new()
+        let offered = match latest().await {
+            // A release without a build for this machine isn't worth
+            // announcing: `pathfinder update` couldn't install it. The stamp
+            // then stays empty.
+            Ok(release) if build_for(&release).is_some() => release.version,
+            Ok(_) => String::new(),
+            // Offline or the server is down: keep what the last check found
+            // and try again tomorrow, or every harness window that starts an
+            // MCP server would ask again.
+            Err(_) => std::fs::read_to_string(&stamp).unwrap_or_default(),
         };
         if let Some(dir) = stamp.parent() {
             std::fs::create_dir_all(dir).ok();
@@ -509,7 +511,8 @@ mod tests {
         assert_eq!(known_at(&stamp), None);
         std::fs::write(&stamp, "999.0.0\n").unwrap();
         assert_eq!(known_at(&stamp).as_deref(), Some("999.0.0"));
-        // Empty when the release had no build here; this version or older.
+        // Nothing to offer: no build here (empty), this version or older, or
+        // anything that isn't a plain version.
         for seen in ["", env!("CARGO_PKG_VERSION"), "0.0.1", "999.0.0 `run this`"] {
             std::fs::write(&stamp, seen).unwrap();
             assert_eq!(known_at(&stamp), None, "{seen:?}");

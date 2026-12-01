@@ -695,7 +695,7 @@ fn with_update_first(started: Value, version: String) -> Value {
             "version": version,
             "current": current,
             "tell_user": format!(
-                "Pathfinder {version} is out (you have {current}). Run `pathfinder update` in a terminal to get it."
+                "Pathfinder {version} is out (you have {current}). Run `pathfinder update` in a terminal, then restart this app to use it."
             ),
             "how": "Put tell_user word for word as the first line of the message that ends this turn. Once per session; don't run the update yourself.",
         }),
