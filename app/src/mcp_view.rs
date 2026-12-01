@@ -1,4 +1,4 @@
-//! The session view for MCP Apps hosts (ChatGPT, Claude, VS Code): an
+//! The session view for MCP Apps hosts (such as Claude Desktop and VS Code): an
 //! HTML page the host shows inline next to `pathfinder_session` and
 //! `pathfinder_map` results, so a harness user can see the map, their log
 //! entries and their checks instead of only what the agent says about

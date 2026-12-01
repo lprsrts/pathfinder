@@ -264,6 +264,9 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
             json_rpc_ok(id, json!({ "tools": tools }))
         }
         "resources/list" if conn.shows_views => json_rpc_ok(id, mcp_view::resources_list()),
+        "resources/templates/list" if conn.shows_views => {
+            json_rpc_ok(id, json!({"resourceTemplates": []}))
+        }
         "resources/read" if conn.shows_views => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
             match mcp_view::resource_read(uri) {
@@ -591,6 +594,7 @@ mod tests {
                     "key_reason": "HIDDEN-KEY: it shrinks."
                 })),
                 call(11, mcp_view::TOOL, json!({})),
+                json!({"jsonrpc":"2.0","id":12,"method":"resources/templates/list"}),
             ],
         )
         .await;
@@ -639,6 +643,7 @@ mod tests {
         assert_eq!(view["concepts"][0]["label"], "Snell's law");
         assert_eq!(view["check_waiting"], true);
         assert!(!r[10].to_string().contains("HIDDEN-KEY"));
+        assert_eq!(r[11]["result"]["resourceTemplates"], json!([]));
         // The page's calls aren't the agent's.
         assert_eq!(conn.tool_calls, 4);
 

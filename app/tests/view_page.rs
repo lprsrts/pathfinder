@@ -1,6 +1,6 @@
 //! The session view page's script, run with Node against a fake MCP Apps
 //! host (tests/fixtures/view_page.js). Skipped where `node` isn't
-//! installed; CI's runners have it.
+//! installed, except on GitHub-hosted runners.
 
 use std::path::Path;
 use std::process::Command;
@@ -15,6 +15,13 @@ fn the_view_page_talks_to_its_host_and_renders_the_session() {
     {
         Ok(out) => out,
         Err(e) => {
+            // GitHub's own runners ship Node, so there a missing node is a
+            // broken setup, not a reason to skip.
+            assert_ne!(
+                std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+                Ok("github-hosted"),
+                "can't run node: {e}"
+            );
             eprintln!("skipped: can't run node ({e})");
             return;
         }

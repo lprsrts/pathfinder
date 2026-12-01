@@ -98,17 +98,25 @@
     });
   }
 
+  function showError(what, e) {
+    document.getElementById("main").replaceChildren(
+      el("p", "muted", what + ": " + (e && e.message ? e.message : e)));
+  }
+
+  // A tool result and a Refresh can overlap: only the newest load renders.
+  var loads = 0;
   function load() {
+    var mine = ++loads;
     var params = {};
     if (args.workspace) params.workspace = args.workspace;
     if (args.session_id) params.session_id = args.session_id;
     return request("tools/call", { name: "pathfinder_view", arguments: params }).then(function (result) {
+      if (mine !== loads) return;
       var view = result && result.structuredContent;
       if (!view && result && result.content && result.content[0]) view = JSON.parse(result.content[0].text);
       render(view);
     }).catch(function (e) {
-      var main = document.getElementById("main");
-      main.replaceChildren(el("p", "muted", "Couldn't load the session: " + (e && e.message ? e.message : e)));
+      if (mine === loads) showError("Couldn't load the session", e);
     });
   }
 
@@ -134,19 +142,24 @@
       load();
     } else if (msg.method === "ui/notifications/host-context-changed") {
       applyTheme(msg.params);
-    } else if (msg.method === "ui/resource-teardown" && msg.id !== undefined) {
-      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (msg.method && msg.id !== undefined) {
+      // Teardown and ping only need an answer; nothing else is asked of the page.
+      if (msg.method === "ui/resource-teardown" || msg.method === "ping") {
+        send({ jsonrpc: "2.0", id: msg.id, result: {} });
+      } else {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+      }
     }
   });
 
   document.getElementById("refresh").addEventListener("click", load);
 
   if (typeof ResizeObserver !== "undefined") {
+    // The body's own box, not the document's scroll size, which never
+    // drops below the frame's current height and so would never shrink.
     new ResizeObserver(function () {
-      notify("ui/notifications/size-changed", {
-        width: document.documentElement.scrollWidth,
-        height: document.documentElement.scrollHeight
-      });
+      var box = document.body.getBoundingClientRect();
+      notify("ui/notifications/size-changed", { width: Math.ceil(box.width), height: Math.ceil(box.height) });
     }).observe(document.body);
   }
 
@@ -157,7 +170,7 @@
   }).then(function (result) {
     applyTheme(result && result.hostContext);
     notify("ui/notifications/initialized", {});
-  });
+  }).catch(function (e) { showError("The host didn't accept the view", e); });
 })();
 </script>
 </body>

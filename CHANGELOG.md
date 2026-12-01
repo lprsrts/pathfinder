@@ -4,7 +4,7 @@ What changed in each release of Pathfinder, newest first. `pathfinder update` sh
 
 ## 0.8.0
 
-- **See your session in hosts that show MCP Apps.** When you studied in a harness, you couldn't see the map, your log entries or your checks; you only saw what the agent chose to tell you in chat. In hosts that support MCP Apps (ChatGPT, Claude, VS Code), `pathfinder_session` and `pathfinder_map` results now come with an inline view of the session: each part with its status, your log entries and summary, each concept's state with how many checks you got right and wrong, and a line when a check is waiting for your answer. Refresh reloads it after later steps. It never shows a check's hidden key. Hosts that don't announce MCP Apps see exactly the same tools as before, and nothing new is collected.
+- **See your session in hosts that show MCP Apps.** When you studied in a harness, you couldn't see the map, your log entries or your checks; you only saw what the agent chose to tell you in chat. In hosts that support MCP Apps (such as Claude Desktop and VS Code), `pathfinder_session` and `pathfinder_map` results now come with an inline view of the session: each part with its status, your log entries and summary, each concept's state with how many checks you got right and wrong, and a line when a check is waiting for your answer. Refresh reloads it after later steps. It never shows a check's hidden key. Hosts that don't announce MCP Apps see exactly the same tools as before, and nothing new is collected.
 
 ## 0.7.8
 
