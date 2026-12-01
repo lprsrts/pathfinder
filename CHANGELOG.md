@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## Unreleased
+
+- **A new website.** pathfinder.lprsrts.com has a new design, led by setup in your harness: the install commands with copy buttons, the three steps, a session from map to handoff, and what the record keeps apart (shown, claimed, told, delegated). The data section was wrong: it said only the terminal app sends usage events, but Pathfinder in other harnesses sends them too, once you've joined the beta and said yes. It now says that, and that searches go straight to OpenAlex, arXiv and Brave. The page is one file with no outside fonts or scripts. Its drawings stay still when your system asks for reduced motion, and they stop moving once they settle. The release script now publishes the research demo video too; it only copied the other one.
+
 ## 0.8.0
 
 - **See your session in hosts that show MCP Apps.** When you studied in a harness, you couldn't see the map, your log entries or your checks; you only saw what the agent chose to tell you in chat. In hosts that support MCP Apps (such as Claude Desktop and VS Code), `pathfinder_session` and `pathfinder_map` results now come with an inline view of the session: each part with its status, your log entries and summary, each concept's state with how many checks you got right and wrong, and a line when a check is waiting for your answer. Refresh reloads it after later steps. It never shows a check's hidden key. Hosts that don't announce MCP Apps see exactly the same tools as before, and nothing new is collected.
