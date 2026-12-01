@@ -181,7 +181,7 @@ src_tar="$version/pathfinder-$version-source.tar.gz"
 git -C "$root" archive --format=tar.gz --prefix="pathfinder-$version/" -o "$out/$src_tar" HEAD
 
 # The manifest, signed.
-RELEASE_NOTES="$notes" RELEASE_ROOT="$root" python3 - "$out" "$version" "$mac_tar" "$src_tar" "$commit" ${other_files[@]+"${other_files[@]}"} <<'PY'
+RELEASE_NOTES="$notes" RELEASE_ROOT="$root" python3 -B - "$out" "$version" "$mac_tar" "$src_tar" "$commit" ${other_files[@]+"${other_files[@]}"} <<'PY'
 import hashlib, json, os, sys
 root = os.environ["RELEASE_ROOT"]
 sys.path.insert(0, os.path.join(root, "scripts", "ci"))

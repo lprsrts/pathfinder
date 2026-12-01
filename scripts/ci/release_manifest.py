@@ -7,9 +7,10 @@
 and the source tarball. It writes <releases dir>/latest.json with every file's
 path, sha256 and size, the version's CHANGELOG section as notes, the sections
 of the releases before it as earlier (so an app that skipped some can show what
-it missed) and the commit, signs it with the Ed25519 key in $PATHFINDER_RELEASE_KEY (base64, 32 bytes) into
-latest.json.sig (base64), the format `collector sign` writes and the app checks,
-and copies both into <version>/, where apps from 0.3.1 read them.
+it missed) and the commit, signs it with the Ed25519 key in
+$PATHFINDER_RELEASE_KEY (base64, 32 bytes) into latest.json.sig (base64), the
+format `collector sign` writes and the app checks, and copies both into
+<version>/, where apps from 0.3.1 read them.
 """
 import base64
 import hashlib
@@ -46,16 +47,16 @@ def notes(changelog: str, version: str) -> str:
     return "\n".join(out).strip()
 
 
-# How many earlier releases' notes a manifest carries, and how much text. Every
-# install fetches it daily, so it stays small; anyone further behind gets a
-# link to the changelog.
+# How many earlier releases' notes a manifest carries, and how many bytes of
+# them. Every install fetches it daily, so it stays small; anyone further
+# behind gets a link to the changelog.
 EARLIER = 20
-EARLIER_CHARS = 16_000
+EARLIER_BYTES = 16_000
 
 
 def earlier(changelog: str, version: str) -> list:
     """The notes of the releases older than `version`, newest first, within
-    EARLIER and EARLIER_CHARS."""
+    EARLIER and EARLIER_BYTES."""
     found, seen, size = [], False, 0
     for line in changelog.splitlines():
         m = re.match(r"^## (\d+\.\d+\.\d+\S*)( |$)", line)
@@ -63,11 +64,11 @@ def earlier(changelog: str, version: str) -> list:
             continue
         if seen:
             text = notes(changelog, m.group(1))
-            if len(found) == EARLIER or size + len(text) > EARLIER_CHARS:
+            if len(found) == EARLIER or size + len(text.encode()) > EARLIER_BYTES:
                 break
             if text:
                 found.append({"version": m.group(1), "notes": text})
-                size += len(text)
+                size += len(text.encode())
         seen = seen or m.group(1) == version
     return found
 

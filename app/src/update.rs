@@ -331,7 +331,7 @@ fn changes_since(release: &Release, current: &str) -> String {
         .collect();
     missed.sort_by_key(|(version, _)| std::cmp::Reverse(version_key(version)));
     let mut blocks: Vec<String> = match missed.as_slice() {
-        [(_, notes)] => vec![notes.trim().to_string()],
+        [(version, notes)] if *version == release.version => vec![notes.trim().to_string()],
         _ => missed
             .iter()
             .map(|(version, notes)| format!("## {version}\n\n{}", notes.trim()))
@@ -675,6 +675,26 @@ mod tests {
             "- c"
         );
         assert_eq!(changes_since(&manifest("0.9.2", "", &[]), "0.5.0"), "");
+        // Without notes of its own, an earlier release's notes still say
+        // which release they belong to.
+        assert_eq!(
+            changes_since(
+                &manifest("0.9.2", "", &[("0.9.1", "- b"), ("0.9.0", "- a")]),
+                "0.9.0"
+            ),
+            "## 0.9.1\n\n- b"
+        );
+    }
+
+    /// Every app that updates reads this manifest; one that refused fields
+    /// it doesn't know could never update again once a release added one.
+    #[test]
+    fn manifests_with_fields_this_app_doesnt_know_still_parse() {
+        let release: Release = serde_json::from_str(
+            r#"{"version":"9.0.0","files":{},"notes":"- n","earlier":[],"later":{"x":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(release.version, "9.0.0");
     }
 
     #[test]
@@ -713,18 +733,24 @@ mod tests {
             c = open(sys.argv[2], encoding='utf-8').read()\n\
             v = sys.argv[3]\n\
             print(json.dumps(dict(version=v, files=dict(), notes=m.notes(c, v), earlier=m.earlier(c, v))))";
-        // Windows installs Python as `python`.
+        // Windows installs Python as `python`; its `python3` may be a store
+        // placeholder that starts but fails.
+        let (first, second) = if cfg!(windows) {
+            ("python", "python3")
+        } else {
+            ("python3", "python")
+        };
         let run = |python: &str| {
             std::process::Command::new(python)
-                .arg("-I")
-                .arg("-c")
+                // -B: no __pycache__ left in the checkout.
+                .args(["-I", "-B", "-c"])
                 .arg(script)
                 .arg(repo.join("scripts/ci"))
                 .arg(repo.join("CHANGELOG.md"))
                 .arg(&version)
                 .output()
         };
-        let out = match run("python3").or_else(|_| run("python")) {
+        let out = match run(first).or_else(|_| run(second)) {
             Ok(out) => out,
             Err(e) => {
                 assert_ne!(
