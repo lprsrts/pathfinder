@@ -165,6 +165,25 @@ fn page_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// Operators only a web search engine understands. The paper catalogues read
+/// `site:example.org` as the words "site", "example" and "org", and no result
+/// line holds those.
+const OPERATORS: &[&str] = &[
+    "site", "filetype", "inurl", "intitle", "intext", "ext", "lang", "loc",
+];
+
+/// The query without its search operators (`site:…`, `-filetype:…`).
+pub fn without_operators(q: &str) -> String {
+    q.split_whitespace()
+        .filter(|w| {
+            !w.trim_start_matches('-')
+                .split_once(':')
+                .is_some_and(|(op, _)| OPERATORS.contains(&op.to_ascii_lowercase().as_str()))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Searches papers for every query and the web for the first, and returns
 /// the lines of each result that hold at least half of `words`. Offline in
 /// `local_only` mode and in tests.
@@ -187,7 +206,11 @@ pub async fn search(queries: &[String], words: &[String]) -> WebFound {
     // One query at a time: the catalogues rate-limit bursts.
     let papers = async {
         let mut out = Vec::new();
-        for q in queries {
+        for q in queries.iter().map(|q| without_operators(q)) {
+            if q.is_empty() {
+                continue;
+            }
+            let q = q.as_str();
             out.push(tokio::join!(
                 openalex(&c, q, openalex_key.as_deref()),
                 arxiv(&c, q)
@@ -522,6 +545,17 @@ mod tests {
         let r = reqwest::get(format!("http://{addr}/")).await.unwrap();
         let body = read_capped(r, 100_000).await.unwrap();
         assert_eq!(body.len(), 100_000);
+    }
+
+    #[test]
+    fn search_operators_are_left_out_for_the_catalogues() {
+        assert_eq!(
+            without_operators("site:example.org wave speed -FileType:pdf intitle:x"),
+            "wave speed"
+        );
+        assert_eq!(without_operators("site:example.org"), "");
+        // A colon in an ordinary word isn't an operator.
+        assert_eq!(without_operators("ratio 3:2 note:"), "ratio 3:2 note:");
     }
 
     #[test]
