@@ -108,7 +108,8 @@ const view = (goal) => ({
   deliver({ jsonrpc: "2.0", id: first.id, result: { content: [{ type: "text", text: JSON.stringify(view("Old")) }] } });
   await tick();
   check(ids.where.textContent.includes("New") && !ids.where.textContent.includes("Old"), "newest load renders");
-  check(shown().includes("1 of 2 concepts shown in a check"), "headline counts shown concepts");
+  check(/Part 2 of 2 · 1 of 2 concepts shown/.test(shown()), "one line under the map: the part, then concepts shown, got " + shown());
+  check(shown().includes("Now") && !/Now · part/i.test(shown()), "the eyebrow doesn't repeat the part's number");
   check(shown().includes("Not checked yet: C two"), "names the concept still to check");
   check(shown().includes("1 of 2 parts understood"), "parts tally");
   check(shown().includes("Light speeds up in glass."), "open misconception in plain words");
@@ -118,7 +119,12 @@ const view = (goal) => ({
 
   // Open the part, then its notes.
   click(byKey(ids.main, "row-p2"));
-  check(shown().includes("Builds on Part <img>.") && shown().includes("Needs first: C one"), "part detail says what it builds on");
+  check(shown().includes("Builds on Part <img>") && shown().includes("Needs first: C one"), "part detail says what it builds on");
+  // The misconception is one line in Now until it's opened.
+  const said = byKey(ids.main, "said-c2");
+  check(said && said.attrs["aria-expanded"] === "false", "what you said starts folded to a line");
+  click(said);
+  check(byKey(ids.main, "said-c2").attrs["aria-expanded"] === "true", "and opens on a tap");
   check(!shown().includes("a note"), "notes still folded in the detail");
   click(byKey(ids.main, "notes-p2"));
   check(shown().includes("a note"), "notes shown on request");
@@ -160,6 +166,23 @@ const view = (goal) => ({
   const np = pf.noteParts("User read notes.md:7-11 and 41-43. In their words: Earth is closest in January.");
   check(np.src === "notes.md:7-11 and 41-43" && np.text === "Earth is closest in January.", "source split off, got " + JSON.stringify(np));
   check(pf.noteParts("User: null is the default.").text === "null is the default." && pf.noteParts("I read it twice.").src === null, "other notes kept as they are");
+  check(pf.noteParts("User read section 5.4.1 again. Majorities overlap.").src === null, "a section number isn't a file");
+  check(pf.noteParts("User read src/node.rs and the paper. It resets.").src === "src/node.rs and the paper", "a path is");
+
+  // The steps: after a missed check the action is to log again, so Log is
+  // where you are; a check without a summary leaves the summary skipped.
+  check(pf.stepState({ logs: 3, summary: false, check: "failed" }, 2, 0).join() === "here,skip,bad", "after a miss, got " + pf.stepState({ logs: 3, summary: false, check: "failed" }, 2, 0));
+  check(pf.stepState({ logs: 3, summary: true, check: "failed" }, 2, 0).join() === "here,done,bad", "after a miss with a summary");
+  check(pf.stepState({ logs: 2, summary: false, check: "none" }, 2, 0).join() === "done,here,", "summary next");
+  check(pf.stepState({ logs: 2, summary: true, check: "waiting" }, 2, 0).join() === "done,done,here", "waiting");
+  check(pf.stepState({ logs: 0, summary: false, check: "passed" }, 2, 1).join() === ",skip,here", "a pass that left a concept");
+
+  // Solid takes a pass on a flawed answer; two plain passes say why not.
+  const twice = { checks: [{ kind: "check", passed: true, concepts: ["c1"] }, { kind: "check", passed: true, concepts: ["c1"] }] };
+  check(/^Passed twice, each time on a worked answer that was right/.test(pf.notSolidWhy(twice, { id: "c1", state: "shown" })), "two plain passes explained");
+  twice.checks[1].flawed = true;
+  check(pf.notSolidWhy(twice, { id: "c1", state: "shown" }) === null, "nothing to explain once a flaw was caught");
+  check(pf.notSolidWhy(twice, { id: "c1", state: "shown", withheld: true }) === null, "nor while a check waits");
 
   // A review that counts is one where you caught the planted flaw.
   pf.render({ ...sv, concepts: view("x").concepts });
