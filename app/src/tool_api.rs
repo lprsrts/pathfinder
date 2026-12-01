@@ -994,8 +994,9 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
 }
 
 /// Judged checks and reviews, oldest first: one entry per candidate, with
-/// every concept it checked. Whether a candidate was flawed isn't kept
-/// here; the verdict is what the learner gave.
+/// every concept it checked. A passed check on a flawed worked answer says
+/// so (`flawed: true`): that pass is what makes a concept solid, and the
+/// verdict is in, so it gives nothing away. Failed checks don't carry it.
 fn check_history(events: &[understanding::Event]) -> Vec<Value> {
     let mut checks: Vec<(Option<&str>, Value)> = Vec::new();
     for e in events {
@@ -1017,10 +1018,14 @@ fn check_history(events: &[understanding::Event]) -> Vec<Value> {
                     concepts.push(json!(e.concept));
                 }
             }
-            None => checks.push((
-                reference,
-                json!({"at": e.at, "kind": kind, "passed": passed, "concepts": [e.concept]}),
-            )),
+            None => {
+                let mut c =
+                    json!({"at": e.at, "kind": kind, "passed": passed, "concepts": [e.concept]});
+                if e.kind == EventKind::Pass && e.detail["flawed"].as_bool() == Some(true) {
+                    c["flawed"] = json!(true);
+                }
+                checks.push((reference, c));
+            }
         }
     }
     checks.into_iter().map(|(_, c)| c).collect()
@@ -3906,5 +3911,35 @@ mod tests {
         assert_eq!(active_ids, vec![second_sid]);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The view marks the passes on a flawed worked answer, since those are
+    /// what make a concept solid; fails and reviews carry no such mark.
+    #[test]
+    fn the_check_history_marks_passes_on_a_flawed_answer() {
+        let ev = |id: i64, concept: &str, kind: EventKind, reference: &str, flawed: bool| {
+            understanding::Event {
+                id,
+                workspace: "/w".into(),
+                concept: concept.into(),
+                kind,
+                reference: Some(reference.into()),
+                detail: json!({"flawed": flawed}),
+                at: 100 + id,
+            }
+        };
+        let history = check_history(&[
+            ev(1, "a", EventKind::Pass, "k1", false),
+            ev(2, "a", EventKind::Pass, "k2", true),
+            ev(3, "b", EventKind::Pass, "k2", true),
+            ev(4, "a", EventKind::Fail, "k3", true),
+            ev(5, "a", EventKind::ReviewOk, "r1", true),
+        ]);
+        assert_eq!(history.len(), 4);
+        assert!(history[0].get("flawed").is_none());
+        assert_eq!(history[1]["flawed"], true);
+        assert_eq!(history[1]["concepts"], json!(["a", "b"]));
+        assert!(history[2].get("flawed").is_none());
+        assert!(history[3].get("flawed").is_none());
     }
 }
