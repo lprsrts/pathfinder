@@ -26,11 +26,6 @@
     --ink: #141311;
     --ink-2: rgba(20, 19, 17, .7);
     --rule: rgba(20, 19, 17, .2);
-    --faint: rgba(20, 19, 17, .07);
-    --carbon: #141311;
-    --light: #ebe7dc;
-    --light-2: rgba(235, 231, 220, .7);
-    --light-rule: rgba(235, 231, 220, .2);
     --signal: #f2b51d;
     /* System faces only, so nothing loads from elsewhere. Display cuts come
        first where a system has one: they are finer at large sizes. */
@@ -38,18 +33,27 @@
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
     --pad: clamp(1.1rem, 4vw, 3rem);
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .07 0 0 0 0 .06 0 0 0 .3 -.11'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    /* Grain: dark specks for paper, light ones for carbon. */
+    --grain-paper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .07 0 0 0 0 .06 0 0 0 .3 -.11'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --grain-carbon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .9 0 0 0 0 .86 0 0 0 .22 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --grain: var(--grain-paper);
+    /* The hyperbola in small: the mark, the glyph over each section's label
+       (a curve closing on its rule), and the step numerals, where more
+       tangents gather at each step until the curve shows. */
+    --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V17.5H18' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.5' fill='none'%3E%3Cpath d='M2.7 17.5L0.5 -31.9'/%3E%3Cpath d='M3.4 17.5L0.5 -19.7'/%3E%3Cpath d='M4.4 17.5L0.5 -10.5'/%3E%3Cpath d='M5.6 17.5L0.5 -3.6'/%3E%3Cpath d='M7.3 17.5L0.5 1.6'/%3E%3Cpath d='M9.5 17.5L0.5 5.5'/%3E%3Cpath d='M12.5 17.5L0.5 8.5'/%3E%3Cpath d='M16.4 17.5L0.5 10.7'/%3E%3Cpath d='M21.6 17.5L0.5 12.4'/%3E%3Cpath d='M28.5 17.5L0.5 13.6'/%3E%3Cpath d='M37.7 17.5L0.5 14.6'/%3E%3Cpath d='M49.9 17.5L0.5 15.3'/%3E%3C/g%3E%3C/svg%3E");
+    --rule-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='22' viewBox='0 0 72 22'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='1' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 .5H72' stroke='%23000'/%3E%3Cpath d='M.5 0V22' stroke='%23000' stroke-opacity='.35'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.55' fill='none'%3E%3Cpath d='M5.4 .5L.5 49.9'/%3E%3Cpath d='M6.4 .5L.5 40.9'/%3E%3Cpath d='M7.8 .5L.5 33.6'/%3E%3Cpath d='M9.4 .5L.5 27.6'/%3E%3Cpath d='M11.3 .5L.5 22.7'/%3E%3Cpath d='M13.7 .5L.5 18.7'/%3E%3Cpath d='M16.6 .5L.5 15.4'/%3E%3Cpath d='M20.2 .5L.5 12.7'/%3E%3Cpath d='M24.6 .5L.5 10.5'/%3E%3Cpath d='M29.9 .5L.5 8.7'/%3E%3Cpath d='M36.4 .5L.5 7.2'/%3E%3Cpath d='M44.4 .5L.5 6'/%3E%3Cpath d='M54.1 .5L.5 5'/%3E%3Cpath d='M66 .5L.5 4.2'/%3E%3Cpath d='M80.5 .5L.5 3.5'/%3E%3Cpath d='M98.2 .5L.5 3'/%3E%3C/g%3E%3C/svg%3E");
+    --step-1: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V31.5H32' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.6' fill='none'%3E%3Cpath d='M6.8 31.5L0.5 -14.7'/%3E%3Cpath d='M17.5 31.5L0.5 14.5'/%3E%3Cpath d='M46.7 31.5L0.5 25.2'/%3E%3C/g%3E%3C/svg%3E");
+    --step-2: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V31.5H32' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.6' fill='none'%3E%3Cpath d='M5.2 31.5L0.5 -30'/%3E%3Cpath d='M7.7 31.5L0.5 -8.6'/%3E%3Cpath d='M11.6 31.5L0.5 5.4'/%3E%3Cpath d='M17.5 31.5L0.5 14.5'/%3E%3Cpath d='M26.6 31.5L0.5 20.4'/%3E%3Cpath d='M40.6 31.5L0.5 24.3'/%3E%3Cpath d='M62 31.5L0.5 26.8'/%3E%3C/g%3E%3C/svg%3E");
+    --step-3: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V31.5H32' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.45' fill='none'%3E%3Cpath d='M4.6 31.5L0.5 -38.6'/%3E%3Cpath d='M5.4 31.5L0.5 -27.8'/%3E%3Cpath d='M6.3 31.5L0.5 -18.7'/%3E%3Cpath d='M7.3 31.5L0.5 -11'/%3E%3Cpath d='M8.5 31.5L0.5 -4.5'/%3E%3Cpath d='M10 31.5L0.5 1'/%3E%3Cpath d='M11.7 31.5L0.5 5.7'/%3E%3Cpath d='M13.7 31.5L0.5 9.7'/%3E%3Cpath d='M16.1 31.5L0.5 13'/%3E%3Cpath d='M19 31.5L0.5 15.9'/%3E%3Cpath d='M22.3 31.5L0.5 18.3'/%3E%3Cpath d='M26.3 31.5L0.5 20.3'/%3E%3Cpath d='M31 31.5L0.5 22'/%3E%3Cpath d='M36.5 31.5L0.5 23.5'/%3E%3Cpath d='M43 31.5L0.5 24.7'/%3E%3Cpath d='M50.7 31.5L0.5 25.7'/%3E%3Cpath d='M59.8 31.5L0.5 26.6'/%3E%3Cpath d='M70.6 31.5L0.5 27.4'/%3E%3C/g%3E%3C/svg%3E");
   }
-  /* Dark: light on carbon, the same way the record section is by day. */
+  /* Dark: light on carbon, the way the record section is by day. */
   @media (prefers-color-scheme: dark) {
     :root {
       --paper: #141311;
       --ink: #ebe7dc;
       --ink-2: rgba(235, 231, 220, .7);
       --rule: rgba(235, 231, 220, .2);
-      --faint: rgba(235, 231, 220, .07);
-      --carbon: #0c0b0a;
-      --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .9 0 0 0 0 .86 0 0 0 .22 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      --grain: var(--grain-carbon);
     }
   }
   * { box-sizing: border-box; }
@@ -62,14 +66,17 @@
   code { font: .88em var(--mono); }
   p { margin: 0 0 1rem; }
   .wrap { max-width: 78rem; margin: 0 auto; padding: 0 var(--pad); }
+  /* The one size for every mono label on the page. */
   .label { font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }
   .skip { position: absolute; left: -999px; }
   .skip:focus { left: 1rem; top: 1rem; background: var(--paper); padding: .4rem .6rem; border: 1px solid var(--ink); z-index: 2; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .glyph { display: inline-block; flex: none; background: currentColor; -webkit-mask: var(--mark) no-repeat; mask: var(--mark) no-repeat; }
 
   .bar { border-bottom: 1px solid var(--rule); }
   .bar .wrap { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: .9rem; }
-  .mark { font: 400 1.35rem/1 var(--serif); text-decoration: none; }
+  .mark { display: inline-flex; align-items: flex-end; gap: .5rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }
+  .mark .glyph { width: 18px; height: 18px; margin-bottom: .12em; }
   .bar nav { display: flex; gap: 1.4rem; }
   .bar nav a { text-decoration: none; }
   .bar nav a:hover { text-decoration: underline; }
@@ -84,23 +91,40 @@
   .fig figcaption { position: absolute; right: max(var(--pad), calc((100vw - 78rem) / 2 + var(--pad))); top: 1.4rem; max-width: 19rem; text-align: right; pointer-events: none; }
   h1 { font: 300 clamp(2.6rem, 4.6vw, 4.4rem)/1.02 var(--serif); letter-spacing: -.015em; margin: 1.1rem 0 1.5rem; text-wrap: balance; }
   .lead { font-size: 1.14rem; max-width: 33rem; }
-  .harnesses { margin: 1.3rem 0 2rem; max-width: 36rem; letter-spacing: .06em; text-wrap: balance; }
+  .harnesses { margin: 1.3rem 0 2rem; max-width: 36rem; text-wrap: balance; }
   .harnesses span { white-space: nowrap; }
+
+  /* A command on its own hairline row, its copy button beside it rather
+     than in it. The commands wrap instead of scrolling: you should see all
+     of what you pipe into a shell, and a scrolling box needs its own
+     keyboard stop. */
+  .cmdrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem; }
+  .cmdrow .label { grid-column: 1 / -1; }
+  .cmdrow pre { margin: .3rem 0 0; }
+  .cmdrow code { font-size: .84rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .install { border-top: 1px solid var(--rule); max-width: 34rem; }
-  .install > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem; }
-  .install .label { grid-column: 1 / -1; }
-  /* The commands wrap instead of scrolling: you should see all of what you
-     pipe into a shell, and a scrolling box needs its own keyboard stop. */
   .install pre { margin: .3rem 0 0; }
-  .install code { font-size: .84rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .install code { white-space: pre-wrap; overflow-wrap: anywhere; }
   .install .note { margin: .8rem 0 0; }
-  .copy { font: 500 .7rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .45rem .55rem; cursor: pointer; flex: none; }
+  .copy { font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .45rem .55rem; cursor: pointer; }
   .copy:hover { color: var(--ink); border-color: var(--ink); }
+
+  /* What the newest release changed, read from the release manifest the
+     app updates from, so it is never older than what you'd install. */
+  .latest { margin-top: 1.4rem; border-top: 1px solid var(--ink); padding-top: .6rem; max-width: 34rem; }
+  .latest[hidden] { display: none; }
+  .latest p { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; justify-content: space-between; margin: 0 0 .45rem; }
+  .latest p span b { color: var(--ink); font-weight: 500; }
+  .latest ul { list-style: none; margin: 0; padding: 0; }
+  .latest li { font-size: .95rem; padding: .15rem 0 .15rem 1.1rem; position: relative; }
+  .latest li::before { content: ""; position: absolute; left: 0; top: calc(.15rem + .82em); width: .6rem; border-top: 1px solid var(--ink-2); }
 
   section { border-top: 1px solid var(--rule); padding: clamp(3rem, 7vw, 6rem) 0; }
   .hero + section { border-top: 0; }
   .head { display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; }
   .head > .label { grid-column: 1 / span 3; padding-top: .7rem; }
+  /* Over each section's label, a curve closing on a rule it never meets. */
+  .head > .label::before { content: ""; display: block; width: 72px; height: 22px; margin-bottom: .7rem; background: currentColor; -webkit-mask: var(--rule-glyph) no-repeat; mask: var(--rule-glyph) no-repeat; }
   .head .body { grid-column: 4 / span 9; min-width: 0; }
   h2 { font: 300 clamp(1.9rem, 3.5vw, 2.8rem)/1.1 var(--serif); letter-spacing: -.01em; margin: 0 0 1.3rem; max-width: 42rem; text-wrap: balance; }
   h3 { font: 600 1rem/1.4 var(--sans); margin: .45rem 0 .4rem; }
@@ -110,33 +134,36 @@
   .caption b { font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; margin-right: .5em; color: var(--ink); }
 
   /* 01: the procedure, one row per step. */
-  .proc { border-top: 1px solid var(--ink); margin: 2rem 0 1.4rem; }
-  .proc > li { display: grid; grid-template-columns: 4.5rem 11rem minmax(0, 1fr); column-gap: 1.25rem; border-bottom: 1px solid var(--rule); padding: 1.1rem 0 1.2rem; }
-  .proc { list-style: none; padding: 0; }
-  .proc .n { font: 300 2rem/1 var(--serif); color: var(--ink-2); }
-  .proc h3 { margin-top: .15rem; }
+  .proc { list-style: none; padding: 0; border-top: 1px solid var(--ink); margin: 2rem 0 1.4rem; }
+  .proc > li { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); column-gap: 1.25rem; border-bottom: 1px solid var(--rule); padding: 1.1rem 0 1.4rem; }
+  .proc .n { grid-row: 1 / span 2; font: 300 2rem/1 var(--serif); color: var(--ink-2); }
+  .proc .n::after { content: ""; display: block; width: 32px; height: 32px; margin-top: .7rem; background: currentColor; -webkit-mask: var(--step-1) no-repeat; mask: var(--step-1) no-repeat; }
+  .proc li:nth-child(2) .n::after { -webkit-mask-image: var(--step-2); mask-image: var(--step-2); }
+  .proc li:nth-child(3) .n::after { -webkit-mask-image: var(--step-3); mask-image: var(--step-3); }
+  .proc h3 { margin: .15rem 0 .6rem; }
   .proc p { margin: 0 0 .6rem; }
   .proc p:last-child { margin-bottom: 0; }
-  .picker { border: 0; padding: 0; margin: 0 0 .8rem; min-width: 0; }
-  .picker legend { padding: 0; margin-bottom: .5rem; }
-  .picker div { display: flex; flex-wrap: wrap; gap: 0; border-left: 1px solid var(--rule); }
+  .proc .rows { border-top: 1px solid var(--rule); max-width: 34rem; margin: 0 0 .8rem; }
+  .picker { border: 0; padding: 0; margin: 0 0 .4rem; min-width: 0; }
+  .picker legend { padding: 0; margin-bottom: .3rem; }
+  .picker div { display: flex; flex-wrap: wrap; gap: 0 1.15rem; }
   .picker input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  .picker label { font: 500 .74rem/1 var(--mono); letter-spacing: .06em; padding: .55rem .7rem; border: 1px solid var(--rule); border-left: 0; margin-top: -1px; cursor: pointer; color: var(--ink-2); }
+  .picker label { padding: .4rem 0 .3rem; border-bottom: 1px solid transparent; cursor: pointer; white-space: nowrap; }
   .picker label:hover { color: var(--ink); }
-  .picker input:checked + label { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+  .picker input:checked + label { color: var(--ink); border-bottom-color: var(--ink); }
   .picker input:focus-visible + label { outline: 1px solid var(--ink); outline-offset: 2px; }
-  .cmd { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border: 1px solid var(--rule); padding: .55rem .55rem .55rem .8rem; max-width: 30rem; }
-  .cmd pre { margin: 0; min-width: 0; }
-  .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
   .ask { font: 300 1.4rem/1.3 var(--serif); }
 
-  /* 02: Fig. 2 sits over the five columns, its stations above their text. */
+  /* 02: Fig. 2 sits over the five columns, its steps above their text. On
+     narrower screens the steps stack and the figure turns to run down
+     beside them, each step level with its text. */
   .chart { position: relative; margin: 2.2rem 0 0; }
   .chart canvas { display: block; width: 100%; height: 15rem; }
   .cols { display: grid; border-top: 1px solid var(--rule); margin: 0 0 1.5rem; }
   .cols > div { padding: 1.1rem 1.25rem 1.2rem 0; }
   .cols > div + div { border-left: 1px solid var(--rule); padding-left: 1.25rem; }
   .cols p { font-size: .97rem; margin: 0; }
+  .cols p.label { font-size: .72rem; }
   .method { grid-template-columns: repeat(5, 1fr); }
 
   /* 03: two worked examples, set like plates in a paper. */
@@ -146,38 +173,45 @@
   .q { font: 300 1.45rem/1.25 var(--serif); margin: .7rem 0 1.1rem; }
   .src { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--rule); counter-reset: src; }
   .src li { border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem 2rem; position: relative; counter-increment: src; }
-  .src li::before { content: counter(src); position: absolute; left: 0; top: .78rem; font: 500 .72rem/1.4 var(--mono); color: var(--ink-2); }
+  .src li::before { content: counter(src); position: absolute; left: 0; top: .7rem; font: 500 .72rem/1.4 var(--mono); color: var(--ink-2); }
+  .src .label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }
   .src blockquote { margin: .25rem 0 0; font: italic 400 1rem/1.45 var(--serif); }
-  .tag { display: inline-block; font: 500 .62rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); border: 1px solid var(--rule); padding: .25rem .35rem; margin-left: .4rem; vertical-align: .1em; }
   .cand { font: 300 1.45rem/1.3 var(--serif); margin: .7rem 0 1rem; padding-left: 1rem; border-left: 1px solid var(--ink); }
   .turn { border-top: 1px solid var(--rule); padding: .7rem 0; margin: 0; }
   .turn .label { display: block; margin-bottom: .2rem; }
-  .verdict { border-top: 1px solid var(--ink); padding-top: .7rem; display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
-  .verdict::before { content: ""; width: .55rem; height: .55rem; background: var(--ink); flex: none; align-self: center; }
+  .verdict { border-top: 1px solid var(--ink); padding-top: .7rem; display: flex; gap: .7rem; align-items: baseline; flex-wrap: wrap; }
+  /* Passing a check is the page's singular point, the same as D in Fig. 2. */
+  .verdict::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 1px var(--ink); flex: none; align-self: center; }
 
-  /* 04: light on carbon, in either scheme. */
-  .dark { background: var(--carbon); color: #ebe7dc; border-top: 0; position: relative; --rule: rgba(235, 231, 220, .2); }
-  .dark .label, .dark .note, .dark .caption { color: rgba(235, 231, 220, .7); }
-  .dark .caption b { color: #ebe7dc; }
-  .dark .cols { grid-template-columns: repeat(4, 1fr); margin-top: 2rem; }
+  /* 04: the record, the inverse of the page: light on carbon by day, ink
+     on paper at night, so it stands apart in either scheme. */
+  .inverse { border-top: 0; --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2); background: var(--grain-carbon), #141311; color: var(--ink); }
+  @media (prefers-color-scheme: dark) {
+    .inverse { --paper: #f2efe7; --ink: #141311; --ink-2: rgba(20, 19, 17, .7); --rule: rgba(20, 19, 17, .2); background: var(--grain-paper), #f2efe7; }
+  }
+  .inverse + section { border-top: 0; }
+  .inverse .cols { grid-template-columns: repeat(4, 1fr); margin-top: 2rem; }
   .swatch { display: block; width: 100%; height: 9rem; margin: 0 0 1rem; }
 
-  .demos { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 2rem; }
+  .player { position: relative; border: 1px solid var(--rule); background: #141311; }
+  .player video { width: 100%; height: auto; display: block; }
+  .play { position: absolute; left: 1rem; bottom: 1rem; display: flex; align-items: center; gap: .7rem; font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: #141311; background: #f2efe7; border: 1px solid #141311; border-radius: 0; padding: .65rem .9rem .65rem .8rem; cursor: pointer; }
+  .play::before { content: ""; width: 0; height: 0; border-style: solid; border-width: .38rem 0 .38rem .6rem; border-color: transparent transparent transparent currentColor; }
+  .play:hover { background: #fff; }
+  .play:focus-visible { outline: 1px solid #f2efe7; outline-offset: 3px; }
+  .demos { display: grid; gap: 2.4rem; margin-top: 2rem; }
   .demos figure { margin: 0; min-width: 0; }
-  .demos video { width: 100%; height: auto; display: block; border: 1px solid var(--rule); background: #16181d; }
-  .demos figcaption { font-size: .92rem; color: var(--ink-2); margin-top: .7rem; }
-  .demos figcaption .label { display: block; margin-bottom: .3rem; }
+  .demos figcaption { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: .3rem 1.5rem; font-size: .92rem; color: var(--ink-2); margin-top: .8rem; }
 
   .cmds { border-top: 1px solid var(--rule); margin: 1.6rem 0; max-width: 40rem; }
-  .cmds div { display: grid; grid-template-columns: minmax(12rem, 1fr) 1.4fr; gap: 1rem; border-bottom: 1px solid var(--rule); padding: .6rem 0; font-size: .95rem; }
+  .cmds div { display: grid; grid-template-columns: minmax(12rem, 1fr) 1.4fr; gap: 1rem; align-items: baseline; border-bottom: 1px solid var(--rule); padding: .6rem 0; font-size: .95rem; }
 
   footer { border-top: 1px solid var(--rule); padding: 1.6rem 0 2.4rem; }
   footer .wrap { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
   footer nav { display: flex; gap: 1.2rem; flex-wrap: wrap; }
 
   /* Narrow screens: one column, the hero figure under the text with its
-     caption below it. :nth-child(n) outranks ".cols > div + div" without
-     !important. */
+     caption below it. */
   @media (max-width: 60rem) {
     .hero { grid-template-columns: minmax(0, 1fr); }
     .hero .text { grid-column: 1; padding-right: var(--pad); padding-bottom: 2rem; }
@@ -186,35 +220,40 @@
     .fig figcaption { position: static; text-align: left; max-width: none; padding: .8rem var(--pad) 1.4rem; }
     .head > .label, .head .body { grid-column: 1 / -1; }
     .head > .label { padding: 0 0 1rem; }
-    .chart canvas { height: 13rem; }
-    .demos { grid-template-columns: 1fr; }
+    .session { display: grid; grid-template-columns: clamp(5rem, 22vw, 10rem) minmax(0, 1fr); margin-top: 2rem; border-top: 1px solid var(--rule); }
+    .session .chart { grid-column: 1; grid-row: 1; margin: 0; }
+    .session .chart canvas { position: absolute; inset: 0; height: 100%; }
+    .method { grid-column: 2; grid-row: 1; grid-template-columns: 1fr; border-top: 0; margin: 0; }
+    .method > div:nth-child(n) { border-left: 0; padding: 1rem 0 1.1rem 1rem; border-bottom: 1px solid var(--rule); }
+    .session + .caption { margin-top: 1rem; }
     .plates { grid-template-columns: 1fr; }
     .plate, .plate + .plate { border-left: 0; padding: 1.3rem 0 1.5rem; }
     .plate + .plate { border-top: 1px solid var(--rule); }
   }
   @media (min-width: 38.01rem) and (max-width: 60rem) {
-    .method, .dark .cols { grid-template-columns: 1fr 1fr; }
-    .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); }
-    .cols > div:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 1.25rem; }
+    .inverse .cols { grid-template-columns: 1fr 1fr; }
+    .inverse .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); }
+    .inverse .cols > div:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 1.25rem; }
   }
   @media (max-width: 38rem) {
     body { font-size: 16px; }
     .bar nav .wide { display: none; }
     .bar nav { gap: 1rem; }
-    .method, .dark .cols { grid-template-columns: 1fr; }
-    .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); }
-    .dark .cols > div { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 1rem; align-content: start; }
+    .inverse .cols { grid-template-columns: 1fr; }
+    .inverse .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 1rem; align-content: start; }
     .swatch { grid-row: 1 / span 2; height: 5.5rem; margin: 0; }
-    .picker div { display: grid; grid-template-columns: 1fr 1fr; }
     .cmds div { grid-template-columns: 1fr; gap: .1rem; }
+    /* The copy button moves up beside the label, so the command gets the
+       whole width and its address stays on one line. */
+    .cmdrow:has(.label) .label { grid-column: 1; }
+    .cmdrow:has(.label) .copy { grid-row: 1; grid-column: 2; }
+    .cmdrow:has(.label) pre { grid-column: 1 / -1; }
+    .demos figcaption { grid-template-columns: 1fr; }
     .fig canvas { aspect-ratio: 1; }
-    .install .label { grid-column: 1; }
-    .install .copy { grid-row: 1; grid-column: 2; }
-    .install pre { grid-column: 1 / -1; }
-    .proc > li { grid-template-columns: 2.6rem minmax(0, 1fr); }
-    .proc > li > div { grid-column: 2; }
-    .proc .n { grid-row: 1 / span 2; font-size: 1.6rem; }
-    .chart canvas { height: 12rem; }
+    .proc > li { grid-template-columns: 2.6rem minmax(0, 1fr); column-gap: .9rem; }
+    .proc .n { font-size: 1.6rem; }
+    .proc .n::after { width: 24px; height: 24px; -webkit-mask-size: 24px; mask-size: 24px; }
+    .method > div:nth-child(n) { padding-left: .8rem; }
   }
 </style>
 </head>
@@ -222,7 +261,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar">
   <div class="wrap">
-    <a class="mark" href="/">Pathfinder</a>
+    <a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>Pathfinder</a>
     <nav class="label" aria-label="Sections">
       <a href="#setup">Start</a>
       <a href="#session">Session</a>
@@ -243,10 +282,13 @@
     <p>Study for a course with it, or work out a task before you hand it off. <a href="#example">See an example</a>.</p>
     <p class="label harnesses"><span>Codex</span> · <span>Claude Code</span> · <span>Cursor</span> · <span>Gemini CLI</span> · <span>Antigravity</span> · <span>OpenCode</span> · <span>Pi</span></p>
     <div class="install">
-      <div><span class="label">macOS or Linux</span><pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre></div>
-      <div><span class="label">Windows PowerShell</span><pre><code>irm https://pathfinder.lprsrts.com/install.ps1 | iex</code></pre></div>
+      <div class="cmdrow"><span class="label">macOS or Linux</span><pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre></div>
+      <div class="cmdrow"><span class="label">Windows PowerShell</span><pre><code>irm https://pathfinder.lprsrts.com/install.ps1 | iex</code></pre></div>
       <p class="note">Already installed? <code>pathfinder update</code> brings it and your harnesses to the newest version.</p>
-      <p class="sr" role="status"></p>
+    </div>
+    <div class="latest" hidden>
+      <p class="label"><span>Latest · <b id="latest-version"></b><span id="latest-date"></span></span><a href="https://github.com/lprsrts/pathfinder/blob/main/CHANGELOG.md">What’s new</a></p>
+      <ul id="latest-notes"></ul>
     </div>
   </div>
   <figure class="fig">
@@ -264,7 +306,13 @@
         <li>
           <span class="n" aria-hidden="true">1</span>
           <h3>Install</h3>
-          <div><p>Run the command above for your system. It puts <code>pathfinder</code> on your computer; <code>pathfinder update</code> keeps it current.</p></div>
+          <div>
+            <div class="rows">
+              <div class="cmdrow"><span class="label">macOS or Linux</span><pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre></div>
+              <div class="cmdrow"><span class="label">Windows PowerShell</span><pre><code>irm https://pathfinder.lprsrts.com/install.ps1 | iex</code></pre></div>
+            </div>
+            <p class="note">Run it in a terminal. It puts <code>pathfinder</code> on your computer, and <code>pathfinder update</code> keeps it current.</p>
+          </div>
         </li>
         <li>
           <span class="n" aria-hidden="true">2</span>
@@ -272,7 +320,7 @@
           <div>
             <fieldset class="picker" hidden>
               <legend class="label">Your harness</legend>
-              <div>
+              <div class="label">
                 <input type="radio" name="harness" id="h-codex" value="codex" checked><label for="h-codex">Codex</label>
                 <input type="radio" name="harness" id="h-claude" value="claude"><label for="h-claude">Claude Code</label>
                 <input type="radio" name="harness" id="h-claude-desktop" value="claude-desktop"><label for="h-claude-desktop">Claude Desktop</label>
@@ -283,7 +331,7 @@
                 <input type="radio" name="harness" id="h-pi" value="pi"><label for="h-pi">Pi</label>
               </div>
             </fieldset>
-            <div class="cmd"><pre><code id="setup-cmd">pathfinder setup codex</code></pre></div>
+            <div class="rows"><div class="cmdrow"><pre><code id="setup-cmd">pathfinder setup codex</code></pre></div></div>
             <p class="note" id="setup-note">Or <code>claude</code>, <code>claude-desktop</code>, <code>cursor</code>, <code>gemini</code>, <code>antigravity</code>, <code>opencode</code>, <code>pi</code>. It prints what’s left to do, such as reloading the harness or approving its hooks.</p>
           </div>
         </li>
@@ -306,17 +354,19 @@
     <p class="label">02 · Session</p>
     <div class="body">
       <h2>You do the reading and the judging. The agent does the rest.</h2>
-      <figure class="chart">
-        <canvas id="method" aria-hidden="true"></canvas>
-      </figure>
-      <div class="cols method">
-        <div><p class="label">A · Map</p><h3>The parts</h3><p>The goal and what it depends on, split into parts. The map grows as the work shows more.</p></div>
-        <div><p class="label">B · Sources</p><h3>Where to read</h3><p>Ask a question and get the places in your files, papers or the web that address it, each with a short line quoted and checked against the source.</p></div>
-        <div><p class="label">C · Log</p><h3>Your thinking</h3><p>Note your reasons as you go, then sum the part up in your own words.</p></div>
-        <div><p class="label">D · Check</p><h3>Judge a candidate</h3><p>It is either right or has exactly one real mistake. Say which, and why. Passing is the only thing that counts as understanding.</p></div>
-        <div><p class="label">E · Hand off</p><h3>Choose the split</h3><p>Hand a part you understand to the agent and review its result, or delegate one you’re fine leaving.</p></div>
+      <div class="session">
+        <figure class="chart">
+          <canvas id="method" aria-hidden="true"></canvas>
+        </figure>
+        <div class="cols method">
+          <div><p class="label">A · Map</p><h3>The parts</h3><p>The goal and what it depends on, split into parts. The map grows as the work shows more.</p></div>
+          <div><p class="label">B · Sources</p><h3>Where to read</h3><p>Ask a question and get the places in your files, papers or the web that address it, each with a short line quoted and checked against the source.</p></div>
+          <div><p class="label">C · Log</p><h3>Your thinking</h3><p>Note your reasons as you go, then sum the part up in your own words.</p></div>
+          <div><p class="label">D · Check</p><h3>Judge a candidate</h3><p>It is either right or has exactly one real mistake. Say which, and why. Passing is the only thing that counts as understanding.</p></div>
+          <div><p class="label">E · Hand off</p><h3>Choose the split</h3><p>Hand a part you understand to the agent and review its result, or delegate one you’re fine leaving.</p></div>
+        </div>
       </div>
-      <p class="caption"><b>Fig. 2</b>A session, drawn on the same curve. Each step brings you closer to the work without reaching it; the check, marked, is where you show what you understood.</p>
+      <p class="caption"><b>Fig. 2</b>A session, drawn on the same curve. Each step takes you closer to the work, and the check, marked, is where you get there: you show what you understood.</p>
     </div>
   </div>
 </section>
@@ -325,20 +375,20 @@
   <div class="wrap head">
     <p class="label">03 · Example</p>
     <div class="body">
-      <h2>It sends you to the line, then asks you to judge.</h2>
+      <h2>It shows you where to read, then gives you a claim to judge.</h2>
       <div class="plates">
         <div class="plate">
           <p class="label">A · You ask</p>
           <p class="q">What does a p-value actually measure?</p>
           <ol class="src" aria-label="Places to read">
-            <li><span class="label">lecture-05.pdf · page 14</span><span class="tag">Quote checked</span><blockquote>“the probability, if the null hypothesis holds, of a result at least as extreme as the one observed”</blockquote></li>
-            <li><span class="label">stats-notes.md · line 88</span><span class="tag">Quote checked</span><blockquote>“small p: the data would be surprising if H₀ were true”</blockquote></li>
-            <li><span class="label">exercise-sheet-3.pdf · page 2</span><span class="tag">Quote checked</span><blockquote>“Explain why p = 0.03 does not mean a 3% chance that H₀ is true.”</blockquote></li>
+            <li><span class="label"><span>lecture-05.pdf · page 14</span><span>Quote checked</span></span><blockquote>“the probability, if the null hypothesis holds, of a result at least as extreme as the one observed”</blockquote></li>
+            <li><span class="label"><span>stats-notes.md · line 88</span><span>Quote checked</span></span><blockquote>“small p: the data would be surprising if H₀ were true”</blockquote></li>
+            <li><span class="label"><span>textbook-ch9.pdf · page 312</span><span>Quote checked</span></span><blockquote>“Under H₀, the test statistic follows a t distribution with n − 1 degrees of freedom.”</blockquote></li>
           </ol>
         </div>
         <div class="plate">
           <p class="label">B · It checks</p>
-          <p class="cand">“A p-value of 0.03 means there is a 3% chance that the null hypothesis is true.”</p>
+          <p class="cand">“A p-value of 0.03 means there is a 3 percent chance that the null hypothesis is true.”</p>
           <p class="turn"><span class="label">The question</span>Right, or exactly one real mistake? Say which, and why.</p>
           <p class="turn"><span class="label">You</span>One mistake: it’s the chance of data at least this extreme if the null were true, not the chance that the null is true.</p>
           <p class="verdict"><span class="label">Passed</span><span>p-values, recorded as shown.</span></p>
@@ -349,7 +399,7 @@
   </div>
 </section>
 
-<section id="record" class="dark">
+<section id="record" class="inverse">
   <div class="wrap head">
     <p class="label">04 · Record</p>
     <div class="body">
@@ -370,19 +420,19 @@
     <p class="label">05 · Terminal</p>
     <div class="body">
       <h2>Or run it on its own, in the terminal.</h2>
-      <p>The terminal app can hold back replies that would give away the answer while you judge. It uses a decision key from TypeSafe, OpenAI or Google, or the shared gate in the invite-only beta.</p>
+      <p>While you judge a candidate, the terminal app holds back any reply that would give the answer away. A separate decision model makes that call, so it needs a key of its own, from TypeSafe (Jev), OpenAI or Google. In the invite-only beta, if you have no key, the call goes through my server instead.</p>
       <div class="cmds">
         <div><code>pathfinder auth login</code><span>Connect a ChatGPT plan, an Anthropic or OpenAI key, or your own server</span></div>
-        <div><code>pathfinder</code><span>Start in the folder you’re working in. F1 shows the keys</span></div>
+        <div><code>pathfinder</code><span>Start it in the folder you’re working in; F1 lists the keys</span></div>
       </div>
       <div class="demos">
         <figure>
-          <video src="/pathfinder-demo.mp4" poster="/pathfinder-demo-poster.png" controls muted playsinline preload="none"></video>
-          <figcaption><span class="label">Everyday task</span>Someone works out why their electricity bill went up, judges an explanation, then asks the agent to draft a letter requesting a meter reading. The waits for replies are shortened.</figcaption>
+          <div class="player"><video src="/pathfinder-demo.mp4" poster="/pathfinder-demo-poster.png" controls muted playsinline preload="none" aria-label="Everyday task, a recorded session"></video></div>
+          <figcaption><span class="label">Everyday task</span><span>Someone works out why their electricity bill went up, judges an explanation, then asks the agent to draft a letter requesting a meter reading. The waits for replies are shortened.</span></figcaption>
         </figure>
         <figure>
-          <video src="/pathfinder-demo-research.mp4" poster="/pathfinder-demo-research-poster.png" controls muted playsinline preload="none"></video>
-          <figcaption><span class="label">Research</span>A scientist works through a preprint on Gaussian mixtures, catches a flawed candidate, reviews staged Python diffs for <code>fusion_check.py</code>, and delegates the rest. The waits for replies are shortened.</figcaption>
+          <div class="player"><video src="/pathfinder-demo-research.mp4" poster="/pathfinder-demo-research-poster.png" controls muted playsinline preload="none" aria-label="Research, a recorded session"></video></div>
+          <figcaption><span class="label">Research</span><span>A scientist works through a preprint on Gaussian mixtures, catches a flawed candidate, reviews staged Python diffs for <code>fusion_check.py</code>, and delegates the rest. The waits for replies are shortened.</span></figcaption>
         </figure>
       </div>
       <p class="note"><a href="https://github.com/lprsrts/pathfinder/blob/main/docs/guide.md">Terminal guide</a> · <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/beta.md">Beta guide</a> · <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/reference.md">Every command and setting</a></p>
@@ -396,7 +446,7 @@
     <div class="body">
       <h2>It runs on your computer, with your model account.</h2>
       <p>Your messages and files go from your computer to your model provider, under your account. In a harness, the harness handles the conversation. Searches go straight to OpenAlex, arXiv and, if you add a key, Brave. Once a day Pathfinder asks my server for the newest version number.</p>
-      <p>Nothing else reaches me unless you join the beta. Joining turns on the shared gate: in the terminal app, if you have no decision key of your own, the check that holds back replies giving away an answer passes through my server to TypeSafe, without being stored. Sharing anything else is its own choice for each kind: usage events (counts and timings, never your messages or files), threads you share with <code>/share</code>, session histories, and bug reports you send with <code>/bug</code>.</p>
+      <p>Nothing else reaches me unless you join the beta. Joining turns on the shared gate: in the terminal app, if you have no decision-model key of your own, the check that holds back replies giving away an answer goes through my server to TypeSafe, without being stored. Sharing anything else is its own choice for each kind: usage events (counts and timings, never your messages or files), threads you share with <code>/share</code>, session histories, and bug reports you send with <code>/bug</code>.</p>
       <div class="cmds">
         <div><code>pathfinder data</code><span>Your settings</span></div>
         <div><code>pathfinder data off</code><span>Stop sending</span></div>
@@ -420,14 +470,17 @@
     </nav>
   </div>
 </footer>
+<p class="sr" role="status"></p>
 
 <script>
 (() => {
   const SIGNAL = "#f2b51d", LIGHT = "235,231,220", DARK = "20,19,17";
   const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const night = window.matchMedia("(prefers-color-scheme: dark)");
-  // Ink for the paper figures; the record section is always light on carbon.
+  // Ink for the paper figures, and for the record, which is the inverse.
   const ink = () => (night.matches ? LIGHT : DARK);
+  const inverseInk = () => (night.matches ? DARK : LIGHT);
+  const mono = () => window.getComputedStyle(document.body).getPropertyValue("--mono");
   const redraws = [];
 
   function fit(canvas) {
@@ -447,6 +500,20 @@
     g.stroke();
   }
 
+  // A tangent between the asymptotes. Its point of contact is the middle
+  // of the segment, so it is darkest there and fades towards both ends:
+  // ink builds up only where the lines crowd, on the curve, and no band of
+  // overlapping ends forms along an axis.
+  function tangent(g, x1, y1, x2, y2, c, a) {
+    const s = g.createLinearGradient(x1, y1, x2, y2);
+    const end = "rgba(" + c + "," + (a * 0.1).toFixed(3) + ")";
+    s.addColorStop(0, end);
+    s.addColorStop(0.5, "rgba(" + c + "," + a.toFixed(3) + ")");
+    s.addColorStop(1, end);
+    g.strokeStyle = s;
+    line(g, x1, y1, x2, y2);
+  }
+
   // A marked point: the signal colour inside a hairline ring of ink.
   function point(g, x, y, c) {
     g.fillStyle = SIGNAL;
@@ -460,24 +527,27 @@
   // Fig. 1: the tangents of xy = k. The tangent at (t, k/t) meets the axes
   // at (2t, 0) and (0, 2k/t), so each line is a segment between the
   // asymptotes, and the curve is only where they bunch. Each line sits on
-  // a spring around its rest place: they settle on load and part around
-  // the pointer, and the loop stops once they are still.
+  // a spring around its rest place. On load they arrive one by one, from
+  // the vertex outwards, and settle; a pointer parts them; the loop stops
+  // once they are still.
   const hero = document.getElementById("tangents");
   if (hero) {
     const families = [
-      { k: 1, n: 84, alpha: 0.2 },
-      { k: 3.4, n: 40, alpha: 0.1 },
+      { k: 1, n: 84, alpha: 0.34 },
+      { k: 3.4, n: 40, alpha: 0.2 },
     ];
     const lines = [];
     for (const f of families) {
       for (let i = 0; i < f.n; i++) {
         const rest = -2 + (4 * (i + 0.5)) / f.n;
-        lines.push({ f, rest, d: 0, v: 0 });
+        // The outermost lines are the flattest and run longest beside an
+        // axis; they thin out so the family has no hard edge.
+        const taper = Math.min(1, (2 - Math.abs(rest)) / 0.8);
+        lines.push({ f, rest, taper, d: 0, v: 0, wait: 0, shown: 1 });
       }
     }
-    // Damped a little under critical, so the lines overshoot once and settle
-    // in about a second and a half.
-    const STIFF = 38, DAMP = 7, PUSH = 7, REACH = 0.28, DT = 1 / 60;
+    // A little under critical damping: one small overshoot, then rest.
+    const STIFF = 46, DAMP = 10, PUSH = 7, REACH = 0.28, DT = 1 / 60;
     let view = null, pointer = null, frame = 0, last = 0, onScreen = true;
 
     const place = () => {
@@ -495,18 +565,24 @@
       g.beginPath();
       g.moveTo(0, oy); g.lineTo(w, oy);
       g.moveTo(ox, 0); g.lineTo(ox, h);
-      // Ticks at every half unit, like the axes of a plot.
-      for (let x = ox + unit / 2; x < w; x += unit / 2) { g.moveTo(x, oy); g.lineTo(x, oy + 5); }
-      for (let y = oy - unit / 2; y > 0; y -= unit / 2) { g.moveTo(ox, y); g.lineTo(ox - 5, y); }
+      // Ticks at 1 and 2: the vertex of the first curve sits over 1, and its
+      // tangent there meets both axes at 2.
+      for (const s of [1, 2]) {
+        g.moveTo(ox + s * unit, oy); g.lineTo(ox + s * unit, oy + 5);
+        g.moveTo(ox, oy - s * unit); g.lineTo(ox - 5, oy - s * unit);
+      }
       g.stroke();
+      g.font = "500 11px " + mono();
+      g.fillStyle = "rgba(" + c + ",.7)";
+      g.textAlign = "center";
+      for (const s of [1, 2]) g.fillText(String(s), ox + s * unit, oy + 18);
+      g.textAlign = "right";
+      for (const s of [1, 2]) g.fillText(String(s), ox - 9, oy - s * unit + 4);
       // One stroke per line: overlapping strokes add up, a single path wouldn't.
       for (const l of lines) {
+        if (!l.shown) continue;
         const t = Math.sqrt(l.f.k) * Math.exp(l.rest + l.d);
-        g.strokeStyle = "rgba(" + c + "," + l.f.alpha + ")";
-        g.beginPath();
-        g.moveTo(ox + 2 * t * unit, oy);
-        g.lineTo(ox, oy - (2 * l.f.k / t) * unit);
-        g.stroke();
+        tangent(g, ox + 2 * t * unit, oy, ox, oy - (2 * l.f.k / t) * unit, c, l.f.alpha * l.taper * l.shown);
       }
       // The vertex of the first family: its closest approach to the corner.
       point(g, ox + unit, oy - unit, c);
@@ -521,6 +597,8 @@
       }
       let moving = false;
       for (const l of lines) {
+        if (l.wait > 0) { l.wait--; moving = true; continue; }
+        if (l.shown < 1) { l.shown = Math.min(1, l.shown + 0.1); moving = true; }
         let force = -STIFF * l.d - DAMP * l.v;
         if (p) {
           // Where the pointer sits along this family, and how near its curve.
@@ -554,7 +632,7 @@
     }
 
     function settle() {
-      for (const l of lines) { l.d = 0; l.v = 0; }
+      for (const l of lines) { l.d = 0; l.v = 0; l.wait = 0; l.shown = 1; }
       pointer = null;
       if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
       draw();
@@ -564,8 +642,13 @@
     if (still.matches) {
       draw();
     } else {
-      // Scattered like grain, then each line settles onto its place.
-      for (const l of lines) l.d = (Math.random() - 0.5) * 0.9;
+      // Each line arrives from further out along its family, the ones at
+      // the vertex first, and falls into place.
+      for (const l of lines) {
+        l.wait = Math.round((Math.abs(l.rest) / 2) * 24 + Math.random() * 6);
+        l.shown = 0;
+        l.d = (Math.sign(l.rest) || 1) * (0.45 + Math.random() * 0.3);
+      }
       draw();
       wake();
     }
@@ -585,62 +668,101 @@
     }).observe(hero);
   }
 
-  // Fig. 2: the same hyperbola turned so it rises to the right, towards
-  // the line at the top (the work, understood). Its tangents run between
-  // that line and the one on the left. The five steps sit on the curve
-  // above their columns; the check is the marked one.
+  // Fig. 2: the same hyperbola, rising towards the line of the work,
+  // understood. When the five columns are in a row it runs across above
+  // them, each step on its column's rule. When they stack, it turns to run
+  // down beside them, each step level with its label.
   const method = document.getElementById("method");
   if (method) {
     const STEPS = ["A", "B", "C", "D", "E"], CHECK = 3;
     // The width at which the stylesheet sets the five columns in a row.
     const wide = window.matchMedia("(min-width: 60.01rem)");
-    const paint = () => {
-      const { g, w, h, lw } = fit(method);
-      const c = ink();
+    const rows = [...document.querySelectorAll(".method > div")];
+    // The first and last lines of a family thin out, so it has no hard edge
+    // where it stops.
+    const taper = (i, n) => Math.min(1, (i + 0.5) / (0.25 * n), (n - i - 0.5) / (0.25 * n));
+    const mark = (g, x, y, i, c) => {
+      if (i === CHECK) return point(g, x, y, c);
+      g.fillStyle = "rgba(" + c + ",1)";
+      g.beginPath();
+      g.arc(x, y, 2, 0, 2 * Math.PI);
+      g.fill();
+    };
+    const across = (g, w, h, c) => {
       // The left asymptote sits off the canvas, so the curve enters low on
       // the left edge and is still short of the top line at the right.
       const top = 22, left = -0.35 * w, bottom = h;
       const k = 0.3 * (h - top) * w;
       const y = (x) => top + k / (x - left);
-      g.clearRect(0, 0, w, h);
-      g.lineWidth = lw;
       g.strokeStyle = "rgba(" + c + ",.6)";
       line(g, 0, top, w, top);
-      g.font = "500 10px " + window.getComputedStyle(document.body).getPropertyValue("--mono");
       g.fillStyle = "rgba(" + c + ",.7)";
       g.textAlign = "right";
       g.fillText("THE WORK, UNDERSTOOD", w, top - 8);
-      for (const [kk, n, alpha] of [[k, 64, 0.16], [k * 2.6, 30, 0.07]]) {
-        g.strokeStyle = "rgba(" + c + "," + alpha + ")";
+      for (const [kk, n, alpha] of [[k, 64, 0.3], [k * 2.6, 30, 0.14]]) {
         for (let i = 0; i < n; i++) {
           // Tangent points spaced evenly in log x, from the left edge to
           // past the right one; the canvas clips what falls outside.
           const t = 0.25 * w * Math.pow(12, (i + 0.5) / n);
-          line(g, left + 2 * t, top, left, top + (2 * kk) / t);
+          tangent(g, left + 2 * t, top, left, top + (2 * kk) / t, c, alpha * taper(i, n));
         }
       }
       g.textAlign = "left";
-      // Only when the five columns sit side by side do the steps line up
-      // with them; otherwise each gets a short tick.
-      const aligned = wide.matches;
       STEPS.forEach((s, i) => {
         // Each step sits on its column's left rule, and the rule runs up to
         // it; the first column has no rule, so its step is drawn one.
         const x = i ? Math.round((w * i) / STEPS.length) + 0.5 : 0.5;
         const py = y(x);
         g.strokeStyle = "rgba(" + c + ",.2)";
-        line(g, x, py + 6, x, aligned ? bottom : Math.min(py + 26, bottom));
+        line(g, x, py + 6, x, bottom);
         g.fillStyle = "rgba(" + c + ",.85)";
         g.fillText(s, x + 7, Math.min(py + 18, bottom - 6));
-        if (i === CHECK) {
-          point(g, x, py, c);
-        } else {
-          g.fillStyle = "rgba(" + c + ",1)";
-          g.beginPath();
-          g.arc(x, py, 2, 0, 2 * Math.PI);
-          g.fill();
-        }
+        mark(g, x, py, i, c);
       });
+    };
+    const down = (g, w, h, c) => {
+      // The same curve turned a quarter: the work is the line on the right,
+      // the other asymptote sits above the canvas, and the curve closes on
+      // the right line as it goes down.
+      const right = w - 0.5, top = -0.35 * h;
+      const k = 0.3 * right * h;
+      const x = (y) => right - k / (y - top);
+      g.strokeStyle = "rgba(" + c + ",.6)";
+      line(g, right, 0, right, h);
+      for (const [kk, n, alpha] of [[k, 48, 0.3], [k * 2.6, 24, 0.14]]) {
+        for (let i = 0; i < n; i++) {
+          const t = 0.25 * h * Math.pow(12, (i + 0.5) / n);
+          tangent(g, right, top + 2 * t, right - (2 * kk) / t, top, c, alpha * taper(i, n));
+        }
+      }
+      // Its name runs down the line at the top, where the curve is still far
+      // from it.
+      g.save();
+      g.translate(right - 14, 6);
+      g.rotate(Math.PI / 2);
+      g.fillStyle = "rgba(" + c + ",.7)";
+      g.textAlign = "left";
+      g.fillText("THE WORK, UNDERSTOOD", 0, 0);
+      g.restore();
+      const box = method.getBoundingClientRect();
+      rows.forEach((row, i) => {
+        // Level with the middle of the step's label, with a leader across
+        // to its text.
+        const r = row.querySelector(".label").getBoundingClientRect();
+        const py = Math.round(r.top + r.height / 2 - box.top) + 0.5;
+        const px = x(py);
+        g.strokeStyle = "rgba(" + c + ",.25)";
+        line(g, px + 6, py, w, py);
+        mark(g, px, py, i, c);
+      });
+    };
+    const paint = () => {
+      const { g, w, h, lw } = fit(method);
+      const c = ink();
+      g.clearRect(0, 0, w, h);
+      g.lineWidth = lw;
+      g.font = "500 11px " + mono();
+      (wide.matches ? across : down)(g, w, h, c);
     };
     paint();
     redraws.push(paint);
@@ -648,29 +770,32 @@
     wide.addEventListener("change", paint);
   }
 
-  // Fig. 3: one small figure per state of the record, light on carbon. Tone
-  // comes from how many lines there are: shown is the whole family, claimed
-  // a few of them, told one drawn outline, delegated nothing.
+  // Fig. 3: one small figure per state of the record, in the record's
+  // inverse ink. Tone comes from how many lines there are: shown is the
+  // whole family, claimed a few of them, told one drawn outline, delegated
+  // nothing.
   for (const sw of document.querySelectorAll(".swatch")) {
     const kind = sw.dataset.kind;
     const paint = () => {
       const { g, w, h, lw } = fit(sw);
+      const c = inverseInk();
       const ox = 22, oy = h - 16, unit = Math.min(w - ox, oy) * 0.36;
       g.clearRect(0, 0, w, h);
       g.lineWidth = lw;
-      g.strokeStyle = "rgba(" + LIGHT + ",.5)";
+      g.strokeStyle = "rgba(" + c + ",.5)";
       g.beginPath();
       g.moveTo(0, oy); g.lineTo(w, oy);
       g.moveTo(ox, 0); g.lineTo(ox, h);
       g.stroke();
       const n = { shown: 64, claimed: 9 }[kind] || 0;
-      g.strokeStyle = "rgba(" + LIGHT + "," + (kind === "shown" ? 0.3 : 0.38) + ")";
       for (let i = 0; i < n; i++) {
-        const t = Math.exp(-2 + (4 * (i + 0.5)) / n);
-        line(g, ox + 2 * t * unit, oy, ox, oy - (2 / t) * unit);
+        const rest = -2 + (4 * (i + 0.5)) / n;
+        const t = Math.exp(rest);
+        const taper = Math.min(1, (2 - Math.abs(rest)) / 0.8);
+        tangent(g, ox + 2 * t * unit, oy, ox, oy - (2 / t) * unit, c, (kind === "shown" ? 0.55 : 0.7) * taper);
       }
       if (kind === "told") {
-        g.strokeStyle = "rgba(" + LIGHT + ",.75)";
+        g.strokeStyle = "rgba(" + c + ",.75)";
         g.beginPath();
         for (let i = 0; i <= 80; i++) {
           const t = Math.exp(-2 + (4 * i) / 80);
@@ -681,10 +806,48 @@
       }
     };
     paint();
+    redraws.push(paint);
     new ResizeObserver(paint).observe(sw);
   }
 
   night.addEventListener("change", () => redraws.forEach((f) => f()));
+
+  // The newest release, from the manifest the app itself updates from: its
+  // version, when it was published, and the headline of each change. If
+  // it can't be read, the strip stays hidden.
+  const latest = document.querySelector(".latest");
+  if (latest && window.fetch) {
+    window.fetch("/releases/latest.json").then((r) => {
+      if (!r.ok) throw new Error(r.status);
+      const at = new Date(r.headers.get("last-modified") || "");
+      return r.json().then((m) => ({ m, at }));
+    }).then(({ m, at }) => {
+      if (!m || typeof m.version !== "string" || typeof m.notes !== "string") return;
+      const heads = [...m.notes.matchAll(/^- \*\*(.+?)\*\*/gm)].map((x) => x[1]).slice(0, 3);
+      if (!heads.length) return;
+      document.getElementById("latest-version").textContent = m.version;
+      if (!isNaN(at)) {
+        document.getElementById("latest-date").textContent = " · " + at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+      }
+      const list = document.getElementById("latest-notes");
+      for (const head of heads) {
+        const li = document.createElement("li");
+        // `code` in a headline stays code; everything else is plain text.
+        head.split("`").forEach((part, i) => {
+          if (!part) return;
+          if (i % 2) {
+            const code = document.createElement("code");
+            code.textContent = part;
+            li.appendChild(code);
+          } else {
+            li.appendChild(document.createTextNode(part));
+          }
+        });
+        list.appendChild(li);
+      }
+      latest.hidden = false;
+    }).catch(() => {});
+  }
 
   // The setup command follows the harness you pick. Without the script the
   // picker stays hidden and the note lists every name.
@@ -708,12 +871,33 @@
     }
   }
 
+  // The recordings: a play button of the page's own in place of the
+  // browser's controls over the poster. Without the script the controls
+  // stay.
+  for (const player of document.querySelectorAll(".player")) {
+    const video = player.querySelector("video");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "play";
+    b.textContent = "Play";
+    b.setAttribute("aria-label", "Play " + video.getAttribute("aria-label"));
+    video.controls = false;
+    b.addEventListener("click", () => {
+      video.controls = true;
+      b.remove();
+      const p = video.play();
+      if (p && p.catch) p.catch(() => {});
+      video.focus();
+    });
+    player.appendChild(b);
+  }
+
   // Copy buttons, only where the clipboard can be written. Each sits beside
   // its command, not in it, so selecting the command by hand doesn't pick up
   // the button's text.
-  const status = document.querySelector(".install [role=status]");
+  const status = document.querySelector("[role=status]");
   if (navigator.clipboard && window.isSecureContext) {
-    for (const pre of document.querySelectorAll(".install pre, .cmd pre")) {
+    for (const pre of document.querySelectorAll(".cmdrow pre")) {
       const row = pre.parentNode;
       const named = row.querySelector(".label");
       const what = named ? named.textContent + " command" : "setup command";

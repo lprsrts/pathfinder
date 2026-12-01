@@ -91,11 +91,34 @@ fn the_install_commands_wrap_instead_of_scrolling() {
     // shell, and a scrolling box is a keyboard stop of its own (axe:
     // scrollable-region-focusable).
     let html = fs::read_to_string(root().join("public/index.html")).unwrap();
-    let pre = css_rule(&html, ".install pre");
-    assert!(!pre.contains("overflow"), "{pre}");
-    let code = css_rule(&html, ".install code");
-    assert!(code.contains("white-space: pre-wrap"), "{code}");
-    assert!(code.contains("overflow-wrap: anywhere"), "{code}");
+    for rows in [".install", ".cmdrow"] {
+        let pre = css_rule(&html, &format!("{rows} pre"));
+        assert!(!pre.contains("overflow"), "{pre}");
+        let code = css_rule(&html, &format!("{rows} code"));
+        assert!(code.contains("white-space: pre-wrap"), "{code}");
+        assert!(code.contains("overflow-wrap: anywhere"), "{code}");
+    }
+}
+
+#[test]
+fn the_privacy_notice_and_sign_in_keep_the_home_pages_column() {
+    // The bar and the content sit in the same column on every page, so the
+    // mark doesn't jump when you go from one to another.
+    let home = fs::read_to_string(root().join("public/index.html")).unwrap();
+    let privacy = fs::read_to_string(root().join("public/privacy/index.html")).unwrap();
+    let sign_in = fs::read_to_string(root().join("src/api.rs")).unwrap();
+    let column = ".wrap { max-width: 78rem; margin: 0 auto; padding: 0 var(--pad); }";
+    let pad = "--pad: clamp(1.1rem, 4vw, 3rem);";
+    for (page, html) in [("home", &home), ("privacy", &privacy)] {
+        assert!(html.contains(column) && html.contains(pad), "{page}");
+        assert!(html.contains("<header class=\"bar\">"), "{page}");
+    }
+    let doubled = column.replace('{', "{{").replace('}', "}}");
+    assert!(
+        sign_in.contains(&doubled) && sign_in.contains(pad),
+        "sign-in"
+    );
+    assert!(sign_in.contains("<header class=\"bar\">"), "sign-in");
 }
 
 #[test]

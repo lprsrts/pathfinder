@@ -962,36 +962,69 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
 <link rel="apple-touch-icon" href="/icon-180.png">
 <title>{title} · Pathfinder</title>
 <style>
+  /* The website's paper, ink, grain, bar and grid (public/index.html). */
   :root {{ color-scheme: light dark; --paper: #f2efe7; --ink: #141311; --ink-2: rgba(20, 19, 17, .7); --rule: rgba(20, 19, 17, .2);
-    --serif: "Iowan Old Style", "Noto Serif Display", "Sitka Display", "Palatino Linotype", Palatino, Georgia, serif;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2); }} }}
+    --serif: "Iowan Old Style", "Noto Serif Display", "Sitka Display", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --pad: clamp(1.1rem, 4vw, 3rem);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .07 0 0 0 0 .06 0 0 0 .3 -.11'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='.15'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='.15'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V17.5H18' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' stroke-opacity='0.5' fill='none'%3E%3Cpath d='M2.7 17.5L0.5 -31.9'/%3E%3Cpath d='M3.4 17.5L0.5 -19.7'/%3E%3Cpath d='M4.4 17.5L0.5 -10.5'/%3E%3Cpath d='M5.6 17.5L0.5 -3.6'/%3E%3Cpath d='M7.3 17.5L0.5 1.6'/%3E%3Cpath d='M9.5 17.5L0.5 5.5'/%3E%3Cpath d='M12.5 17.5L0.5 8.5'/%3E%3Cpath d='M16.4 17.5L0.5 10.7'/%3E%3Cpath d='M21.6 17.5L0.5 12.4'/%3E%3Cpath d='M28.5 17.5L0.5 13.6'/%3E%3Cpath d='M37.7 17.5L0.5 14.6'/%3E%3Cpath d='M49.9 17.5L0.5 15.3'/%3E%3C/g%3E%3C/svg%3E"); }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .9 0 0 0 0 .86 0 0 0 .22 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }} }}
+  * {{ box-sizing: border-box; }}
   html {{ background: var(--paper); }}
-  body {{ margin: 0; color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }}
-  header {{ border-bottom: 1px solid var(--rule); }}
-  header a {{ display: block; max-width: 36rem; margin: 0 auto; padding: 1rem clamp(1.1rem, 4vw, 2rem) .9rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }}
-  main {{ max-width: 36rem; margin: 0 auto; padding: clamp(2.5rem, 8vw, 4.5rem) clamp(1.1rem, 4vw, 2rem) 4rem; }}
-  h1 {{ font: 300 clamp(2.2rem, 7vw, 3rem)/1.05 var(--serif); letter-spacing: -.012em; margin: 0 0 1.4rem; }}
+  body {{ margin: 0; color: var(--ink); background: var(--grain); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }}
   a {{ color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }}
+  a:hover {{ text-decoration-thickness: 2px; }}
   :focus-visible {{ outline: 1px solid currentColor; outline-offset: 3px; }}
+  code {{ font: .86em var(--mono); overflow-wrap: anywhere; }}
+  .wrap {{ max-width: 78rem; margin: 0 auto; padding: 0 var(--pad); }}
+  .label {{ font: 500 .72rem/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }}
+  .glyph {{ display: inline-block; flex: none; background: currentColor; -webkit-mask: var(--mark) no-repeat; mask: var(--mark) no-repeat; }}
+  .bar {{ border-bottom: 1px solid var(--rule); }}
+  .bar .wrap {{ display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: .9rem; }}
+  .mark {{ display: inline-flex; align-items: flex-end; gap: .5rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }}
+  .mark .glyph {{ width: 18px; height: 18px; margin-bottom: .12em; }}
+  .bar nav {{ display: flex; gap: 1.4rem; }}
+  .bar nav a {{ text-decoration: none; }}
+  .head {{ display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; padding-top: clamp(2.5rem, 7vw, 5rem); padding-bottom: 4rem; }}
+  .side {{ grid-column: 1 / span 3; padding-top: .7rem; }}
+  .side svg {{ display: block; width: 100%; max-width: 15rem; height: auto; margin-top: 1rem; color: var(--ink); }}
+  .body {{ grid-column: 4 / span 6; min-width: 0; }}
+  h1 {{ font: 300 clamp(2.3rem, 5vw, 3.4rem)/1.05 var(--serif); letter-spacing: -.012em; margin: 0 0 1.4rem; }}
+  p {{ margin: 0 0 1rem; }}
   .meta {{ font-size: .92rem; color: var(--ink-2); }}
   /* The code to compare is the one thing on the page that matters: a
      hairline frame and the signal point beside it. */
   .code {{ font: 400 clamp(1.8rem, 8vw, 2.6rem)/1.2 var(--mono); letter-spacing: .12em; margin: .6rem 0 1.2rem; padding: .9rem 1rem; border: 1px solid var(--ink); display: flex; align-items: center; gap: 1rem; overflow-wrap: anywhere; }}
   .code::before {{ content: ""; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: #f2b51d; box-shadow: 0 0 0 1px var(--ink); }}
   table {{ border-collapse: collapse; width: 100%; margin: 1.2rem 0; border-top: 1px solid var(--rule); }}
-  td {{ padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--rule); }}
-  td:last-child {{ text-align: right; font: 500 .78rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }}
-  code {{ font: .86em var(--mono); overflow-wrap: anywhere; }}
-  button {{ font: 500 .8rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--paper); background: var(--ink); border: 1px solid var(--ink); border-radius: 0; padding: 1rem 1.2rem; margin-top: 1rem; cursor: pointer; width: 100%; }}
-  button:hover {{ background: transparent; color: var(--ink); }}
-  footer {{ border-top: 1px solid var(--rule); margin-top: 2.5rem; padding-top: 1rem; font: 500 .72rem/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }}
+  td {{ padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--rule); vertical-align: baseline; }}
+  td:last-child {{ text-align: right; font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; }}
+  /* A hairline frame, like the home page's copy buttons, at full width. */
+  button {{ display: flex; justify-content: space-between; align-items: center; width: 100%; font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink); background: transparent; border: 1px solid var(--ink); border-radius: 0; padding: 1.05rem 1.1rem; margin-top: 1rem; cursor: pointer; }}
+  button::after {{ content: "→"; font-size: 1rem; letter-spacing: 0; }}
+  button:hover {{ background: rgba(127, 127, 127, .12); }}
+  footer {{ border-top: 1px solid var(--rule); padding: 1.6rem 0 2.4rem; }}
+  footer .wrap {{ display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }}
+  footer nav {{ display: flex; gap: 1.2rem; flex-wrap: wrap; }}
+  @media (max-width: 60rem) {{
+    .side, .body {{ grid-column: 1 / -1; }}
+    .side {{ display: flex; justify-content: space-between; align-items: flex-start; padding: 0 0 1.5rem; }}
+    .side svg {{ width: 6rem; margin: 0; }}
+  }}
+  @media (max-width: 38rem) {{ body {{ font-size: 16px; }} }}
 </style></head>
-<body><header><a href="/">Pathfinder</a></header>
-<main><h1>{title}</h1>
+<body><header class="bar"><div class="wrap"><a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>Pathfinder</a>
+<nav class="label" aria-label="Site"><a href="/#setup">Start</a><a href="/#data">Data</a><a href="{source}">Source</a></nav></div></header>
+<main class="wrap head"><div class="side"><p class="label">Beta sign-in</p>
+<svg aria-hidden="true" width="240" height="180" viewBox="0 0 240 180"><defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".15"/><stop offset=".5" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity=".15"/></linearGradient></defs><path d="M0.5 0V179.5H240" fill="none" stroke="currentColor" stroke-opacity=".6"/><g stroke="url(#f)" stroke-opacity=".32" fill="none"><path d="M25 179.5L0.5 -196.4"/><path d="M26.8 179.5L0.5 -171"/><path d="M28.7 179.5L0.5 -147.3"/><path d="M30.7 179.5L0.5 -125.2"/><path d="M32.9 179.5L0.5 -104.6"/><path d="M35.3 179.5L0.5 -85.4"/><path d="M37.8 179.5L0.5 -67.5"/><path d="M40.5 179.5L0.5 -50.8"/><path d="M43.4 179.5L0.5 -35.2"/><path d="M46.5 179.5L0.5 -20.7"/><path d="M49.9 179.5L0.5 -7.2"/><path d="M53.5 179.5L0.5 5.4"/><path d="M57.3 179.5L0.5 17.2"/><path d="M61.4 179.5L0.5 28.2"/><path d="M65.8 179.5L0.5 38.4"/><path d="M70.6 179.5L0.5 48"/><path d="M75.6 179.5L0.5 56.8"/><path d="M81.1 179.5L0.5 65.1"/><path d="M86.9 179.5L0.5 72.9"/><path d="M93.2 179.5L0.5 80.1"/><path d="M99.9 179.5L0.5 86.8"/><path d="M107.1 179.5L0.5 93.1"/><path d="M114.9 179.5L0.5 98.9"/><path d="M123.2 179.5L0.5 104.4"/><path d="M132 179.5L0.5 109.4"/><path d="M141.6 179.5L0.5 114.2"/><path d="M151.8 179.5L0.5 118.6"/><path d="M162.8 179.5L0.5 122.7"/><path d="M174.6 179.5L0.5 126.5"/><path d="M187.2 179.5L0.5 130.1"/><path d="M200.7 179.5L0.5 133.5"/><path d="M215.2 179.5L0.5 136.6"/><path d="M230.8 179.5L0.5 139.5"/><path d="M247.5 179.5L0.5 142.2"/><path d="M265.4 179.5L0.5 144.7"/><path d="M284.6 179.5L0.5 147.1"/><path d="M305.2 179.5L0.5 149.3"/><path d="M327.3 179.5L0.5 151.3"/><path d="M351 179.5L0.5 153.2"/><path d="M376.4 179.5L0.5 155"/></g></svg></div>
+<div class="body"><h1>{title}</h1>
 {body}
-<footer><a href="/privacy/">Privacy</a> · <a href="{source}">Source</a></footer>
-</main></body></html>"#,
+</div></main>
+<footer><div class="wrap"><span class="label">Built by Alper Sarıtaş</span><nav class="label" aria-label="Links"><a href="/privacy/">Privacy</a><a href="{source}">Source</a></nav></div></footer>
+</body></html>"#,
         title = esc(title),
         source = env!("CARGO_PKG_REPOSITORY"),
     );
