@@ -75,6 +75,29 @@ fn the_home_page_names_both_installers_and_they_are_published() {
     }
 }
 
+/// The page's top-level CSS rule for `selector`, like `.install code { ... }`.
+/// Rules inside media queries are indented further, so they don't match.
+fn css_rule<'a>(html: &'a str, selector: &str) -> &'a str {
+    let start = html
+        .find(&format!("\n  {selector} {{"))
+        .unwrap_or_else(|| panic!("no rule for {selector}"));
+    let rest = &html[start..];
+    &rest[..rest.find('}').unwrap()]
+}
+
+#[test]
+fn the_install_commands_wrap_instead_of_scrolling() {
+    // A command cut off at the box's edge hides what gets piped into a
+    // shell, and a scrolling box is a keyboard stop of its own (axe:
+    // scrollable-region-focusable).
+    let html = fs::read_to_string(root().join("public/index.html")).unwrap();
+    let pre = css_rule(&html, ".install pre");
+    assert!(!pre.contains("overflow"), "{pre}");
+    let code = css_rule(&html, ".install code");
+    assert!(code.contains("white-space: pre-wrap"), "{code}");
+    assert!(code.contains("overflow-wrap: anywhere"), "{code}");
+}
+
 #[test]
 fn every_anchor_on_the_home_page_has_its_target() {
     let html = fs::read_to_string(root().join("public/index.html")).unwrap();

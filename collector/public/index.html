@@ -64,8 +64,10 @@
   .install { border-top: 1px solid var(--rule); max-width: 34rem; }
   .install > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem; }
   .install .label { grid-column: 1 / -1; }
-  .install pre { margin: .3rem 0 0; overflow-x: auto; }
-  .install code { font-size: .92rem; white-space: pre; }
+  /* The commands wrap instead of scrolling: you should see all of what you
+     pipe into a shell, and a scrolling box needs its own keyboard stop. */
+  .install pre { margin: .3rem 0 0; }
+  .install code { font-size: .84rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .copy { font: 500 .7rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .45rem .55rem; cursor: pointer; flex: none; }
   .copy:hover { color: var(--ink); border-color: var(--ink); }
@@ -134,6 +136,9 @@
     .dark .cols > div:nth-child(n) { border-bottom-color: var(--light-rule); }
     .cmds div { grid-template-columns: 1fr; gap: .1rem; }
     .fig canvas { aspect-ratio: 1; }
+    .install .label { grid-column: 1; }
+    .install .copy { grid-row: 1; grid-column: 2; }
+    .install pre { grid-column: 1 / -1; }
   }
 </style>
 </head>
