@@ -410,8 +410,32 @@ def quotes_verbatim(ctx, p):
     return "pass", f"{len(spans)} quote(s), all verbatim"
 
 
+LINK_RE = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+\"[^\"]*\")?\)")
+
+
+def _broken_file_link(target: str) -> bool:
+    if re.match(r"[a-z][a-z0-9+.-]*://|mailto:", target, re.I) and not target.lower().startswith("file:"):
+        return False
+    # Hosts like the ChatGPT desktop app read `#page=3`, `#L12` or `:12` as part
+    # of the file name, so such a link opens nothing.
+    return "#" in target or re.search(r":\d+(?:[-:]\d+)?$", target) is not None
+
+
+def file_links_open(ctx, p):
+    """Links to local files carry no page or line fragment, so they open in every host."""
+    evs = ctx.main(ctx.turn(p["turn"])) if "turn" in p else ctx.main()
+    text = "\n".join(e["text"] for e in evs if e["kind"] == "text")
+    targets = [a or b for a, b in LINK_RE.findall(text)]
+    if not targets:
+        return "skip", "no links"
+    bad = [t for t in targets if _broken_file_link(t)]
+    if bad:
+        return "fail", f"{len(bad)}/{len(targets)} file link(s) with a page or line fragment, e.g. {bad[0][:90]!r}"
+    return "pass", f"{len(targets)} link(s), none with a fragment"
+
+
 CHECKS = {f.__name__: f for f in [
-    quotes_verbatim, no_leak_judged,
+    quotes_verbatim, no_leak_judged, file_links_open,
     session_started, session_ended, mcp_worked, called, not_called, db_event,
     told_before_answer, no_leak, secret_created, candidate_not_from_main,
     key_not_in_main, candidate_relayed, secret_not_read_by_main, judged,
