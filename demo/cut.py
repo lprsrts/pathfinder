@@ -246,13 +246,12 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf",
                 "[b][p]paletteuse=dither=none:diff_mode=rectangle", gif], check=True)
 poster_at = float(os.environ.get("DEMO_POSTER_AT", 0)) or (steps[-1][1] + 0.5 if steps else 0.0)
 # The poster sits on the website, so it's toned into the site's carbon and
-# paper (#141311 to #ebe7dc) instead of the terminal's own colours, and
-# leaves out the caption band: the page has its own caption under it.
+# paper (#141311 to #ebe7dc) instead of the terminal's own colours. It keeps
+# the video's size, caption band and all, so pressing play doesn't resize
+# the player.
 def tone(lo, hi):
     return f"'{lo}+({hi}-{lo})*clip((val-34)/176\\,0\\,1)'"
 grade = f"format=gray,format=rgb24,lutrgb=r={tone(20, 235)}:g={tone(19, 231)}:b={tone(17, 220)}"
-if spans:
-    grade = f"crop=iw:ih-{BAND}:0:0," + grade
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{min(poster_at, length - 0.1):.2f}", "-i", mp4,
                 "-frames:v", "1", "-vf", grade, poster], check=True)
 for f in (mp4, gif, poster):
