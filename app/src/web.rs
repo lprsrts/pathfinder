@@ -11,10 +11,10 @@ use crate::sources::{self, HEADING, WebResult};
 
 /// The auth file / keychain entry for Brave Search.
 pub const BRAVE_KEY: &str = "brave-api-key";
-const BRAVE_ENV: &str = "BRAVE_API_KEY";
+pub const BRAVE_ENV: &str = "BRAVE_API_KEY";
 /// OpenAlex works without a key, within a small daily allowance.
 pub const OPENALEX_KEY: &str = "openalex-api-key";
-const OPENALEX_ENV: &str = "OPENALEX_API_KEY";
+pub const OPENALEX_ENV: &str = "OPENALEX_API_KEY";
 
 /// Results asked of each service.
 const PER_SERVICE: usize = 4;
