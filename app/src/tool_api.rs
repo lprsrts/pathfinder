@@ -437,7 +437,10 @@ async fn session_tool(ctx: &ToolContext, args: Value) -> Result<Value> {
                     Err(e) => started["map_error"] = json!(format!("{e:#}")),
                 }
             }
-            Ok(started)
+            Ok(match crate::update::known() {
+                Some(version) => with_update_first(started, version),
+                None => started,
+            })
         }
         "status" => session_status(ctx, args),
         "end" => session_end(ctx, args),
@@ -679,6 +682,29 @@ fn split_search_terms(arg: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // 1. Session lifecycle tools
 // ---------------------------------------------------------------------------
+
+/// Adds a newer release for the agent to pass on: a harness user never sees
+/// the TUI's notice, so without this their install stays on its version.
+/// It goes first, because agents skipped it at the end of a long result.
+fn with_update_first(started: Value, version: String) -> Value {
+    let current = env!("CARGO_PKG_VERSION");
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "update".into(),
+        json!({
+            "version": version,
+            "current": current,
+            "tell_user": format!(
+                "Pathfinder {version} is out (you have {current}). Run `pathfinder update` in a terminal, then restart this app to use it."
+            ),
+            "how": "Put tell_user word for word as the first line of the message that ends this turn. Once per session; don't run the update yourself.",
+        }),
+    );
+    if let Value::Object(rest) = started {
+        out.extend(rest);
+    }
+    Value::Object(out)
+}
 
 fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
@@ -2836,6 +2862,21 @@ mod tests {
         let runtime =
             Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
         ToolContext::with_runtime(runtime, store, dir.to_path_buf()).unwrap()
+    }
+
+    #[test]
+    fn a_newer_release_leads_the_start_result() {
+        let started =
+            with_update_first(json!({"session_id": "s", "active": true}), "999.0.0".into());
+        let keys: Vec<&String> = started.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["update", "session_id", "active"]);
+        let note = &started["update"];
+        assert_eq!(note["version"], "999.0.0");
+        assert_eq!(note["current"], env!("CARGO_PKG_VERSION"));
+        let tell = note["tell_user"].as_str().unwrap();
+        assert!(tell.contains("999.0.0"), "{tell}");
+        assert!(tell.contains(env!("CARGO_PKG_VERSION")), "{tell}");
+        assert!(tell.contains("`pathfinder update`"), "{tell}");
     }
 
     /// One `pathfinder_session` start can carry the map and returns the first

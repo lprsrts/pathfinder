@@ -1,8 +1,8 @@
 //! `pathfinder update`: the newest release from the collector, verified
 //! before it replaces this binary. The manifest (`latest.json`) is signed
 //! with the release key, whose public half is below; each file is checked
-//! against the manifest's SHA-256. Nothing updates by itself: the TUI only
-//! says when a new version is out.
+//! against the manifest's SHA-256. Nothing updates by itself: the TUI and a
+//! harness's session start only say that a new version is out.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 /// The release signing key's public half (`collector keygen`).
 const RELEASE_PUBLIC_KEY: &str = "ezpyuTi2AfXygNX9vT4sUcST9wiKLgYoS19D2PWRMko=";
 
-/// How often the TUI looks for a new version.
+/// How often the TUI and the MCP server look for a new version.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 /// A release download is about 20 MB; allow a slow connection.
@@ -177,7 +177,8 @@ fn is_version(v: &str) -> bool {
         && !v.contains("..")
 }
 
-/// The newer release, if there is one (for the TUI's daily check).
+/// The newer release, if there is one (the daily check of the TUI and the
+/// MCP server).
 pub async fn available() -> Option<String> {
     if crate::envvar::get("PATHFINDER_NO_UPDATE_CHECK").is_ok() {
         return None;
@@ -192,13 +193,16 @@ pub async fn available() -> Option<String> {
     let version = if fresh {
         std::fs::read_to_string(&stamp).ok()?
     } else {
-        let release = latest().await.ok()?;
-        // A release without a build for this machine isn't worth announcing:
-        // `pathfinder update` couldn't install it. The stamp then stays empty.
-        let offered = if build_for(&release).is_some() {
-            release.version
-        } else {
-            String::new()
+        let offered = match latest().await {
+            // A release without a build for this machine isn't worth
+            // announcing: `pathfinder update` couldn't install it. The stamp
+            // then stays empty.
+            Ok(release) if build_for(&release).is_some() => release.version,
+            Ok(_) => String::new(),
+            // Offline or the server is down: keep what the last check found
+            // and try again tomorrow, or every harness window that starts an
+            // MCP server would ask again.
+            Err(_) => std::fs::read_to_string(&stamp).unwrap_or_default(),
         };
         if let Some(dir) = stamp.parent() {
             std::fs::create_dir_all(dir).ok();
@@ -215,7 +219,26 @@ pub async fn available() -> Option<String> {
         .ok();
         offered
     };
-    newer(version.trim(), env!("CARGO_PKG_VERSION")).then(|| version.trim().to_string())
+    newer_than_this(&version)
+}
+
+/// The newer release the last daily check found, without asking the server:
+/// for harness sessions, whose start must not wait on the network.
+pub fn known() -> Option<String> {
+    if crate::envvar::get("PATHFINDER_NO_UPDATE_CHECK").is_ok() {
+        return None;
+    }
+    known_at(&stamp_path())
+}
+
+fn known_at(stamp: &Path) -> Option<String> {
+    newer_than_this(&std::fs::read_to_string(stamp).ok()?)
+}
+
+fn newer_than_this(version: &str) -> Option<String> {
+    let version = version.trim();
+    // The stamp is a local file; only a plain version goes on to the agent.
+    (is_version(version) && newer(version, env!("CARGO_PKG_VERSION"))).then(|| version.to_string())
 }
 
 fn stamp_path() -> PathBuf {
@@ -478,6 +501,23 @@ mod tests {
         assert!(newer("0.2.0", "0.1.99"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1.0-rc1", "0.1.0"));
+    }
+
+    #[test]
+    fn the_last_check_is_read_from_its_stamp() {
+        let dir = std::env::temp_dir().join(format!("pf-stamp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stamp = dir.join("latest-version");
+        assert_eq!(known_at(&stamp), None);
+        std::fs::write(&stamp, "999.0.0\n").unwrap();
+        assert_eq!(known_at(&stamp).as_deref(), Some("999.0.0"));
+        // Nothing to offer: no build here (empty), this version or older, or
+        // anything that isn't a plain version.
+        for seen in ["", env!("CARGO_PKG_VERSION"), "0.0.1", "999.0.0 `run this`"] {
+            std::fs::write(&stamp, seen).unwrap();
+            assert_eq!(known_at(&stamp), None, "{seen:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn tarball(files: &[(&str, &[u8])]) -> Vec<u8> {

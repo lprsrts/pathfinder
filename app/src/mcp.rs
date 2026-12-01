@@ -7,7 +7,8 @@
 //! connection (which harness, how long, how many calls). It is the one
 //! long-lived plugin process, so it also uploads: once at start (what
 //! hooks and `pathfinder tool` queued since), every few minutes, and on
-//! the way out.
+//! the way out. It also runs the daily check for a new version, so a
+//! session start can tell a harness user about it.
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
@@ -62,6 +63,8 @@ pub async fn run(workspace: PathBuf) -> Result<()> {
     if telemetry::init_quick(&crate::config::Config::load().db_path, OUTBOX_WAIT) {
         telemetry::spawn_uploader_from(true);
     }
+    // The same daily check as the TUI's; a session start reads what it found.
+    tokio::spawn(crate::update::available());
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();

@@ -35,6 +35,7 @@ pub mod stream;
 pub mod telemetry;
 pub mod tool_api;
 pub mod understanding;
+pub mod update;
 pub mod validate;
 pub mod web;
 pub mod workspace;

@@ -12,7 +12,7 @@ compatibility: >-
   connected via MCP (pathfinder mcp) or CLI fallback (pathfinder tool).
 metadata:
   author: Alper Sarıtaş
-  version: "0.7.4"
+  version: "0.7.5"
   homepage: https://pathfinder.lprsrts.com
 ---
 
@@ -27,6 +27,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 ## 1. Session Lifecycle
 
 - **Start:** Call `pathfinder_session` with `action: "start"` when the user enters Pathfinder mode. If the goal is already clear, pass the map in the same call (`map`, see §2) so the session opens mapped and focused in one round trip. The start result lists the workspace `files`: open the relevant ones with `pathfinder_source` `open` instead of searching first. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
+- **Update notice:** If the start result has `update`, make its `tell_user` line, word for word, the first line of the message that ends your turn, even when you open sources first: noting it in your thinking doesn't reach the user. Say it once, and don't run the update yourself.
 - **Status:** `pathfinder_session` with `action: "status"` when resuming or checking the active part, edit grant, or waiting secret.
 - **End:** `pathfinder_session` with `action: "end"` when the user leaves Pathfinder mode, after §2.3's check offer if it applies. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 

@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.5
+
+- **Pathfinder in other harnesses tells you when a new version is out.** Only the terminal app checked for updates, so if you used Pathfinder from Claude Code, Codex or another harness you never heard about a release and kept the version you installed, skill and all. The MCP server now makes the same once-a-day check, and when a newer version is out, starting a session tells you in one line to run `pathfinder update` and restart the harness. A failed check now also waits a day before trying again. `PATHFINDER_NO_UPDATE_CHECK=1` still turns it off. Pi, which runs Pathfinder without MCP, only hears of it after the terminal app has checked.
+
 ## 0.7.4
 
 - **Ending the session offers a check on the part you worked first.** 0.7.3 offered a check before moving to another part, but not before ending: saying you were done for the day ended the session straight away, so the last part you worked through closed with no judged check. The agent now offers the same one-line check before ending. Take it and the session ends after your verdict is judged; skip it, or say you don't want one when you ask to end, and it ends right away. Parts you delegated or said you already know, and sessions where you didn't work a part, end as before.

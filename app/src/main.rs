@@ -4,7 +4,6 @@ mod cli;
 mod prompt;
 mod serve;
 mod tui;
-mod update;
 
 use std::env;
 use std::sync::Arc;
