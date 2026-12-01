@@ -88,7 +88,7 @@ demo/say.sh --hold 5 "/quit"
 demo/say.sh --hold 2 "python3 fusion_check.py"                       # 27
 demo/say.sh --hold 6 --end
 # the mp4 (152 s), gif (2.8 MB) and poster in one cut:
-DEMO_DROP="11-12,19,25" DEMO_TYPE_SPEED=3 DEMO_NAME=pathfinder-demo-research \
+DEMO_DROP="11-12,19,25" DEMO_TYPE_SPEED=3 DEMO_NAME=pathfinder-demo-research DEMO_POSTER_AT=49 \
   DEMO_CAPTIONS=demo/research-captions.txt DEMO_GIF_FPS=2 DEMO_GIF_WIDTH=640 DEMO_GIF_COLORS=10 \
   demo/cut.py collector/public
 ```

@@ -65,9 +65,22 @@ fn every_file_the_home_page_links_to_is_published() {
 
 #[test]
 fn the_home_page_names_both_installers_and_they_are_published() {
-    let html = fs::read_to_string(root().join("public/index.html")).unwrap();
-    assert!(html.contains("curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh"));
-    assert!(html.contains("irm https://pathfinder.lprsrts.com/install.ps1 | iex"));
+    // The pipe is wrapped in a span that keeps it on one line; what you copy
+    // or select is the command's text, without the tags.
+    let html = fs::read_to_string(root().join("public/index.html"))
+        .unwrap()
+        .replace("<span class=\"pipe\">", "")
+        .replace("</span></code>", "</code>");
+    for command in [
+        "curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh",
+        "irm https://pathfinder.lprsrts.com/install.ps1 | iex",
+    ] {
+        assert_eq!(
+            html.matches(&format!("<code>{command}</code>")).count(),
+            2,
+            "{command}"
+        );
+    }
     let published = published();
     for file in ["install.sh", "install.ps1"] {
         assert!(published.iter().any(|f| f == file), "{file}");
@@ -90,14 +103,22 @@ fn the_install_commands_wrap_instead_of_scrolling() {
     // A command cut off at the box's edge hides what gets piped into a
     // shell, and a scrolling box is a keyboard stop of its own (axe:
     // scrollable-region-focusable).
+    // They break at spaces, and split a word only when it can't fit on a
+    // line of its own: "anywhere" cut the address mid-word on phones.
     let html = fs::read_to_string(root().join("public/index.html")).unwrap();
-    for rows in [".install", ".cmdrow"] {
-        let pre = css_rule(&html, &format!("{rows} pre"));
-        assert!(!pre.contains("overflow"), "{pre}");
-        let code = css_rule(&html, &format!("{rows} code"));
-        assert!(code.contains("white-space: pre-wrap"), "{code}");
-        assert!(code.contains("overflow-wrap: anywhere"), "{code}");
-    }
+    let pre = css_rule(&html, ".cmdrow pre");
+    assert!(!pre.contains("overflow"), "{pre}");
+    let code = css_rule(&html, ".cmdrow code");
+    assert!(code.contains("white-space: pre-wrap"), "{code}");
+    assert!(code.contains("overflow-wrap: break-word"), "{code}");
+    assert!(!html.contains("overflow-wrap: anywhere"));
+    // Every command on the page sits in a .cmdrow, so this rule is theirs.
+    let commands = html.matches("<pre><code").count();
+    let in_rows = html
+        .matches("class=\"cmdrow\"><span class=\"label\">")
+        .count()
+        + html.matches("class=\"cmdrow\"><pre>").count();
+    assert_eq!(commands, in_rows);
 }
 
 #[test]

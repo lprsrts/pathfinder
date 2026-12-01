@@ -1,6 +1,7 @@
 // Runs the home page's script (public/index.html) against a fake DOM and
 // canvas: the figures get drawn, the hero's lines arrive, settle and the
-// animation stops by itself, a pointer moves them and they rest again,
+// animation stops by itself (below the first screen it is drawn at rest
+// and arrives once scrolled to), a pointer moves them and they rest again,
 // nothing animates off screen or with reduced motion, the figures follow
 // the colour scheme, Fig. 2 puts each step level with its text when the
 // columns stack, the newest release shows from the manifest (and nothing
@@ -76,8 +77,8 @@ const MANIFEST = {
   notes: "- **`pathfinder update` shows every release you skipped.** Detail.\n- **Links open in the ChatGPT app.** More.\n- **A new website.** Yet more.\n- **A fourth change.** Not shown.",
 };
 
-function page({ reduce = false, dark = false, clipboard = false, narrow = false, manifest = MANIFEST } = {}) {
-  const hero = element(600, 620), method = element(narrow ? 120 : 900, narrow ? 900 : 240);
+function page({ reduce = false, dark = false, clipboard = false, narrow = false, manifest = MANIFEST, heroTop = 0 } = {}) {
+  const hero = element(600, 620, { getBoundingClientRect: () => ({ left: 0, top: heroTop, width: 600, height: 620 }) }), method = element(narrow ? 120 : 900, narrow ? 900 : 240);
   const swatches = ["shown", "claimed", "told", "delegated"].map((k) => element(200, 144, { dataset: { kind: k } }));
   const text = (t) => ({ textContent: t });
   // The five steps of Fig. 2, each with a label whose middle is 40px below
@@ -109,7 +110,9 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
   const played = [];
   const video = element(0, 0, { controls: true, focus() {}, play() { played.push(this); return Promise.resolve(); } });
   video.attrs["aria-label"] = "Everyday task, a recorded session";
-  const player = element(0, 0, { querySelector: (q) => (q === "video" ? video : null) });
+  video.attrs["data-length"] = "1:44";
+  const what = element(0, 0);
+  const player = element(0, 0, { querySelector: (q) => ({ video, ".what": what })[q] || null });
   const frames = new Map();
   let nextFrame = 1, now = 1000;
   const query = (matches) => ({ matches, listeners: [], addEventListener(t, f) { this.listeners.push(f); } });
@@ -120,6 +123,8 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
   const queries = { "(prefers-reduced-motion: reduce)": motion, "(prefers-color-scheme: dark)": scheme, "(min-width: 60.01rem)": wide };
   const window = {
     devicePixelRatio: 2,
+    innerHeight: 800,
+    scrollY: 0,
     isSecureContext: true,
     matchMedia: (q) => queries[q] || check(false, "unknown query " + q),
     getComputedStyle: () => ({ getPropertyValue: () => "monospace" }),
@@ -140,7 +145,7 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
     ".swatch": swatches,
     ".cmdrow pre": rows.map((r) => r.pre),
     ".method > div": steps,
-    ".player": [player],
+    ".demos figure": [player],
   };
   const document = {
     body: {},
@@ -159,7 +164,7 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
 
   return {
     hero, method, swatches, rows, radios, picker, setupCmd, setupNote, status, motion, scheme, wide, copied, frames,
-    latest, byId, fetched, video, player, played,
+    latest, byId, fetched, video, player, played, what, window,
     // Runs frames until none is asked for; returns how many ran.
     pump(limit = 2000) {
       let n = 0;
@@ -303,6 +308,27 @@ p.seen(true);
 check(p.frames.size === 1, "coming back resumes");
 p.pump();
 
+// Below the first screen, the figure is drawn at rest; coming into view
+// without a scroll (a whole-page capture) leaves it so, and scrolling to
+// it makes the lines arrive and settle.
+const below = page({ heroTop: 900 });
+check(below.hero.g.draws.length === 1 && same(below.hero.g.draws[0], rest, 1e-9), "drawn at rest below the first screen");
+check(below.frames.size === 0, "no frames before it is seen");
+below.seen(true);
+below.pump();
+check(same(latestDraw(below.hero), rest, 1e-9), "seen without a scroll, it stays at rest");
+below.seen(false);
+below.window.scrollY = 700;
+below.seen(true);
+check(below.frames.size === 1, "scrolling to it starts the arrival");
+below.run(1);
+check(lines(latestDraw(below.hero)).length < 124, "the lines arrive once scrolled to");
+below.pump();
+check(same(latestDraw(below.hero), rest, 0.5), "and settle at rest");
+below.seen(false);
+below.seen(true);
+check(below.pump() <= 1 && lines(latestDraw(below.hero)).length === 124, "it arrives only once");
+
 // Turning on reduced motion mid-way puts every line at rest right away.
 const q = page();
 q.run(3);
@@ -328,11 +354,14 @@ p.radios[1].checked = true;
 p.radios[1].listeners.change();
 check(p.setupCmd.textContent === "pathfinder setup claude" && /hooks/.test(p.setupNote.textContent), "back to the general note");
 
-// The recordings: the browser's controls give way to a play button, named
-// for its recording; pressing it brings the controls back and plays.
+// The recordings: the browser's controls give way to a play button in the
+// caption, not over the video, named for its recording and with its length;
+// pressing it brings the controls back and plays.
 check(p.video.controls === false, "no browser controls over the poster");
-const play = p.player.children[0];
-check(play && play.className === "play" && play.attrs["aria-label"] === "Play Everyday task, a recorded session", "a named play button");
+check(p.player.children.length === 0, "nothing over the video");
+const play = p.what.children[0];
+check(play && play.className === "play" && play.attrs["aria-label"] === "Play 1:44, Everyday task, a recorded session", "a named play button");
+check(play.children[0] && play.children[0].textContent === "1:44", "the button shows the length");
 play.listeners.click();
 check(p.video.controls === true && p.played.length === 1 && play.removed, "pressing play plays, with the controls back");
 
