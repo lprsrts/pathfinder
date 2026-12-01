@@ -62,8 +62,9 @@
   .goal button { display: block; width: 100%; }
   .goal.none { color: var(--fg2); font-style: italic; }
   .ended-tag { font: 500 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg2); border: 1px solid var(--rule-2); padding: 2px 4px; margin-right: 6px; vertical-align: 2px; }
+  /* Two lines in a narrow frame: one cut most goals to three words. */
   @container (max-width: 599px) {
-    .goal.clamp button { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+    .goal.clamp button { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   }
   @container (min-width: 600px) {
     .goal { font-size: 19px; line-height: 1.25; }
@@ -87,10 +88,10 @@
   /* The map strip: every part, laid out by what it builds on. */
   .dag { margin: 2px 0 0; }
   .dag svg { display: block; width: 100%; overflow: visible; }
-  .dag .num { font: 500 9px/1 var(--mono); fill: var(--fg2); }
+  .dag .num { font: 500 10px/1 var(--mono); fill: var(--fg2); }
   .dag .num.hot { fill: var(--fg); font-weight: 700; }
   /* Titles under the nodes, only where a column is wide enough for them. */
-  .dlabels { position: relative; height: 28px; margin: 1px 0 4px; }
+  .dlabels { position: relative; height: 28px; margin: 1px 0 9px; }
   .dlabels[hidden] { display: none; }
   .dlabels span { position: absolute; top: 0; font-size: 11px; line-height: 1.25; color: var(--fg2); text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .dlabels span.on { color: var(--fg); font-weight: 600; }
@@ -121,8 +122,7 @@
   .now h2 { font-size: 15px; line-height: 1.3; font-weight: 600; margin: 4px 0 8px; overflow-wrap: anywhere; }
   .next { margin: 0 0 6px; }
   .next strong { font-weight: 600; }
-  .watch { margin: 0 0 4px; font-size: 12px; color: var(--fg2); display: flex; gap: 7px; align-items: baseline; }
-  .watch svg { flex: none; position: relative; top: 1px; }
+  .watch { margin: 0 0 4px; padding-left: 9px; border-left: 2px solid var(--warn); font-size: 12px; color: var(--fg2); display: flex; }
   .watch button { flex: 1; min-width: 0; }
   .watch .said { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .watch button[aria-expanded="true"] .said { display: block; }
@@ -131,7 +131,8 @@
   /* Log, summary, check (§5) as a stepper. No text ever sits on yellow. */
   .stepper { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; list-style: none; padding: 0; margin: 0 0 9px; font: 500 10.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg2); }
   .stepper li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .stepper li + li::before { content: ""; width: 14px; height: 1px; background: var(--rule-2); margin: 0 7px; }
+  /* The joins trail each step, so a step that wraps starts its line clean. */
+  .stepper li:not(:last-child)::after { content: ""; width: 12px; height: 1px; background: var(--rule-2); margin: 0 6px 0 0; }
   .stepper .d { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--rule-2); display: grid; place-items: center; font: 600 9.5px/1 var(--mono); letter-spacing: 0; flex: none; }
   .stepper .done { color: var(--fg); }
   .stepper .done .d { background: var(--fg); border-color: var(--fg); color: var(--bg); }
@@ -140,7 +141,7 @@
   .stepper .bad { color: var(--warn); }
   .stepper .bad .d { border-color: var(--warn); color: var(--warn); }
   .stepper .skip .d { border-style: dashed; }
-  .stepper .skip .w { text-decoration: line-through; text-decoration-color: var(--rule-2); }
+  .stepper .skipped { font: italic 11px/1 var(--sans); letter-spacing: 0; text-transform: none; margin-left: -2px; }
 
   /* What you've shown: one segment per concept. */
   .know { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--rule); }
@@ -185,6 +186,8 @@
   .row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row.active .title, .row[aria-expanded="true"] .title { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
   .row.aside .title { color: var(--fg2); }
+  .row .pn { flex: none; min-width: 14px; font: 10px/1 var(--mono); color: var(--fg2); }
+  .row.active .pn { color: var(--fg); font-weight: 700; }
   .row .tag { flex: none; font: 10px var(--mono); letter-spacing: .04em; color: var(--fg2); }
   .row .pips { display: flex; gap: 3px; flex: none; }
   .row .chev { flex: none; width: 10px; height: 10px; color: var(--fg2); transition: transform .15s; }
@@ -205,6 +208,9 @@
   .summary-h { display: block; margin-bottom: 4px; }
   .notes-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); }
   .notes-toggle:hover { color: var(--fg); }
+  .notes-box { border-top: 1px solid var(--rule); padding-top: 8px; }
+  .notes-toggle.held { margin: 0; padding-left: 15px; }
+  .notes-toggle.held:hover { color: var(--fg2); }
   .notes-toggle .chev { width: 9px; height: 9px; transition: transform .15s; }
   .notes-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .notes { list-style: none; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 1px solid var(--rule); }
@@ -214,6 +220,7 @@
   .entry.full .txt { display: block; white-space: pre-wrap; color: var(--fg); }
   .entry .src { display: block; font: 10.5px/1.5 var(--mono); color: var(--fg2); overflow-wrap: anywhere; }
   .entry:hover .txt { color: var(--fg); }
+  .entry .who { color: var(--fg); font-weight: 600; }
 
   .clist { list-style: none; margin: 0; padding: 0; }
   .clist li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding: 5px 0; }
@@ -249,6 +256,7 @@
   .lanes .end.first { border-top: 0; }
   .lanes .dl { font: 9.5px/1 var(--mono); letter-spacing: .04em; color: var(--fg2); white-space: nowrap; padding-top: 5px; overflow: visible; }
   .pass { fill: var(--fg); }
+  .rev { fill: none; stroke: var(--fg); stroke-width: 1.5; }
   .fail { stroke: var(--warn); stroke-width: 1.6; fill: none; stroke-linecap: square; }
   .hist { list-style: none; margin: 4px 0 0; padding: 0; }
   .hist li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 0; border-top: 1px solid var(--rule); align-items: baseline; transition: background-color .6s; }
@@ -270,8 +278,9 @@
 
   .empty { padding: 14px 0 4px; display: grid; gap: 10px; justify-items: start; }
   .empty h1, .empty h2 { margin: 0; font: 400 19px/1.3 var(--serif); }
-  .empty p { margin: 0; color: var(--fg2); max-width: 52ch; }
-  .start { display: grid; gap: 14px; width: 100%; max-width: 560px; margin-top: 4px; }
+  /* The intro, the callout and the steps share one measure. */
+  .empty p { margin: 0; color: var(--fg2); max-width: 500px; }
+  .start { display: grid; gap: 14px; width: 100%; max-width: 500px; margin-top: 4px; }
   .empty .say { max-width: none; }
   .say { margin: 0; padding: 10px 12px; border-left: 2px solid var(--signal); background: var(--wash); font: italic 14px/1.45 var(--serif); }
   .say .eyebrow { display: block; font-style: normal; margin-bottom: 4px; }
@@ -407,20 +416,25 @@
     var after = mine.slice(lastFail + 1).filter(function (x) { return x.passed; });
     var review = after.some(function (x) { return x.kind === "review"; });
     if ((c.open_misconceptions || []).length) {
-      return (review ? "Catching the flaw in review didn't clear it. " : after.length ? "A later pass didn't clear it. " : "") +
+      return (review ? "Finding the planted flaw in a review didn't clear it. " : after.length ? "A later pass didn't clear it. " : "") +
         "It stays shaky until you pass a check built on what you thought.";
     }
     if (c.withheld) return null;
-    return (review ? "Catching the flaw in review didn't clear it. " : "") + "It stays shaky until a check on it passes.";
+    return (review ? "Finding the planted flaw in a review didn't clear it. " : "") + "It stays shaky until a check on it passes.";
   }
 
   // Why a concept passed more than once is still only shown: solid takes
   // one of those passes on a worked answer with a flaw in it, caught.
+  // A review that caught the planted flaw (A8) doesn't count toward solid.
   function notSolidWhy(view, c) {
     if (conceptState(c) !== "shown" || c.withheld || (c.open_misconceptions || []).length) return null;
-    var passes = (view.checks || []).filter(function (x) { return x.kind === "check" && x.passed && (x.concepts || []).indexOf(c.id) >= 0; });
+    var mine = (view.checks || []).filter(function (x) { return x.passed && (x.concepts || []).indexOf(c.id) >= 0; });
+    var passes = mine.filter(function (x) { return x.kind === "check"; });
     if (passes.length < 2 || passes.some(function (x) { return x.flawed; })) return null;
-    return "Passed " + (passes.length === 2 ? "twice" : passes.length + " times") + ", each time on a worked answer that was right. It turns solid once you also catch the flaw in one that isn't.";
+    var reviewed = mine.some(function (x) { return x.kind === "review"; });
+    return "Passed " + (passes.length === 2 ? "2 checks" : passes.length + " checks") + ", each on a worked answer that was right" +
+      (reviewed ? ", and you found the planted flaw in a review. A review doesn't count here: solid" : ". Solid") +
+      " takes spotting the mistake in a check's worked answer.";
   }
 
   // The newest check that touched any of the part's concepts.
@@ -463,7 +477,10 @@
   function nextAction(view) {
     var parts = view.parts || [];
     if (view.ended) {
-      return { title: "This session has ended", text: "It stays here as your record. Ask the agent to start a new one to carry on." };
+      // The line under the map already sums up parts and concepts.
+      var nc = (view.checks || []).length;
+      var rec = nc ? ", with " + (nc === 1 ? "its one check" : "all " + nc + " checks") : "";
+      return { title: "This session has ended", text: "It stays here as your record" + rec + ". Ask the agent to start a new one to carry on." };
     }
     if (!parts.length) {
       return { title: "The map comes next", text: "Talk the task through with the agent. It sketches the parts from what you tell it." };
@@ -487,7 +504,7 @@
     var st = stages(view, part);
     if (st.check === "failed") {
       var shaky = (part.concepts || []).filter(function (id) { return conceptState(byId(view.concepts)[id]) === "shaky"; });
-      return { part: part, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "Your last check here missed. Tell the agent what you see differently now; another check follows." };
+      return { part: part, concept: shaky[0] || null, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "You got the last check here wrong. Tell the agent what you see differently now; another check follows." };
     }
     // A passed check can leave a part open: it didn't cover every concept.
     var left = unchecked(view, part);
@@ -576,10 +593,16 @@
     var src = null;
     // Only a file name makes a source line: "notes.md:7-11" does, "section
     // 5.4.1" doesn't (an extension starts with a letter).
+    // Not "i.e." or "e.g." either: the name before the dot is two
+    // characters or more, and a one-letter extension ends the word.
     var m = t.match(/^User (?:read|re-read|reread|opened|looked at) ([^\n]*?)\.\s+/);
-    if (m && /(?:^|[\s(])[\w./-]*\w\.[A-Za-z]\w*(?::|\b)/.test(m[1])) { src = m[1]; t = t.slice(m[0].length); }
-    t = t.replace(/^User:\s*/, "").replace(/^In their words:\s*/i, "");
-    return { src: src, text: t };
+    if (m && /(?:^|[\s(/])[\w./-]*[\w-]{2}\.(?:[A-Za-z]\w+|[A-Za-z](?![\w.]))/.test(m[1])) { src = m[1]; t = t.slice(m[0].length); }
+    // "User: ..." and "In their words: ..." are your own words, so they
+    // show as what you said rather than as the agent's claim.
+    var said = /^(?:User:|In their words:)\s*/i.test(t);
+    t = t.replace(/^(?:User:|In their words:)\s*/i, "");
+    if (said) t = t.charAt(0).toUpperCase() + t.slice(1);
+    return { src: src, text: t, said: said };
   }
 
   function relTime(at, now) {
@@ -598,7 +621,7 @@
   }
 
   function verdictWord(c) {
-    if (c.kind === "review") return c.passed ? "Caught the planted flaw" : "Missed the planted flaw";
+    if (c.kind === "review") return c.passed ? "Review: found the planted flaw" : "Review: missed the planted flaw";
     if (c.passed && c.flawed) return "Right, caught the flaw";
     return c.passed ? "Right" : "Wrong";
   }
@@ -657,9 +680,10 @@
   }
 
   // A pass is a dot; a pass where you caught the flaw in a wrong worked
-  // answer is a diamond (the kind solid needs; a ring read as a part in
-  // review); a miss is a cross.
+  // answer is a diamond (the kind solid needs); a review that found the
+  // planted flaw is a ring, since it counts for less; a miss is a cross.
   function checkGlyph(c, x, y, r) {
+    if (c.kind === "review" && c.passed) return s("circle", { class: "rev", cx: x, cy: y, r: r - 0.5 });
     if (c.passed && c.flawed) {
       var d = r + 1.2;
       return s("path", { class: "pass", d: "M" + x + " " + (y - d) + "L" + (x + d) + " " + y + "L" + x + " " + (y + d) + "L" + (x - d) + " " + y + "Z" });
@@ -783,9 +807,10 @@
         item(nodeIcon("delegated"), "Handed off", "without understanding")
       ])]),
       h("div", null, [h("h2", { class: "eyebrow" }, "Checks"), h("ul", null, [
-        item(checkIcon({ passed: true }), "Right", "or a planted flaw caught in review"),
-        item(checkIcon({ passed: true, flawed: true }), "Right, caught the flaw", "the worked answer was wrong and you said where"),
-        item(checkIcon({ passed: false }), "Wrong", "or a planted flaw missed")
+        item(checkIcon({ kind: "check", passed: true }), "Right", "you judged the worked answer correctly"),
+        item(checkIcon({ kind: "check", passed: true, flawed: true }), "Right, caught the flaw", "the worked answer was wrong and you said where"),
+        item(checkIcon({ kind: "review", passed: true }), "Review", "you found the flaw planted in the agent's result"),
+        item(checkIcon({ kind: "check", passed: false }), "Wrong", "or a planted flaw missed in review")
       ]), h("p", null, "Only a passed check clears shaky. If you said something that isn't so, it takes a check built on that.")])
     ]);
   }
@@ -795,7 +820,8 @@
   var dagState = null;
 
   function focusPart(view) {
-    return ui.focus && byId(view.parts)[ui.focus] ? ui.focus : view.active_part;
+    if (ui.focus && byId(view.parts)[ui.focus]) return ui.focus;
+    return view.ended ? null : view.active_part;
   }
 
   function relations(view, id) {
@@ -816,6 +842,8 @@
     if (p && ui.hover) {
       return [h("b", null, "Part " + (parts.indexOf(p) + 1) + " of " + parts.length), " · " + p.title + " · " + PART_WORD[statusOf(p)]];
     }
+    // An ended session has no part you're on: the record instead.
+    if (view.ended) p = null;
     var bits;
     if (p) bits = [h("b", null, "Part " + (parts.indexOf(p) + 1) + " of " + parts.length)];
     else {
@@ -916,13 +944,13 @@
     parts.forEach(function (p, i) {
       var c = xy(p.id);
       var st = statusOf(p);
-      var active = p.id === m.view.active_part && st === "open";
+      var active = p.id === m.view.active_part && st === "open" && !m.view.ended;
       var r = relations(m.view, p.id);
       var name = "Part " + (i + 1) + ": " + p.title + ", " + PART_WORD[st] + (p.id === m.view.active_part ? ", current part" : "") +
         (r.before.length ? ". Builds on " + r.before.map(function (q) { return q.title; }).join(", ") : "");
       var g = s("g", {
         class: "dn" + (p.id === ui.focus && p.id !== m.view.active_part ? " focus" : ""), role: "button", key: "dag-" + p.id,
-        tabindex: p.id === focus ? "0" : "-1", "aria-label": name,
+        tabindex: p.id === (focus || parts[0].id) ? "0" : "-1", "aria-label": name,
         onclick: function () { openPart(p.id); },
         onkeydown: function (e) {
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPart(p.id); return; }
@@ -951,7 +979,7 @@
       var w = Math.min(colGap - 10, 220);
       parts.forEach(function (p) {
         var c = xy(p.id);
-        tags.push(h("span", { class: p.id === focus ? "on" : null, style: "left:" + (c.x - w / 2).toFixed(1) + "px;width:" + w.toFixed(1) + "px" }, p.title));
+        tags.push(h("span", { class: p.id === focus && !(m.view.ended && !ui.focus) ? "on" : null, style: "left:" + (c.x - w / 2).toFixed(1) + "px;width:" + w.toFixed(1) + "px" }, p.title));
       });
     }
     m.labels.replaceChildren.apply(m.labels, tags);
@@ -983,7 +1011,7 @@
         var c = byId(view.concepts)[id];
         if (!c || !(c.open_misconceptions || []).length) return;
         var open = !!ui.said[id];
-        kids.push(h("p", { class: "watch" }, [conceptGlyph("shaky"), h("button", {
+        kids.push(h("p", { class: "watch" }, [h("button", {
           type: "button", key: "said-" + id, "aria-expanded": open ? "true" : "false",
           onclick: function () { ui.said[id] = !open; rerender("said-" + id); }
         }, h("span", { class: "said" }, [c.label + ": you said ", h("q", null, c.open_misconceptions[0])]))]));
@@ -1003,8 +1031,9 @@
     var words = [st.logs && !st.logsHidden ? "Log · " + st.logs : "Log", "Summary", checkWord];
     return h("ol", { class: "stepper", "aria-label": "Steps for this part" }, s.map(function (cls, i) {
       var mark = cls === "done" ? "✓" : cls === "bad" ? "✗" : cls === "skip" ? "–" : cls === "here" ? "" : String(i + 1);
-      var sr = cls === "done" ? ", done" : cls === "bad" ? ", missed" : cls === "here" ? ", next" : cls === "skip" ? ", skipped" : "";
-      return h("li", { class: cls, title: cls === "skip" ? "Skipped: the check came without one" : null }, [h("span", { class: "d", "aria-hidden": "true" }, mark), h("span", { class: "w" }, words[i]), h("span", { class: "sr" }, sr)]);
+      var sr = cls === "done" ? ", done" : cls === "bad" ? ", missed" : cls === "here" ? ", next" : "";
+      return h("li", { class: cls }, [h("span", { class: "d", "aria-hidden": "true" }, mark), h("span", { class: "w" }, words[i]),
+        cls === "skip" ? h("span", { class: "skipped" }, "skipped") : null, h("span", { class: "sr" }, sr)]);
     }));
   }
 
@@ -1047,7 +1076,10 @@
       h("p", { class: "headline" }, [h("b", null, k.shown + " of " + k.total), " concepts shown in a check", k.shaky ? " · " + k.shaky + " shaky" : ""]),
       conceptBar(view)
     ];
-    var list = [names("shaky", "Shaky", g.shaky), names("none", "Not checked yet", g.none)].filter(Boolean);
+    // The concept Now already tells you to go back over isn't named again.
+    var named = nextAction(view).concept;
+    var shaky = g.shaky.filter(function (c) { return c.id !== named; });
+    var list = [names("shaky", shaky.length < g.shaky.length ? "Also shaky" : "Shaky", shaky), names("none", "Not checked yet", g.none)].filter(Boolean);
     if (!head && !list.length) return null;
     return h("section", { class: "know", "aria-label": "What you've shown" }, (head || []).concat(list));
   }
@@ -1111,10 +1143,12 @@
       var row = h("button", {
         // Claimed and handed-off parts step back; understood ones keep
         // their ink, they're what you've done.
-        class: "row" + (p.id === view.active_part ? " active" : "") + (st === "known" || st === "delegated" ? " aside" : ""),
+        class: "row" + (p.id === view.active_part && !view.ended ? " active" : "") + (st === "known" || st === "delegated" ? " aside" : ""),
         type: "button", key: "row-" + p.id, "aria-expanded": open ? "true" : "false",
         onclick: function () { ui.open[p.id] = !open; ui.focus = !open ? p.id : null; rerender("row-" + p.id); }
       }, [
+        // The number the map's nodes carry, so a node can be found here.
+        h("span", { class: "pn", "aria-hidden": "true" }, String(index[p.id] + 1)),
         h("span", { class: "title" }, p.title),
         h("span", { class: "sr" }, ", " + PART_WORD[st] + (p.id === view.active_part ? ", current part" : "")),
         PART_TAG[st] ? h("span", { class: "tag", "aria-hidden": "true" }, PART_TAG[st]) : null,
@@ -1185,7 +1219,7 @@
     m.parts.forEach(function (p) {
       var el = m.rowEls[p.id];
       if (!el) return;
-      kids.push.apply(kids, partNode(statusOf(p), cx, center(el), p.id === m.view.active_part && statusOf(p) === "open"));
+      kids.push.apply(kids, partNode(statusOf(p), cx, center(el), p.id === m.view.active_part && statusOf(p) === "open" && !m.view.ended));
     });
     m.svg.setAttribute("width", m.gutter);
     m.svg.setAttribute("height", m.box.offsetHeight);
@@ -1242,7 +1276,7 @@
   function notes(p) {
     var log = p.log || [];
     var total = p.log_count != null ? p.log_count : log.length;
-    if (p.log_withheld) return h("p", { class: "note" }, "Notes on this part come back after your verdict.");
+    if (p.log_withheld) return h("div", { class: "notes-box" }, h("p", { class: "notes-toggle held" }, "The agent's notes on this part · back after your verdict"));
     if (!total) return null;
     var open = !!ui.notes[p.id];
     var toggle = h("button", {
@@ -1250,7 +1284,7 @@
       onclick: function () { ui.notes[p.id] = !open; rerender("notes-" + p.id); }
     }, [s("svg", { class: "chev", viewBox: "0 0 10 10", "aria-hidden": "true" }, [s("path", { d: "M3.5 2 L7 5 L3.5 8", fill: "none", stroke: "currentColor", "stroke-width": "1.3" })]),
       "The agent's notes on this part · " + total]);
-    if (!open) return h("div", null, toggle);
+    if (!open) return h("div", { class: "notes-box" }, toggle);
     var all = !!ui.allNotes[p.id];
     var shown = all ? log : log.slice(-NOTES_SHOWN);
     var first = total - shown.length;
@@ -1262,13 +1296,14 @@
       return h("li", null, h("button", {
         class: "entry" + (full ? " full" : ""), type: "button", key: "note-" + k, "aria-expanded": full ? "true" : "false",
         onclick: function () { ui.note[k] = !full; rerender("note-" + k); }
-      }, [np.src ? h("span", { class: "src" }, "Read " + np.src) : null, h("span", { class: "txt" }, np.text)]));
+      }, [np.src ? h("span", { class: "src" }, "Read " + np.src) : null,
+        h("span", { class: "txt" }, np.said ? [h("span", { class: "who" }, "You said: "), h("q", null, np.text)] : np.text)]));
     }));
     var more = shown.length < log.length
       ? h("button", { class: "link", type: "button", key: "allnotes-" + p.id, onclick: function () { ui.allNotes[p.id] = true; rerender("allnotes-" + p.id); } }, "Show all " + log.length)
       : null;
     var cut = total > log.length && (all || shown.length === log.length) ? h("p", { class: "note" }, "The " + (total - log.length) + " oldest aren't shown here.") : null;
-    return h("div", null, [toggle, list, more, cut]);
+    return h("div", { class: "notes-box" }, [toggle, list, more, cut]);
   }
 
   // `grouped`: the list sits under a heading that already says the state.

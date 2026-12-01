@@ -146,7 +146,7 @@ const view = (goal) => ({
     { at: t0 - 300, kind: "check", passed: false, concepts: ["c2"] },
     { at: t0 - 200, kind: "review", passed: true, concepts: ["c2"] },
   ];
-  check(/^Catching the flaw in review didn't clear it\. It stays shaky until you pass a check built on/.test(pf.shakyWhy(sv, sv.concepts[1])), "a caught flaw doesn't clear a misconception");
+  check(/^Finding the planted flaw in a review didn't clear it\. It stays shaky until you pass a check built on/.test(pf.shakyWhy(sv, sv.concepts[1])), "a caught flaw doesn't clear a misconception");
   sv.concepts[1].open_misconceptions = [];
   check(pf.shakyWhy(sv, sv.concepts[1]).endsWith("until a check on it passes."), "without a misconception, a pass clears it");
   check(pf.shakyWhy(sv, sv.concepts[0]) === null, "nothing to explain for a shown concept");
@@ -165,8 +165,12 @@ const view = (goal) => ({
   // Notes open with what was read; that becomes a source line.
   const np = pf.noteParts("User read notes.md:7-11 and 41-43. In their words: Earth is closest in January.");
   check(np.src === "notes.md:7-11 and 41-43" && np.text === "Earth is closest in January.", "source split off, got " + JSON.stringify(np));
-  check(pf.noteParts("User: null is the default.").text === "null is the default." && pf.noteParts("I read it twice.").src === null, "other notes kept as they are");
+  check(pf.noteParts("User: null is the default.").text === "Null is the default." && pf.noteParts("I read it twice.").src === null, "other notes kept as they are");
   check(pf.noteParts("User read section 5.4.1 again. Majorities overlap.").src === null, "a section number isn't a file");
+  check(pf.noteParts("User read the intro, i.e. the overview. Fine.").src === null && pf.noteParts("User read main.c twice. Ok.").src === "main.c twice", "i.e. isn't a file, main.c is");
+  const own = pf.noteParts("User: any two majorities share a node.");
+  check(own.said && own.text === "Any two majorities share a node.", "your own words are shown as yours, got " + JSON.stringify(own));
+  check(!pf.noteParts("User believes the longer log wins.").said, "the agent's account of you isn't");
   check(pf.noteParts("User read src/node.rs and the paper. It resets.").src === "src/node.rs and the paper", "a path is");
 
   // The steps: after a missed check the action is to log again, so Log is
@@ -179,7 +183,10 @@ const view = (goal) => ({
 
   // Solid takes a pass on a flawed answer; two plain passes say why not.
   const twice = { checks: [{ kind: "check", passed: true, concepts: ["c1"] }, { kind: "check", passed: true, concepts: ["c1"] }] };
-  check(/^Passed twice, each time on a worked answer that was right/.test(pf.notSolidWhy(twice, { id: "c1", state: "shown" })), "two plain passes explained");
+  check(/^Passed 2 checks, each on a worked answer that was right\. Solid takes/.test(pf.notSolidWhy(twice, { id: "c1", state: "shown" })), "two plain passes explained");
+  // A review that found the planted flaw is said to be one, not counted as a pass.
+  twice.checks.push({ kind: "review", passed: true, concepts: ["c1"] });
+  check(/^Passed 2 checks, .* and you found the planted flaw in a review\. A review doesn't count here/.test(pf.notSolidWhy(twice, { id: "c1", state: "shown" })), "a review catch named, got " + pf.notSolidWhy(twice, { id: "c1", state: "shown" }));
   twice.checks[1].flawed = true;
   check(pf.notSolidWhy(twice, { id: "c1", state: "shown" }) === null, "nothing to explain once a flaw was caught");
   check(pf.notSolidWhy(twice, { id: "c1", state: "shown", withheld: true }) === null, "nor while a check waits");
@@ -187,7 +194,7 @@ const view = (goal) => ({
   // A review that counts is one where you caught the planted flaw.
   pf.render({ ...sv, concepts: view("x").concepts });
   click(byKey(ids.main, "tab-checks"));
-  check(shown().includes("Caught the planted flaw · C two") && !shown().includes("approved"), "a caught flaw is named as one");
+  check(shown().includes("Review: found the planted flaw · C two") && !shown().includes("approved"), "a caught flaw is named as one");
 
   // What to do next.
   const v = view("x");
