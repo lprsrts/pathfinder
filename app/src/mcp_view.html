@@ -107,7 +107,7 @@
   .dn .hit { fill: transparent; }
 
   .node { stroke: var(--fg); stroke-width: 1.2; fill: var(--bg); }
-  .node.open { stroke: var(--rule-2); }
+  .node.open { stroke: var(--fg2); }
   .node.understood, .node.done, .node.in_review { fill: var(--fg); }
   .node.known { stroke-dasharray: 2.2 1.6; }
   .node.halo { fill: var(--signal); stroke: none; opacity: .35; }
@@ -598,11 +598,21 @@
     var m = t.match(/^User (?:read|re-read|reread|opened|looked at) ([^\n]*?)\.\s+/);
     if (m && /(?:^|[\s(/])[\w./-]*[\w-]{2}\.(?:[A-Za-z]\w+|[A-Za-z](?![\w.]))/.test(m[1])) { src = m[1]; t = t.slice(m[0].length); }
     // "User: ..." and "In their words: ..." are your own words, so they
-    // show as what you said rather than as the agent's claim.
+    // show as what you said rather than as the agent's claim. What comes
+    // before "In their words:" is the agent's lead-in; a reading there is
+    // the source line even when it names no file.
+    var lead = null;
+    var at = t.search(/In their words:/i);
+    if (at > 0) {
+      lead = t.slice(0, at).trim();
+      t = t.slice(at);
+      var r = !src && lead.match(/^User (?:read|re-read|reread|opened|looked at) (.+?)\.?$/);
+      if (r) { src = r[1]; lead = null; }
+    }
     var said = /^(?:User:|In their words:)\s*/i.test(t);
     t = t.replace(/^(?:User:|In their words:)\s*/i, "");
     if (said) t = t.charAt(0).toUpperCase() + t.slice(1);
-    return { src: src, text: t, said: said };
+    return { src: src, lead: lead, text: t, said: said };
   }
 
   function relTime(at, now) {
@@ -1179,9 +1189,10 @@
         var top = lo < win.from ? "up" : parts[lo].id;
         var bottom = hi >= win.to ? "down" : parts[hi].id;
         var hot = p.id === focus || d === focus;
-        // A wire to a folded part is only worth drawing when it's the
-        // focused part's; the rest would just tangle at the folds.
-        if ((lo < win.from || hi >= win.to) && !hot) return;
+        // Wires to folded parts aren't drawn: one running the list's whole
+        // height into a fold can't say where it goes, and the open part's
+        // "Needed by" line and the map already do.
+        if (lo < win.from || hi >= win.to) return;
         edges.push({ a: lo, b: hi, top: top, bottom: bottom, hot: !!hot, cut: top === "up" || bottom === "down" });
       });
     });
@@ -1297,7 +1308,7 @@
         class: "entry" + (full ? " full" : ""), type: "button", key: "note-" + k, "aria-expanded": full ? "true" : "false",
         onclick: function () { ui.note[k] = !full; rerender("note-" + k); }
       }, [np.src ? h("span", { class: "src" }, "Read " + np.src) : null,
-        h("span", { class: "txt" }, np.said ? [h("span", { class: "who" }, "You said: "), h("q", null, np.text)] : np.text)]));
+        h("span", { class: "txt" }, [np.lead ? np.lead + " " : null].concat(np.said ? [h("span", { class: "who" }, "You said: "), h("q", null, np.text)] : [np.text]))]));
     }));
     var more = shown.length < log.length
       ? h("button", { class: "link", type: "button", key: "allnotes-" + p.id, onclick: function () { ui.allNotes[p.id] = true; rerender("allnotes-" + p.id); } }, "Show all " + log.length)
@@ -1328,7 +1339,7 @@
           : c.prior === "shown_elsewhere" ? "Shown in another folder; not checked here yet." : null;
         if (reason) kids.push(h("span", { class: "sub" }, reason));
       }
-      if (c.withheld) kids.push(h("span", { class: "sub" }, "A check on this is waiting. Notes about it come back after your verdict."));
+      if (c.withheld) kids.push(h("span", { class: "sub" }, "A check on this is waiting."));
       var needs = (c.needs || []).map(function (n) { return label(view, n); });
       if (needs.length) kids.push(h("span", { class: "sub" }, "Needs first: " + needs.join(", ")));
       return h("li", null, kids);
@@ -1380,6 +1391,24 @@
       || parts.filter(function (p) { return cs.some(function (x) { return has(p, x); }); })[0] || null;
   }
 
+  // Checks and reviews counted apart: a review that found the planted
+  // flaw isn't a check you got right, and the Concepts tab says so too.
+  function checksTally(checks) {
+    var cs = checks.filter(function (c) { return c.kind !== "review"; });
+    var rs = checks.filter(function (c) { return c.kind === "review"; });
+    var right = cs.filter(function (c) { return c.passed; }).length;
+    var out = [];
+    if (cs.length) {
+      out.push(h("b", null, right + " of " + cs.length), (cs.length === 1 ? " check" : " checks") + " right");
+      if (cs.length - right) out.push(" · " + (cs.length - right) + " wrong");
+    }
+    var found = rs.filter(function (c) { return c.passed; }).length;
+    function rev(n, word) { if (n) out.push((out.length ? " · " : "") + n + (n === 1 ? " review" : " reviews") + ", " + word); }
+    rev(found, "flaw found");
+    rev(rs.length - found, "flaw missed");
+    return out;
+  }
+
   function checksPanel(view) {
     var checks = view.checks || [];
     if (!checks.length) {
@@ -1387,8 +1416,7 @@
         ? "Your first check is waiting in the chat. Its result shows up here after your verdict."
         : "Once you've put a part in your own words, a check asks you to judge a worked answer and say why. Each one shows up here.");
     }
-    var right = checks.filter(function (c) { return c.passed; }).length;
-    var out = [h("p", { class: "tally" }, [h("b", null, right + " of " + checks.length), " right", checks.length - right ? " · " + (checks.length - right) + " wrong" : "", " · last " + relTime(checks[checks.length - 1].at, now())])];
+    var out = [h("p", { class: "tally" }, checksTally(checks).concat([" · last " + relTime(checks[checks.length - 1].at, now())]))];
     if (checks.length >= 2) out.push(laneGrid(view, checks));
     var list = checks.map(function (c, i) { return { c: c, i: i }; }).reverse();
     var shown = ui.allChecks ? list : list.slice(0, CHECKS_SHOWN);

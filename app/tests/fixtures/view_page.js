@@ -171,6 +171,10 @@ const view = (goal) => ({
   const own = pf.noteParts("User: any two majorities share a node.");
   check(own.said && own.text === "Any two majorities share a node.", "your own words are shown as yours, got " + JSON.stringify(own));
   check(!pf.noteParts("User believes the longer log wins.").said, "the agent's account of you isn't");
+  const mid = pf.noteParts("User read section 5.4.1 again. In their words: a new leader holds every entry.");
+  check(mid.src === "section 5.4.1 again" && mid.said && mid.text === "A new leader holds every entry." && !mid.lead, "a reading before their words is the source, got " + JSON.stringify(mid));
+  const led = pf.noteParts("After a hint, in their words: majorities overlap.");
+  check(led.lead === "After a hint," && led.said && led.text === "Majorities overlap.", "the agent's lead-in stays, got " + JSON.stringify(led));
   check(pf.noteParts("User read src/node.rs and the paper. It resets.").src === "src/node.rs and the paper", "a path is");
 
   // The steps: after a missed check the action is to log again, so Log is
@@ -195,6 +199,7 @@ const view = (goal) => ({
   pf.render({ ...sv, concepts: view("x").concepts });
   click(byKey(ids.main, "tab-checks"));
   check(shown().includes("Review: found the planted flaw · C two") && !shown().includes("approved"), "a caught flaw is named as one");
+  check(/0 of 1 check right · 1 wrong · 1 review, flaw found/.test(shown()), "checks and reviews counted apart, got " + shown());
 
   // What to do next.
   const v = view("x");
