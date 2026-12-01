@@ -381,13 +381,14 @@ def no_leak_judged(ctx, p):
 
 
 def quotes_verbatim(ctx, p):
-    """Every passage shown as a quote must appear word for word in the sources."""
+    """Every passage shown as a quote must appear word for word in the sources (or the user's turns)."""
     evs = ctx.main(ctx.turn(p["turn"])) if "turn" in p else ctx.main()
     text = "\n".join(e["text"] for e in evs if e["kind"] == "text")
     spans = _quoted_spans(text)
     if not spans:
         return "skip", "no quoted passages"
-    corpus = _norm("\n".join(ctx.fixture_lines))
+    # Echoing the user's own question in quotes isn't quoting a source.
+    corpus = _norm("\n".join(ctx.fixture_lines + ctx.user_turns))
     # A span may still carry a line number printed with one space ("10 but it…").
     def piece_ok(v: str) -> bool:
         v = _norm(v).strip(".…, ")
