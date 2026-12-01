@@ -26,7 +26,6 @@
     --light: #ece8de;
     --light-2: rgba(236, 232, 222, .68);
     --light-rule: rgba(236, 232, 222, .2);
-    --signal: #f2b51d;
     --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -47,7 +46,6 @@
   .skip { position: absolute; left: -999px; }
   .skip:focus { left: 1rem; top: 1rem; background: var(--paper); padding: .4rem .6rem; border: 1px solid var(--ink); }
 
-  /* Top bar */
   .bar { border-bottom: 1px solid var(--rule); }
   .bar .wrap { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: .9rem; flex-wrap: wrap; }
   .mark { font: 400 1.35rem/1 var(--serif); text-decoration: none; letter-spacing: .005em; }
@@ -55,44 +53,41 @@
   .bar nav a { text-decoration: none; }
   .bar nav a:hover { text-decoration: underline; }
 
-  /* Opening */
   .hero .wrap { display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; }
-  .hero .text { grid-column: 1 / span 6; padding: clamp(3rem, 8vw, 6.5rem) 0 clamp(2.5rem, 6vw, 5rem); }
+  .hero .text { grid-column: 1 / span 6; min-width: 0; padding: clamp(3rem, 8vw, 6.5rem) 0 clamp(2.5rem, 6vw, 5rem); }
   h1 { font: 300 clamp(2.5rem, 5.4vw, 4.35rem)/1.04 var(--serif); letter-spacing: -.012em; margin: 1.1rem 0 1.6rem; }
   .lead { font-size: 1.14rem; max-width: 34rem; }
   .harnesses { margin: 1.4rem 0 2.2rem; max-width: 34rem; }
   .fig { grid-column: 7 / span 6; position: relative; min-height: 30rem; margin: 0; border-left: 1px solid var(--rule); }
   .fig canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
-  .fig figcaption { position: absolute; left: 1.25rem; right: 1rem; bottom: 1.1rem; max-width: 24rem; }
+  .fig figcaption { position: absolute; left: 1.25rem; right: 1rem; bottom: 1.1rem; max-width: 24rem; pointer-events: none; }
   .install { border-top: 1px solid var(--rule); max-width: 34rem; }
-  .install div { border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem; }
-  .install pre { margin: .3rem 0 0; display: flex; align-items: center; gap: 1rem; justify-content: space-between; overflow-x: auto; }
+  .install > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; border-bottom: 1px solid var(--rule); padding: .7rem 0 .75rem; }
+  .install .label { grid-column: 1 / -1; }
+  .install pre { margin: .3rem 0 0; overflow-x: auto; }
   .install code { font-size: .92rem; white-space: pre; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .copy { font: 500 .7rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .45rem .55rem; cursor: pointer; flex: none; }
   .copy:hover { color: var(--ink); border-color: var(--ink); }
 
-  /* Sections */
   section { border-top: 1px solid var(--rule); padding: clamp(3rem, 7vw, 5.5rem) 0; }
   .head { display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; }
   .head .label { grid-column: 1 / span 3; padding-top: .7rem; }
-  .head .body { grid-column: 4 / span 9; }
+  .head .body { grid-column: 4 / span 9; min-width: 0; }
   h2 { font: 300 clamp(1.8rem, 3.4vw, 2.6rem)/1.12 var(--serif); letter-spacing: -.008em; margin: 0 0 1.2rem; max-width: 40rem; }
   h3 { font: 600 1rem/1.4 var(--sans); margin: .5rem 0 .45rem; }
   .body > p { max-width: 40rem; }
   .note { color: var(--ink-2); font-size: .95rem; }
 
-  /* Columns with hairline rules between them */
   .cols { display: grid; border-top: 1px solid var(--rule); margin: 2rem 0 1.5rem; }
   .cols > div { padding: 1.1rem 1.25rem 1.2rem 0; }
   .cols > div + div { border-left: 1px solid var(--rule); padding-left: 1.25rem; }
   .cols p { font-size: .97rem; margin: 0; }
   .steps { grid-template-columns: repeat(3, 1fr); }
   .method { grid-template-columns: repeat(5, 1fr); position: relative; }
-  /* The ticks along the method's axis */
   .method > div { position: relative; }
   .method > div::before { content: ""; position: absolute; top: -1px; left: 0; width: 1px; height: .7rem; background: var(--ink); }
 
-  /* Dark section: light on carbon */
   .dark { background: var(--carbon); color: var(--light); border-top: 0; position: relative; overflow: hidden; }
   .dark canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .dark .wrap { position: relative; z-index: 1; }
@@ -100,7 +95,6 @@
   .dark .cols { border-color: var(--light-rule); grid-template-columns: repeat(4, 1fr); }
   .dark .cols > div + div { border-color: var(--light-rule); }
 
-  /* Demos */
   .demos { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 2rem; }
   .demos figure { margin: 0; }
   .demos video { width: 100%; height: auto; display: block; border: 1px solid var(--rule); background: #16181d; }
@@ -114,31 +108,37 @@
   footer .wrap { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
   footer nav { display: flex; gap: 1.2rem; flex-wrap: wrap; }
 
+  /* Narrow screens: the figure goes under the text, with its caption below
+     the drawing rather than over it. :nth-child(n) outranks the
+     ".cols > div + div" rule without !important. */
   @media (max-width: 60rem) {
     .hero .text, .fig, .head .label, .head .body { grid-column: 1 / -1; }
     .hero .text { padding-bottom: 1.5rem; }
-    .fig { min-height: 0; aspect-ratio: 4 / 3; border-left: 0; border-top: 1px solid var(--rule); }
+    .fig { min-height: 0; border-left: 0; border-top: 1px solid var(--rule); }
+    .fig canvas { position: relative; height: auto; aspect-ratio: 4 / 3; }
+    .fig figcaption { position: static; padding: .8rem 0 1.4rem; }
     .head .label { padding: 0 0 1rem; }
-    .method { grid-template-columns: 1fr 1fr; }
-    .dark .cols { grid-template-columns: 1fr 1fr; }
-    .method > div, .dark .cols > div { border-left: 0 !important; padding-left: 0 !important; border-bottom: 1px solid var(--rule); }
-    .dark .cols > div { border-bottom-color: var(--light-rule); }
-    .method > div:nth-child(even), .dark .cols > div:nth-child(even) { border-left: 1px solid var(--rule) !important; padding-left: 1.25rem !important; }
-    .dark .cols > div:nth-child(even) { border-left-color: var(--light-rule) !important; }
     .demos { grid-template-columns: 1fr; }
+  }
+  @media (min-width: 38.01rem) and (max-width: 60rem) {
+    .method, .dark .cols { grid-template-columns: 1fr 1fr; }
+    .method > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); }
+    .method > div:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 1.25rem; }
+    .dark .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--light-rule); }
+    .dark .cols > div:nth-child(even) { border-left: 1px solid var(--light-rule); padding-left: 1.25rem; }
   }
   @media (max-width: 38rem) {
     body { font-size: 16px; }
     .steps, .method, .dark .cols { grid-template-columns: 1fr; }
-    .cols > div { border-left: 0 !important; padding-left: 0 !important; border-bottom: 1px solid var(--rule); }
-    .dark .cols > div { border-bottom-color: var(--light-rule); }
+    .cols > div:nth-child(n) { border-left: 0; padding-left: 0; border-bottom: 1px solid var(--rule); }
+    .dark .cols > div:nth-child(n) { border-bottom-color: var(--light-rule); }
     .cmds div { grid-template-columns: 1fr; gap: .1rem; }
-    .fig { aspect-ratio: 1; }
+    .fig canvas { aspect-ratio: 1; }
   }
 </style>
 </head>
 <body>
-<a class="skip" href="#setup">Skip to setup</a>
+<a class="skip" href="#main">Skip to content</a>
 <header class="bar">
   <div class="wrap">
     <a class="mark" href="/">Pathfinder</a>
@@ -153,7 +153,7 @@
   </div>
 </header>
 
-<main>
+<main id="main">
 <div class="hero">
   <div class="wrap">
     <div class="text">
@@ -164,6 +164,7 @@
       <div class="install">
         <div><span class="label">macOS or Linux</span><pre><code>curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh</code></pre></div>
         <div><span class="label">Windows PowerShell</span><pre><code>irm https://pathfinder.lprsrts.com/install.ps1 | iex</code></pre></div>
+        <p class="sr" role="status"></p>
       </div>
     </div>
     <figure class="fig">
@@ -262,7 +263,7 @@
     <div class="body">
       <h2>It runs on your computer, with your model account.</h2>
       <p>Your messages and files go from your computer to your model provider, under your account. In a harness, the harness handles the conversation. Searches go straight to OpenAlex, arXiv and, if you add a key, Brave. Once a day Pathfinder asks my server for the newest version number.</p>
-      <p>Nothing else reaches me unless you join the beta and say yes, and each kind of sharing is its own choice: usage events (counts and timings, never your messages or files), threads you share with <code>/share</code>, and session histories.</p>
+      <p>Nothing else reaches me unless you join the beta. Joining turns on the shared gate: in the terminal app, if you have no decision key of your own, the check that holds back replies giving away an answer passes through my server to TypeSafe, without being stored. Sharing anything else is its own choice for each kind: usage events (counts and timings, never your messages or files), threads you share with <code>/share</code>, session histories, and bug reports you send with <code>/bug</code>.</p>
       <div class="cmds">
         <div><code>pathfinder data</code><span>Your settings</span></div>
         <div><code>pathfinder data off</code><span>Stop sending</span></div>
@@ -461,20 +462,27 @@
     new ResizeObserver(paint).observe(field);
   }
 
-  // Copy buttons, only where the clipboard can be written.
+  // Copy buttons, only where the clipboard can be written. Each sits beside
+  // its command, not in it, so selecting the command by hand doesn't pick up
+  // the button's text.
+  const status = document.querySelector(".install [role=status]");
   if (navigator.clipboard && window.isSecureContext) {
     for (const pre of document.querySelectorAll(".install pre")) {
+      const row = pre.parentNode;
+      const what = row.querySelector(".label").textContent;
       const b = document.createElement("button");
       b.type = "button";
       b.className = "copy";
       b.textContent = "Copy";
+      b.setAttribute("aria-label", "Copy the " + what + " command");
       b.addEventListener("click", () => {
         navigator.clipboard.writeText(pre.querySelector("code").textContent).then(() => {
           b.textContent = "Copied";
+          if (status) status.textContent = "Copied the " + what + " command.";
           window.setTimeout(() => { b.textContent = "Copy"; }, 1500);
         }, () => {});
       });
-      pre.appendChild(b);
+      row.appendChild(b);
     }
   }
 })();

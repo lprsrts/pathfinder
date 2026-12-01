@@ -45,11 +45,16 @@ function element(w, h) {
 
 function page({ reduce = false, clipboard = false } = {}) {
   const hero = element(600, 620), field = element(1200, 520);
-  const code = (text) => ({ textContent: text });
-  const pres = [
-    Object.assign(element(0, 0), { querySelector: () => code("curl … | sh") }),
-    Object.assign(element(0, 0), { querySelector: () => code("irm … | iex") }),
-  ];
+  const text = (t) => ({ textContent: t });
+  // An install row: its label, and the <pre> holding the command.
+  const row = (label, command) => {
+    const r = Object.assign(element(0, 0), { querySelector: () => text(label) });
+    r.pre = Object.assign(element(0, 0), { parentNode: r, querySelector: () => text(command) });
+    return r;
+  };
+  const rows = [row("macOS or Linux", "curl … | sh"), row("Windows PowerShell", "irm … | iex")];
+  const pres = rows.map((r) => r.pre);
+  const status = { textContent: "" };
   const frames = new Map();
   let nextFrame = 1, now = 1000;
   const media = { matches: reduce, listeners: [], addEventListener(t, f) { media.listeners.push(f); } };
@@ -66,8 +71,11 @@ function page({ reduce = false, clipboard = false } = {}) {
   const document = {
     getElementById: (id) => ({ tangents: hero, contours: field })[id] || null,
     querySelectorAll: (q) => (q === ".install pre" ? pres : []),
+    querySelector: (q) => (q === ".install [role=status]" ? status : null),
     createElement: () => ({
-      listeners: {}, addEventListener(t, f) { this.listeners[t] = f; },
+      listeners: {}, attrs: {},
+      addEventListener(t, f) { this.listeners[t] = f; },
+      setAttribute(k, v) { this.attrs[k] = v; },
     }),
   };
   const navigator = clipboard
@@ -78,7 +86,7 @@ function page({ reduce = false, clipboard = false } = {}) {
   vm.runInNewContext(script, { window, document, navigator, ResizeObserver, IntersectionObserver, Math, Promise });
 
   return {
-    hero, field, pres, media, copied, frames,
+    hero, field, rows, status, media, copied, frames,
     // Runs frames until none is asked for; returns how many ran.
     pump(limit = 2000) {
       let n = 0;
@@ -102,6 +110,7 @@ function page({ reduce = false, clipboard = false } = {}) {
       }
     },
     seen(on) { observers.find((o) => o.kind === "seen").f([{ isIntersecting: on }]); },
+    resized(el) { observers.find((o) => o.kind === "resize" && o.t === el).f(); },
   };
 }
 
@@ -126,6 +135,11 @@ check(rest.signal === 1, "the signal colour marks one point");
 still.hero.listeners.pointermove({ clientX: 198, clientY: 334 });
 check(still.frames.size === 0, "a pointer doesn't animate with reduced motion");
 check(still.field.g.draws.length === 1 && still.field.g.draws[0].strokes >= 26 * 4, "the field is drawn");
+still.resized(still.hero);
+still.resized(still.field);
+check(still.hero.g.draws.length === 2 && same(still.hero.g.draws[1], rest, 1e-9), "a resize redraws the figure");
+check(still.field.g.draws.length === 2, "a resize redraws the field");
+check(still.frames.size === 0, "a resize doesn't animate");
 
 // The lines start scattered, settle onto their places, and the loop stops.
 const p = page();
@@ -172,11 +186,17 @@ q.media.listeners.forEach((f) => f());
 check(q.frames.size === 0, "no frames once motion is reduced");
 check(same(q.hero.g.draws[q.hero.g.draws.length - 1], rest, 1e-9), "at rest once motion is reduced");
 
-// Copy buttons, only where the clipboard works.
-check(p.pres.every((pre) => pre.children.length === 0), "no copy buttons without a clipboard");
+// Copy buttons, only where the clipboard works, beside the command rather
+// than inside it, each named for its command.
+check(p.rows.every((r) => r.children.length === 0), "no copy buttons without a clipboard");
 const c = page({ clipboard: true });
-check(c.pres.every((pre) => pre.children.length === 1), "a copy button per command");
-c.pres[1].children[0].listeners.click();
+check(c.rows.every((r) => r.children.length === 1 && r.pre.children.length === 0), "a copy button beside each command");
+const button = c.rows[1].children[0];
+check(button.attrs["aria-label"] === "Copy the Windows PowerShell command", "the button says which command");
+button.listeners.click();
 check(c.copied[0] === "irm … | iex", "the button copies its command");
-
-console.log("ok");
+(async () => {
+  await new Promise((r) => setImmediate(r));
+  check(c.status.textContent === "Copied the Windows PowerShell command.", "copying is announced");
+  console.log("ok");
+})().catch((e) => { console.error(e); process.exit(1); });

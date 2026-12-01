@@ -64,10 +64,32 @@ fn every_file_the_home_page_links_to_is_published() {
 }
 
 #[test]
-fn the_home_page_names_both_installers() {
+fn the_home_page_names_both_installers_and_they_are_published() {
     let html = fs::read_to_string(root().join("public/index.html")).unwrap();
     assert!(html.contains("curl -fsSL https://pathfinder.lprsrts.com/install.sh | sh"));
     assert!(html.contains("irm https://pathfinder.lprsrts.com/install.ps1 | iex"));
+    let published = published();
+    for file in ["install.sh", "install.ps1"] {
+        assert!(published.iter().any(|f| f == file), "{file}");
+        assert!(root().join("public").join(file).is_file(), "{file}");
+    }
+}
+
+#[test]
+fn every_anchor_on_the_home_page_has_its_target() {
+    let html = fs::read_to_string(root().join("public/index.html")).unwrap();
+    // Links from before the redesign may point at these.
+    for kept in ["setup", "standalone"] {
+        assert!(html.contains(&format!("id=\"{kept}\"")), "#{kept}");
+    }
+    for (at, _) in html.match_indices("href=\"#") {
+        let rest = &html[at + "href=\"#".len()..];
+        let id = &rest[..rest.find('"').unwrap()];
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "#{id} has no target"
+        );
+    }
 }
 
 #[test]
