@@ -896,8 +896,9 @@ async fn join_page(
          <tr><td>Sharing threads you choose</td><td>{threads}</td></tr>\
          <tr><td>Your session histories (content)</td><td>{histories}</td></tr></table>\
          <p class=\"meta\">You chose these in Pathfinder, and can change them there any time \
-         (<code>pathfinder data</code>). Linking also turns on the shared gate: if you have no decision-model key of your own, \
-         answer checks go through my server. \
+         (<code>pathfinder data</code>). Linking also turns on the shared gate: if you have no decision key of your own, \
+         the terminal app’s gate check goes through my server to TypeSafe. My server passes it on \
+         without storing or logging it. \
          <a href=\"/privacy/\">Privacy notice</a></p>\
          <form method=\"post\" action=\"/join\"><input type=\"hidden\" name=\"code\" value=\"{code}\">\
          <button type=\"submit\">Link this computer</button></form>",
