@@ -116,6 +116,24 @@ fn every_anchor_on_the_home_page_has_its_target() {
 }
 
 #[test]
+fn the_pages_load_nothing_from_other_sites() {
+    // Fonts, scripts and images come from the site itself, so a visit
+    // tells no one else about it. Links people click are fine.
+    for page in ["public/index.html", "public/privacy/index.html"] {
+        let html = fs::read_to_string(root().join(page)).unwrap();
+        for loads in [
+            "src=\"http",
+            "poster=\"http",
+            "url(http",
+            "@import",
+            "rel=\"stylesheet\"",
+        ] {
+            assert!(!html.contains(loads), "{page} has {loads}");
+        }
+    }
+}
+
+#[test]
 fn the_home_page_script_draws_settles_and_rests() {
     let out = match Command::new("node")
         .arg(root().join("tests/fixtures/site_page.js"))

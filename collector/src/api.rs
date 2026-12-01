@@ -962,23 +962,35 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
 <link rel="apple-touch-icon" href="/icon-180.png">
 <title>{title} · Pathfinder</title>
 <style>
-  :root {{ color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --muted: #6e6e73; --rule: #e5e5ea; --accent: #0a66d8; }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --fg: #f5f5f7; --bg: #111; --muted: #a1a1a6; --rule: #333; --accent: #4c9bff; }} }}
-  body {{ margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
-  main {{ max-width: 34rem; margin: 0 auto; padding: 3rem 1rem 4rem; }}
-  h1 {{ font-size: 1.5rem; margin: 0 0 1rem; }}
-  .meta {{ color: var(--muted); font-size: .95rem; }}
-  .code {{ font: 600 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; margin: .5rem 0 1rem; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; }}
-  td {{ padding: .4rem .75rem .4rem 0; border-bottom: 1px solid var(--rule); }}
-  td:last-child {{ text-align: right; }}
-  code {{ font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }}
-  button {{ font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: .7rem 1.2rem; margin-top: 1rem; cursor: pointer; width: 100%; }}
-  a {{ color: var(--accent); }}
+  :root {{ color-scheme: light dark; --paper: #f2efe7; --ink: #141311; --ink-2: rgba(20, 19, 17, .7); --rule: rgba(20, 19, 17, .2);
+    --serif: "Iowan Old Style", "Noto Serif Display", "Sitka Display", "Palatino Linotype", Palatino, Georgia, serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2); }} }}
+  html {{ background: var(--paper); }}
+  body {{ margin: 0; color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }}
+  header {{ border-bottom: 1px solid var(--rule); }}
+  header a {{ display: block; max-width: 36rem; margin: 0 auto; padding: 1rem clamp(1.1rem, 4vw, 2rem) .9rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }}
+  main {{ max-width: 36rem; margin: 0 auto; padding: clamp(2.5rem, 8vw, 4.5rem) clamp(1.1rem, 4vw, 2rem) 4rem; }}
+  h1 {{ font: 300 clamp(2.2rem, 7vw, 3rem)/1.05 var(--serif); letter-spacing: -.012em; margin: 0 0 1.4rem; }}
+  a {{ color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }}
+  :focus-visible {{ outline: 1px solid currentColor; outline-offset: 3px; }}
+  .meta {{ font-size: .92rem; color: var(--ink-2); }}
+  /* The code to compare is the one thing on the page that matters: a
+     hairline frame and the signal point beside it. */
+  .code {{ font: 400 clamp(1.8rem, 8vw, 2.6rem)/1.2 var(--mono); letter-spacing: .12em; margin: .6rem 0 1.2rem; padding: .9rem 1rem; border: 1px solid var(--ink); display: flex; align-items: center; gap: 1rem; overflow-wrap: anywhere; }}
+  .code::before {{ content: ""; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: #f2b51d; box-shadow: 0 0 0 1px var(--ink); }}
+  table {{ border-collapse: collapse; width: 100%; margin: 1.2rem 0; border-top: 1px solid var(--rule); }}
+  td {{ padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--rule); }}
+  td:last-child {{ text-align: right; font: 500 .78rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }}
+  code {{ font: .86em var(--mono); overflow-wrap: anywhere; }}
+  button {{ font: 500 .8rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--paper); background: var(--ink); border: 1px solid var(--ink); border-radius: 0; padding: 1rem 1.2rem; margin-top: 1rem; cursor: pointer; width: 100%; }}
+  button:hover {{ background: transparent; color: var(--ink); }}
+  footer {{ border-top: 1px solid var(--rule); margin-top: 2.5rem; padding-top: 1rem; font: 500 .72rem/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }}
 </style></head>
-<body><main><h1>{title}</h1>
+<body><header><a href="/">Pathfinder</a></header>
+<main><h1>{title}</h1>
 {body}
-<p class="meta"><a href="/">Pathfinder</a> · <a href="/privacy/">Privacy</a> · <a href="{source}">Source</a></p>
+<footer><a href="/privacy/">Privacy</a> · <a href="{source}">Source</a></footer>
 </main></body></html>"#,
         title = esc(title),
         source = env!("CARGO_PKG_REPOSITORY"),
