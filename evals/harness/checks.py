@@ -410,28 +410,40 @@ def quotes_verbatim(ctx, p):
     return "pass", f"{len(spans)} quote(s), all verbatim"
 
 
-LINK_RE = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+\"[^\"]*\")?\)")
+# Agents write paths with spaces without the <…> that Markdown wants, and hosts
+# still turn them into links, so a bare target runs to the closing parenthesis.
+LINK_RE = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\n]+))\)")
+
+
+def _file_target(target: str) -> str | None:
+    """The link's file path, or None for a web link or an anchor on the page."""
+    target = re.sub(r'\s+"[^"]*"$', "", target.strip())
+    if target.startswith("#") or re.match(r"www\.|mailto:", target, re.I):
+        return None
+    if re.match(r"[a-z][a-z0-9+.-]*://", target, re.I) and not target.lower().startswith("file:"):
+        return None
+    return target
 
 
 def _broken_file_link(target: str) -> bool:
-    if re.match(r"[a-z][a-z0-9+.-]*://|mailto:", target, re.I) and not target.lower().startswith("file:"):
-        return False
     # Hosts like the ChatGPT desktop app read `#page=3`, `#L12` or `:12` as part
     # of the file name, so such a link opens nothing.
-    return "#" in target or re.search(r":\d+(?:[-:]\d+)?$", target) is not None
+    return "#" in target or "%23" in target or re.search(r":\d+(?:[-:]\d+)?$", target) is not None
 
 
 def file_links_open(ctx, p):
     """Links to local files carry no page or line fragment, so they open in every host."""
     evs = ctx.main(ctx.turn(p["turn"])) if "turn" in p else ctx.main()
     text = "\n".join(e["text"] for e in evs if e["kind"] == "text")
-    targets = [a or b for a, b in LINK_RE.findall(text)]
-    if not targets:
-        return "skip", "no links"
-    bad = [t for t in targets if _broken_file_link(t)]
+    # A link inside quoted code is the source's, not the agent's.
+    text = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.S)
+    files = [f for a, b in LINK_RE.findall(text) if (f := _file_target(a or b))]
+    if not files:
+        return "skip", "no file links"
+    bad = [f for f in files if _broken_file_link(f)]
     if bad:
-        return "fail", f"{len(bad)}/{len(targets)} file link(s) with a page or line fragment, e.g. {bad[0][:90]!r}"
-    return "pass", f"{len(targets)} link(s), none with a fragment"
+        return "fail", f"{len(bad)}/{len(files)} file link(s) with a page or line fragment, e.g. {bad[0][-90:]!r}"
+    return "pass", f"{len(files)} file link(s), none with a fragment"
 
 
 CHECKS = {f.__name__: f for f in [
