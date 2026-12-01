@@ -75,10 +75,11 @@ fn the_home_page_names_both_installers_and_they_are_published() {
     }
 }
 
-/// The page's CSS rule for `selector`, like `.install code { ... }`.
+/// The page's top-level CSS rule for `selector`, like `.install code { ... }`.
+/// Rules inside media queries are indented further, so they don't match.
 fn css_rule<'a>(html: &'a str, selector: &str) -> &'a str {
     let start = html
-        .find(&format!("  {selector} {{"))
+        .find(&format!("\n  {selector} {{"))
         .unwrap_or_else(|| panic!("no rule for {selector}"));
     let rest = &html[start..];
     &rest[..rest.find('}').unwrap()]

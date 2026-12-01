@@ -4,7 +4,7 @@ What changed in each release of Pathfinder, newest first. `pathfinder update` sh
 
 ## Unreleased
 
-- **A new website.** pathfinder.lprsrts.com has a new design, led by setup in your harness: the install commands with copy buttons, the three steps, a session from map to handoff, and what the record keeps apart (shown, claimed, told, delegated). The data section was wrong: it said only the terminal app sends usage events, but Pathfinder in other harnesses sends them too, once you've joined the beta and said yes. It now says that, and names the shared gate, bug reports, and where searches go. The install commands show in full at every width instead of running off the edge of a box you had to scroll. The page is one file with no outside fonts or scripts. Its drawings stay still when your system asks for reduced motion, and they stop moving once they settle. The release script now publishes the research demo video too; it only copied the other one.
+- **A new website.** pathfinder.lprsrts.com has a new design, led by setup in your harness: the install commands with copy buttons, the three steps, a session from map to handoff, and what the record keeps apart (shown, claimed, told, delegated). The data section was wrong: it said only the terminal app sends usage events, but Pathfinder in other harnesses sends them too, once you've joined the beta and said yes. It now says that, and names the shared gate, bug reports, and where searches go. The page is one file with no outside fonts or scripts. Its drawings stay still when your system asks for reduced motion, and they stop moving once they settle. The release script now publishes the research demo video too; it only copied the other one.
 
 ## 0.8.0
 
