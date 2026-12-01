@@ -65,10 +65,15 @@ pub async fn run(workspace: PathBuf) -> Result<()> {
     }
     // The same daily check as the TUI's; a session start reads what it found.
     tokio::spawn(crate::update::available());
-    let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let result = run_io(&ctx, stdin.lock(), &mut out).await;
+    let result = run_io(
+        &ctx,
+        io::BufReader::new(io::stdin()),
+        &mut out,
+        stop_signal(),
+    )
+    .await;
     if let Ok(conn) = &result {
         closed(&ctx, conn);
     }
@@ -90,21 +95,65 @@ fn closed(ctx: &ToolContext, conn: &Connection) {
     }
 }
 
-/// Drives the MCP JSON-RPC loop over arbitrary `BufRead` / `Write` streams;
-/// returns what the connection did.
-pub async fn run_io<R: BufRead, W: Write>(
-    ctx: &ToolContext,
-    mut reader: R,
-    writer: &mut W,
-) -> Result<Connection> {
-    let mut conn = Connection::default();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
+/// Resolves when the harness asks the server to stop. Harnesses often
+/// signal instead of closing stdin (Codex sends SIGTERM, then SIGKILL two
+/// seconds later), and the default action would kill the process before
+/// `closed` runs.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let kinds = [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ];
+        let mut streams = Vec::new();
+        for kind in kinds {
+            match signal(kind) {
+                Ok(s) => streams.push(s),
+                Err(e) => tracing::debug!("listening for a stop signal: {e}"),
+            }
         }
+        if streams.is_empty() {
+            return std::future::pending().await;
+        }
+        let waits = streams.iter_mut().map(|s| Box::pin(s.recv()));
+        futures_util::future::select_all(waits).await;
+    }
+    #[cfg(not(unix))]
+    {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Drives the MCP JSON-RPC loop over arbitrary `BufRead` / `Write` streams
+/// until the reader ends or `stop` resolves; returns what the connection
+/// did.
+pub async fn run_io<R, W>(
+    ctx: &ToolContext,
+    reader: R,
+    writer: &mut W,
+    stop: impl Future<Output = ()>,
+) -> Result<Connection>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+{
+    let mut conn = Connection::default();
+    let mut lines = read_lines(reader);
+    let mut stop = std::pin::pin!(stop);
+    loop {
+        // A stop wins over frames still queued: the harness is going away.
+        let line = tokio::select! {
+            biased;
+            () = &mut stop => break,
+            line = lines.recv() => line,
+        };
+        let Some(line) = line else { break };
+        let line = line?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -116,6 +165,23 @@ pub async fn run_io<R: BufRead, W: Write>(
         }
     }
     Ok(conn)
+}
+
+/// Reads `reader` line by line on its own thread, so waiting for the
+/// next frame never blocks the wait for a stop signal.
+fn read_lines<R: BufRead + Send + 'static>(
+    reader: R,
+) -> tokio::sync::mpsc::UnboundedReceiver<io::Result<String>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in reader.lines() {
+            let failed = line.is_err();
+            if tx.send(line).is_err() || failed {
+                break;
+            }
+        }
+    });
+    rx
 }
 
 /// Processes a single JSON-RPC 2.0 frame, returning `None` for notifications.
@@ -341,9 +407,14 @@ mod tests {
             + "\n";
 
         let mut out = Vec::new();
-        let conn = run_io(&ctx, Cursor::new(input.as_bytes()), &mut out)
-            .await
-            .unwrap();
+        let conn = run_io(
+            &ctx,
+            Cursor::new(input.into_bytes()),
+            &mut out,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
         // The harness is known from `initialize`; both tool calls count.
         assert_eq!(conn.harness, Some(Harness::Other));
         assert_eq!(conn.tool_calls, 2);
@@ -419,5 +490,62 @@ mod tests {
         assert!(!h.content.to_string().contains(&root));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A reader that gives one line, then waits forever like an open stdin.
+    struct OpenStdin(Cursor<Vec<u8>>);
+    impl io::Read for OpenStdin {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => loop {
+                    std::thread::park();
+                },
+                n => Ok(n),
+            }
+        }
+    }
+
+    /// Collects what the server writes and says when the first reply is out.
+    struct Replies {
+        out: Vec<u8>,
+        first: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl Write for Replies {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.out.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(tx) = self.first.take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_connection_while_stdin_stays_open() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let rt =
+            Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
+        let ctx = ToolContext::with_runtime(rt, store, std::env::temp_dir()).unwrap();
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client"}}}).to_string() + "\n";
+        let reader = io::BufReader::new(OpenStdin(Cursor::new(init.into_bytes())));
+        let (replied, first_reply) = tokio::sync::oneshot::channel();
+        let mut out = Replies {
+            out: Vec::new(),
+            first: Some(replied),
+        };
+        // The stop comes once initialize is answered, while stdin stays open.
+        let stop = async {
+            let _ = first_reply.await;
+        };
+
+        let conn =
+            tokio::time::timeout(Duration::from_secs(5), run_io(&ctx, reader, &mut out, stop))
+                .await
+                .expect("the stop ends the loop")
+                .unwrap();
+        assert_eq!(conn.harness, Some(Harness::Codex));
+        assert_eq!(String::from_utf8(out.out).unwrap().lines().count(), 1);
     }
 }
