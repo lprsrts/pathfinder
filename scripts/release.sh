@@ -181,8 +181,11 @@ src_tar="$version/pathfinder-$version-source.tar.gz"
 git -C "$root" archive --format=tar.gz --prefix="pathfinder-$version/" -o "$out/$src_tar" HEAD
 
 # The manifest, signed.
-RELEASE_NOTES="$notes" python3 - "$out" "$version" "$mac_tar" "$src_tar" "$commit" ${other_files[@]+"${other_files[@]}"} <<'PY'
+RELEASE_NOTES="$notes" RELEASE_ROOT="$root" python3 - "$out" "$version" "$mac_tar" "$src_tar" "$commit" ${other_files[@]+"${other_files[@]}"} <<'PY'
 import hashlib, json, os, sys
+root = os.environ["RELEASE_ROOT"]
+sys.path.insert(0, os.path.join(root, "scripts", "ci"))
+from release_manifest import earlier
 out, version, mac_tar, src_tar, commit = sys.argv[1:6]
 others = dict(arg.split("=", 1) for arg in sys.argv[6:])
 def entry(rel):
@@ -196,6 +199,7 @@ manifest = {
         "source": entry(src_tar),
     },
     "notes": os.environ["RELEASE_NOTES"].strip(),
+    "earlier": earlier(open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8").read(), version),
     "commit": commit,
 }
 json.dump(manifest, open(os.path.join(out, "latest.json"), "w"), indent=2)

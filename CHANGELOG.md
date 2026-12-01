@@ -1,10 +1,11 @@
 # Changelog
 
-What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
+What changed in each release of Pathfinder, newest first. `pathfinder update` shows the sections of every release since yours.
 
 ## Unreleased
 
 - **A new website.** pathfinder.lprsrts.com has a new design, led by setup in your harness: the install commands with copy buttons, the three steps, a session from map to handoff, and what the record keeps apart (shown, claimed, told, delegated). The data section was wrong: it said only the terminal app sends usage events, but Pathfinder in other harnesses sends them too, once you've joined the beta and said yes. It now says that, and names the shared gate, bug reports, and where searches go. The page is one file with no outside fonts or scripts. Its drawings stay still when your system asks for reduced motion, and they stop moving once they settle. The release script now publishes the research demo video too; it only copied the other one.
+- **`pathfinder update` shows what changed in every release you skipped.** Going from 0.7.6 to 0.8.0 showed only the 0.8.0 notes, so the 0.7.7 and 0.7.8 changes never came up. Each release now also carries the notes of the releases before it, and `pathfinder update` and `pathfinder update --check` show each release between yours and the new one under its version, newest first. If you're further behind than those notes go, it says where the changelog is. It's the installed version that shows the notes, so the update to this release still shows only its own; the updates after it show them all.
 
 ## 0.8.0
 
