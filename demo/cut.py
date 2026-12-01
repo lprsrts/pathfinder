@@ -10,7 +10,8 @@ deciding what to type keeps only the --hold given for that step. Typing and
 replies arriving play at normal speed. Writes $DEMO_NAME.mp4, .gif and
 -poster.png (DEMO_NAME defaults to pathfinder-demo) to OUT_DIR (default
 $DEMO_ROOT). The poster is the frame at $DEMO_POSTER_AT seconds of the cut,
-by default where the last step's reply has arrived.
+by default where the last step's reply has arrived, toned to the website's
+carbon and paper.
 
 Captions come from $DEMO_CAPTIONS (default demo/captions.txt), one per line:
 `STEP text` shows the text from when the person starts step STEP (the
@@ -244,8 +245,15 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf",
                 f"[a]palettegen=max_colors={GIF_COLORS}:stats_mode=diff[p];"
                 "[b][p]paletteuse=dither=none:diff_mode=rectangle", gif], check=True)
 poster_at = float(os.environ.get("DEMO_POSTER_AT", 0)) or (steps[-1][1] + 0.5 if steps else 0.0)
+# The poster sits on the website, so it's toned into the site's carbon and
+# paper (#141311 to #ebe7dc) instead of the terminal's own colours. It keeps
+# the video's size, caption band and all, so pressing play doesn't resize
+# the player.
+def tone(lo, hi):
+    return f"'{lo}+({hi}-{lo})*clip((val-34)/176\\,0\\,1)'"
+grade = f"format=gray,format=rgb24,lutrgb=r={tone(20, 235)}:g={tone(19, 231)}:b={tone(17, 220)}"
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{min(poster_at, length - 0.1):.2f}", "-i", mp4,
-                "-frames:v", "1", poster], check=True)
+                "-frames:v", "1", "-vf", grade, poster], check=True)
 for f in (mp4, gif, poster):
     print(f, f"{os.path.getsize(f) / 1e6:.2f} MB")
 shutil.rmtree(tmp, ignore_errors=True)

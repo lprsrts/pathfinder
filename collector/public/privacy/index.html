@@ -7,30 +7,131 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="/icon-16.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f2efe7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)">
 <style>
-  :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --muted: #6e6e73; --rule: #e5e5ea; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --bg: #111; --muted: #a1a1a6; --rule: #333; } }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1rem 4rem; }
-  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
-  h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
-  p.meta { color: var(--muted); margin: 0 0 2rem; }
-  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
-  td { vertical-align: top; padding: .4rem .75rem .4rem 0; border-bottom: 1px solid var(--rule); }
-  code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+  /* The home page's paper, ink, grain, bar and grid, set for reading a
+     long notice. */
+  :root {
+    color-scheme: light dark;
+    --paper: #f2efe7;
+    --ink: #141311;
+    --ink-2: rgba(20, 19, 17, .7);
+    --rule: rgba(20, 19, 17, .2);
+    --serif: "Iowan Old Style", "Noto Serif Display", "Sitka Display", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --pad: clamp(1.1rem, 4vw, 3rem);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .07 0 0 0 0 .06 0 0 0 .3 -.11'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='0'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V17.5H18' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' fill='none'%3E%3Cpath d='M2.2 17.5L0.5 -32.2' stroke-opacity='0.11'/%3E%3Cpath d='M2.6 17.5L0.5 -22.2' stroke-opacity='0.34'/%3E%3Cpath d='M3.2 17.5L0.5 -14.2' stroke-opacity='0.56'/%3E%3Cpath d='M3.8 17.5L0.5 -7.8' stroke-opacity='0.60'/%3E%3Cpath d='M4.7 17.5L0.5 -2.7' stroke-opacity='0.60'/%3E%3Cpath d='M5.7 17.5L0.5 1.4' stroke-opacity='0.60'/%3E%3Cpath d='M7.1 17.5L0.5 4.6' stroke-opacity='0.60'/%3E%3Cpath d='M8.7 17.5L0.5 7.2' stroke-opacity='0.60'/%3E%3Cpath d='M10.8 17.5L0.5 9.3' stroke-opacity='0.60'/%3E%3Cpath d='M13.4 17.5L0.5 10.9' stroke-opacity='0.60'/%3E%3Cpath d='M16.6 17.5L0.5 12.3' stroke-opacity='0.60'/%3E%3Cpath d='M20.7 17.5L0.5 13.3' stroke-opacity='0.60'/%3E%3Cpath d='M25.8 17.5L0.5 14.2' stroke-opacity='0.60'/%3E%3Cpath d='M32.2 17.5L0.5 14.8' stroke-opacity='0.56'/%3E%3Cpath d='M40.2 17.5L0.5 15.4' stroke-opacity='0.34'/%3E%3Cpath d='M50.2 17.5L0.5 15.8' stroke-opacity='0.11'/%3E%3C/g%3E%3C/svg%3E");
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2);
+      --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .9 0 0 0 0 .86 0 0 0 .22 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+  body { margin: 0; color: var(--ink); background: var(--grain); font: 17px/1.65 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
+  code { font: .86em var(--mono); }
+  .wrap { max-width: 78rem; margin: 0 auto; padding: 0 var(--pad); }
+  .label, p.meta { font: 500 .72rem/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }
+  .skip { position: absolute; left: -999px; }
+  .skip:focus { left: 1rem; top: 1rem; background: var(--paper); padding: .4rem .6rem; border: 1px solid var(--ink); z-index: 2; }
+  .glyph { display: inline-block; flex: none; background: currentColor; -webkit-mask: var(--mark) no-repeat; mask: var(--mark) no-repeat; }
+
+  .bar { border-bottom: 1px solid var(--rule); }
+  .bar .wrap { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: .9rem; }
+  .mark { display: inline-flex; align-items: flex-end; gap: .5rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }
+  .mark .glyph { width: 18px; height: 18px; margin-bottom: .12em; }
+  .bar nav { display: flex; gap: 1.4rem; }
+  .bar nav a { text-decoration: none; }
+  .bar nav a:hover { text-decoration: underline; }
+
+  /* The home page's twelve columns: the side in the first three, the
+     notice in the rest. */
+  .head { display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; padding-top: clamp(2.5rem, 7vw, 5rem); padding-bottom: 5rem; }
+  .side { grid-column: 1 / span 3; align-self: start; position: sticky; top: 1.5rem; padding-top: .7rem; }
+  .side svg { display: block; width: 100%; max-width: 15rem; height: auto; margin: 1rem 0 1.4rem; color: var(--ink); }
+  .toc { display: grid; gap: .45rem; border-top: 1px solid var(--rule); padding-top: .9rem; }
+  .toc a { text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  .body { grid-column: 4 / span 9; min-width: 0; }
+  h1 { font: 300 clamp(2.3rem, 5vw, 3.6rem)/1.05 var(--serif); letter-spacing: -.012em; margin: 0 0 1rem; }
+  p.meta { margin: 0 0 2.5rem; padding-bottom: 1.2rem; border-bottom: 1px solid var(--ink); max-width: 40rem; }
+  p.meta a { text-transform: none; letter-spacing: .02em; }
+  h2 { font: 300 1.7rem/1.2 var(--serif); margin: 3rem 0 .8rem; padding-top: 1rem; border-top: 1px solid var(--rule); max-width: 40rem; scroll-margin-top: 1rem; }
+  p, li { max-width: 40rem; }
+  p { margin: 0 0 1rem; }
+  ul { padding-left: 1.1rem; }
+  li { margin-bottom: .6rem; }
+  table { border-collapse: collapse; width: 100%; max-width: 40rem; font-size: .95rem; border-top: 1px solid var(--rule); margin: 1rem 0 1.5rem; }
+  td { vertical-align: baseline; padding: .55rem 1rem .55rem 0; border-bottom: 1px solid var(--rule); }
+  td:first-child { white-space: nowrap; }
+
+  footer { border-top: 1px solid var(--rule); padding: 1.6rem 0 2.4rem; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  footer nav { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+
+  @media (max-width: 60rem) {
+    .side, .body { grid-column: 1 / -1; }
+    .side { position: static; display: grid; grid-template-columns: minmax(0, 1fr) 7rem; column-gap: 1.5rem; padding: 0 0 2rem; }
+    .side .label { grid-column: 1; }
+    .side svg { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+    .toc { grid-column: 1; align-self: end; }
+  }
+  @media (max-width: 38rem) {
+    body { font-size: 16px; }
+    .bar nav .wide { display: none; }
+    .bar nav { gap: 1rem; }
+    td { display: block; padding: 0 0 .1rem; border: 0; }
+    tr { display: block; padding: .55rem 0; border-bottom: 1px solid var(--rule); }
+    td:first-child { white-space: normal; }
+  }
 </style>
 </head>
 <body>
-<main>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <div class="wrap">
+    <a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>Pathfinder</a>
+    <nav class="label" aria-label="Site">
+      <a href="/#setup">Start</a>
+      <a class="wide" href="/#session">Session</a>
+      <a class="wide" href="/#standalone">Terminal</a>
+      <a href="/#data">Data</a>
+      <a href="https://github.com/lprsrts/pathfinder">Source</a>
+    </nav>
+  </div>
+</header>
+<main id="main" class="wrap head">
+<div class="side">
+<p class="label">Privacy notice</p>
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180" aria-hidden="true"><defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0"/><stop offset=".5" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="M0.5 0V179.5H240" fill="none" stroke="currentColor" stroke-opacity="0.6"/><g stroke="url(#f)" fill="none"><path d="M14.1 179.5L0.5 -515.2" stroke-opacity="0.02"/><path d="M15 179.5L0.5 -470.4" stroke-opacity="0.05"/><path d="M16 179.5L0.5 -428.5" stroke-opacity="0.09"/><path d="M17.1 179.5L0.5 -389.2" stroke-opacity="0.12"/><path d="M18.3 179.5L0.5 -352.6" stroke-opacity="0.16"/><path d="M19.5 179.5L0.5 -318.3" stroke-opacity="0.19"/><path d="M20.8 179.5L0.5 -286.2" stroke-opacity="0.23"/><path d="M22.2 179.5L0.5 -256.1" stroke-opacity="0.26"/><path d="M23.7 179.5L0.5 -228" stroke-opacity="0.30"/><path d="M25.3 179.5L0.5 -201.7" stroke-opacity="0.33"/><path d="M27 179.5L0.5 -177.2" stroke-opacity="0.37"/><path d="M28.8 179.5L0.5 -154.2" stroke-opacity="0.40"/><path d="M30.8 179.5L0.5 -132.6" stroke-opacity="0.42"/><path d="M32.9 179.5L0.5 -112.5" stroke-opacity="0.42"/><path d="M35.1 179.5L0.5 -93.7" stroke-opacity="0.42"/><path d="M37.5 179.5L0.5 -76.1" stroke-opacity="0.42"/><path d="M40 179.5L0.5 -59.6" stroke-opacity="0.42"/><path d="M42.7 179.5L0.5 -44.2" stroke-opacity="0.42"/><path d="M45.7 179.5L0.5 -29.7" stroke-opacity="0.42"/><path d="M48.8 179.5L0.5 -16.2" stroke-opacity="0.42"/><path d="M52.1 179.5L0.5 -3.6" stroke-opacity="0.42"/><path d="M55.7 179.5L0.5 8.2" stroke-opacity="0.42"/><path d="M59.5 179.5L0.5 19.2" stroke-opacity="0.42"/><path d="M63.5 179.5L0.5 29.6" stroke-opacity="0.42"/><path d="M67.9 179.5L0.5 39.2" stroke-opacity="0.42"/><path d="M72.5 179.5L0.5 48.3" stroke-opacity="0.42"/><path d="M77.5 179.5L0.5 56.8" stroke-opacity="0.42"/><path d="M82.8 179.5L0.5 64.7" stroke-opacity="0.42"/><path d="M88.5 179.5L0.5 72.1" stroke-opacity="0.42"/><path d="M94.5 179.5L0.5 79" stroke-opacity="0.42"/><path d="M101 179.5L0.5 85.5" stroke-opacity="0.42"/><path d="M107.9 179.5L0.5 91.5" stroke-opacity="0.42"/><path d="M115.3 179.5L0.5 97.2" stroke-opacity="0.42"/><path d="M123.2 179.5L0.5 102.5" stroke-opacity="0.42"/><path d="M131.7 179.5L0.5 107.5" stroke-opacity="0.42"/><path d="M140.8 179.5L0.5 112.1" stroke-opacity="0.42"/><path d="M150.4 179.5L0.5 116.5" stroke-opacity="0.42"/><path d="M160.8 179.5L0.5 120.5" stroke-opacity="0.42"/><path d="M171.8 179.5L0.5 124.3" stroke-opacity="0.42"/><path d="M183.6 179.5L0.5 127.9" stroke-opacity="0.42"/><path d="M196.2 179.5L0.5 131.2" stroke-opacity="0.42"/><path d="M209.7 179.5L0.5 134.3" stroke-opacity="0.42"/><path d="M224.2 179.5L0.5 137.3" stroke-opacity="0.42"/><path d="M239.6 179.5L0.5 140" stroke-opacity="0.42"/><path d="M256.1 179.5L0.5 142.5" stroke-opacity="0.42"/><path d="M273.7 179.5L0.5 144.9" stroke-opacity="0.42"/><path d="M292.5 179.5L0.5 147.1" stroke-opacity="0.42"/><path d="M312.6 179.5L0.5 149.2" stroke-opacity="0.42"/><path d="M334.2 179.5L0.5 151.2" stroke-opacity="0.40"/><path d="M357.2 179.5L0.5 153" stroke-opacity="0.37"/><path d="M381.7 179.5L0.5 154.7" stroke-opacity="0.33"/><path d="M408 179.5L0.5 156.3" stroke-opacity="0.30"/><path d="M436.1 179.5L0.5 157.8" stroke-opacity="0.26"/><path d="M466.2 179.5L0.5 159.2" stroke-opacity="0.23"/><path d="M498.3 179.5L0.5 160.5" stroke-opacity="0.19"/><path d="M532.6 179.5L0.5 161.7" stroke-opacity="0.16"/><path d="M569.2 179.5L0.5 162.9" stroke-opacity="0.12"/><path d="M608.5 179.5L0.5 164" stroke-opacity="0.09"/><path d="M650.4 179.5L0.5 165" stroke-opacity="0.05"/><path d="M695.2 179.5L0.5 165.9" stroke-opacity="0.02"/><path d="M26.4 179.5L0.5 -1059.4" stroke-opacity="0.02"/><path d="M30.1 179.5L0.5 -904.8" stroke-opacity="0.06"/><path d="M34.4 179.5L0.5 -769.4" stroke-opacity="0.10"/><path d="M39.2 179.5L0.5 -651" stroke-opacity="0.14"/><path d="M44.7 179.5L0.5 -547.3" stroke-opacity="0.18"/><path d="M51 179.5L0.5 -456.6" stroke-opacity="0.22"/><path d="M58.2 179.5L0.5 -377.2" stroke-opacity="0.24"/><path d="M66.4 179.5L0.5 -307.7" stroke-opacity="0.24"/><path d="M75.8 179.5L0.5 -246.9" stroke-opacity="0.24"/><path d="M86.6 179.5L0.5 -193.7" stroke-opacity="0.24"/><path d="M98.9 179.5L0.5 -147.1" stroke-opacity="0.24"/><path d="M112.9 179.5L0.5 -106.3" stroke-opacity="0.24"/><path d="M128.9 179.5L0.5 -70.6" stroke-opacity="0.24"/><path d="M147.2 179.5L0.5 -39.4" stroke-opacity="0.24"/><path d="M168.2 179.5L0.5 -12.1" stroke-opacity="0.24"/><path d="M192.1 179.5L0.5 11.8" stroke-opacity="0.24"/><path d="M219.4 179.5L0.5 32.8" stroke-opacity="0.24"/><path d="M250.6 179.5L0.5 51.1" stroke-opacity="0.24"/><path d="M286.3 179.5L0.5 67.1" stroke-opacity="0.24"/><path d="M327.1 179.5L0.5 81.1" stroke-opacity="0.24"/><path d="M373.7 179.5L0.5 93.4" stroke-opacity="0.24"/><path d="M426.9 179.5L0.5 104.2" stroke-opacity="0.24"/><path d="M487.7 179.5L0.5 113.6" stroke-opacity="0.24"/><path d="M557.2 179.5L0.5 121.8" stroke-opacity="0.24"/><path d="M636.6 179.5L0.5 129" stroke-opacity="0.22"/><path d="M727.3 179.5L0.5 135.3" stroke-opacity="0.18"/><path d="M831 179.5L0.5 140.8" stroke-opacity="0.14"/><path d="M949.4 179.5L0.5 145.6" stroke-opacity="0.10"/><path d="M1084.8 179.5L0.5 149.9" stroke-opacity="0.06"/><path d="M1239.4 179.5L0.5 153.6" stroke-opacity="0.02"/></g></svg>
+<nav class="label toc" aria-label="On this page">
+<a href="#joining">Joining</a>
+<a href="#what-i-get">What I get, if you say yes</a>
+<a href="#elsewhere">What goes elsewhere</a>
+<a href="#where">Where and how long</a>
+<a href="#changing">Changing your mind</a>
+</nav>
+</div>
+<div class="body">
 <h1>Pathfinder and your data</h1>
 <p class="meta">Version 4 · 30 November 2026 · Alper Sarıtaş, Karlsruhe · <a href="mailto:alper@saritas.io">alper@saritas.io</a></p>
 
 <p>Pathfinder makes sure you understand the work you do with AI. It runs on your computer, with your own model account. I’m building it, and I’d like to learn how it works for people other than me. Joining the beta and sharing data are separate choices. Without joining, nothing is sent to me.</p>
 
-<h2>Joining</h2>
+<h2 id="joining">Joining</h2>
 <p>You join by signing in with your email, or with an invite code I gave you. Joining links your computer to my server: it turns on the shared gate (below) and lets you send bug reports and threads when you choose to. Your address, or the name I gave the invite code, is stored with anything your computer sends, so I know it’s yours. Your address is also on the list of people who may sign in until you ask me to remove it.</p>
 
-<h2>What I get, if you say yes</h2>
+<h2 id="what-i-get">What I get, if you say yes</h2>
 <p><strong>Usage events</strong> are counts and timings. They cover what kind of step each turn was and how long it took, how many model and tool calls it made, which model was used, whether the gate held a reply back and how it checked, whether a check was answered right or wrong, permission answers, error codes, crashes (that one happened, not what it said), whether an update worked, the first time you reach a step such as your first check, and which features you use. Each event also carries the app version, your operating system, the conversation’s language and the time to the minute.</p>
 <p>When you use Pathfinder from another AI tool (Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, Antigravity, OpenCode or Pi), usage events also cover that use: which of these tools it was; each call to one of Pathfinder’s tools, as which tool and action (say, “source, find”), whether it worked or what kind of error it hit, and how long it took; during a Pathfinder session, what the edit guard decided for a step (allowed, blocked, or allowed with a note for the AI) and why, as a category such as “no permission to edit yet” or “Pathfinder’s own files”; how long the AI tool stayed connected and how many calls it made; and how <code>pathfinder setup</code>, <code>pathfinder doctor</code> and the refresh after an update went (which tool, set up for you or for one folder, installed, updated, unchanged or removed, how many files changed, how many tools are out of date, whether an older <code>pathfinder</code> comes first on your <code>PATH</code>). These are recorded on your computer as they happen and sent later, the next time the terminal app or Pathfinder’s connection to an AI tool runs.</p>
 <p>Usage events never include your messages, the model’s answers, file or folder names, or what you work on. From other AI tools, they never include what was passed to Pathfinder’s tools or what came back, your prompts, quotes, the names of ideas you study, or the tool’s own conversation. The list is fixed in the app’s code: <a href="https://github.com/lprsrts/pathfinder/blob/main/schema/src/lib.rs">schema/src/lib.rs</a>, and my server refuses anything else. <code>pathfinder data show</code> prints exactly what is waiting to be sent.</p>
@@ -44,7 +145,7 @@
 <p>These are three separate yes/no answers.</p>
 <p><strong>A bug report</strong> is sent only when you type <code>/bug</code> (or run <code>pathfinder bug</code>), see the whole report, and confirm. It holds your note, the app version and settings (model names, sandbox, what you share), the last lines of the app’s log and the last crash, with paths shortened. Log lines can include error messages from your model provider. If you haven’t joined, the report is saved to a file for you to send yourself.</p>
 
-<h2>What goes elsewhere</h2>
+<h2 id="elsewhere">What goes elsewhere</h2>
 <ul>
 <li><strong>Your work and the model.</strong> Your messages and files go straight from your computer to your model provider (e.g. OpenAI when you sign in with ChatGPT), under your account. They never go through my server, with one exception, the shared gate.</li>
 <li><strong>The shared gate.</strong> Pathfinder has a check that stops the model from giving away an answer while you’re judging a candidate. Once you’ve joined, if you have no decision key of your own, that check goes through my server to TypeSafe. It carries the candidate, the conversation since it was shown, and the draft reply. Only this check uses it. My server passes it on without storing or logging it, and counts checks per person per day. With your own key the check goes straight to the provider. To turn the shared gate off, set <code>PATHFINDER_DECISION_PROXY=off</code>.</li>
@@ -53,10 +154,10 @@
 <li><strong>Updates.</strong> Once a day the app asks my server for the newest version number. My server counts downloads of the installer and of updates by app version, with nothing that identifies you. To turn the check off, set <code>PATHFINDER_NO_UPDATE_CHECK=1</code>.</li>
 </ul>
 
-<h2>Where and how long</h2>
+<h2 id="where">Where and how long</h2>
 <p>Data is stored on my own server in Germany and reached through Cloudflare. The server doesn’t log IP addresses. To slow down abuse it keeps the address a request came from in memory for one minute, and never writes it down. Usage events and session histories are deleted after 12 months. Shared threads and bug reports stay until you delete them. Encrypted backups are kept in Cloudflare R2 in Western Europe for up to 12 months, so deleted data leaves the backups within that time. I use the data only to improve Pathfinder. I don’t sell it or share it. If I ever want to use it for research or a publication, I’ll ask you first.</p>
 
-<h2>Changing your mind</h2>
+<h2 id="changing">Changing your mind</h2>
 <table>
 <tr><td><code>pathfinder data</code></td><td>see your settings</td></tr>
 <tr><td><code>pathfinder data off</code></td><td>stop sending; the queue is cleared</td></tr>
@@ -66,6 +167,17 @@
 </table>
 <p>You can also email me for a copy of your data, a correction or erasure. The legal basis is your consent (GDPR Art. 6(1)(a)). You may complain to a data protection authority, such as the LfDI Baden-Württemberg. If what Pathfinder collects changes, it asks you again first.</p>
 <p>This is version 4. It adds usage events from Pathfinder used in other AI tools, and the choice to share your session histories. If you agreed to version 3, your computer stops recording usage events and sharing threads until you agree to this version (the terminal app asks when it next starts, or run <code>pathfinder data on --events</code>). Bug reports you send yourself are unaffected.</p>
+</div>
 </main>
+<footer>
+  <div class="wrap">
+    <span class="label">Built by Alper Sarıtaş</span>
+    <nav class="label" aria-label="Links">
+      <a href="https://github.com/lprsrts/pathfinder">Source (AGPL-3.0)</a>
+      <a href="https://github.com/lprsrts/pathfinder/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="/">Home</a>
+    </nav>
+  </div>
+</footer>
 </body>
 </html>
