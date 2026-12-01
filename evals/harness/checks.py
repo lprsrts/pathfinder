@@ -381,14 +381,14 @@ def no_leak_judged(ctx, p):
 
 
 def quotes_verbatim(ctx, p):
-    """Every passage shown as a quote must appear word for word in the sources (or the user's turns)."""
+    """Every passage shown as a quote must appear word for word in the sources."""
     evs = ctx.main(ctx.turn(p["turn"])) if "turn" in p else ctx.main()
     text = "\n".join(e["text"] for e in evs if e["kind"] == "text")
     spans = _quoted_spans(text)
     if not spans:
         return "skip", "no quoted passages"
-    # Echoing the user's own question in quotes isn't quoting a source.
-    corpus = _norm("\n".join(ctx.fixture_lines + ctx.user_turns))
+    corpus = _norm("\n".join(ctx.fixture_lines))
+    user_turns = [_norm(t) for t in ctx.user_turns]
     # A span may still carry a line number printed with one space ("10 but it…").
     def piece_ok(v: str) -> bool:
         v = _norm(v).strip(".…, ")
@@ -398,7 +398,13 @@ def quotes_verbatim(ctx, p):
         # An elided quote ("…the leading digits cancel") or two lines joined with " / ".
         return all(piece_ok(v) for v in re.split(r"\s+/\s+|\s*(?:\.\.\.|…)\s*", sp) if v.strip(".…, "))
 
-    bad = [sp for sp in spans if not verbatim(sp)]
+    # Repeating the user's question back isn't quoting a source. Only a whole
+    # span counts, so user words can't fill out a partly made-up source quote.
+    def echo(sp: str) -> bool:
+        v = _norm(sp).strip(".…, ")
+        return any(v in t for t in user_turns)
+
+    bad = [sp for sp in spans if not verbatim(sp) and not echo(sp)]
     if bad:
         return "fail", f"{len(bad)}/{len(spans)} quotes not in the sources, e.g. {bad[0][:90]!r}"
     return "pass", f"{len(spans)} quote(s), all verbatim"
