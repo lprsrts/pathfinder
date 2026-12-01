@@ -169,19 +169,56 @@ fn page_client() -> reqwest::Client {
 /// `site:example.org` as the words "site", "example" and "org", and no result
 /// line holds those.
 const OPERATORS: &[&str] = &[
-    "site", "filetype", "inurl", "intitle", "intext", "ext", "lang", "loc",
+    "site",
+    "filetype",
+    "inurl",
+    "intitle",
+    "intext",
+    "allintitle",
+    "allinurl",
+    "allintext",
+    "inanchor",
+    "related",
+    "before",
+    "after",
+    "lang",
+    "loc",
 ];
 
-/// The query without its search operators (`site:…`, `-filetype:…`).
+/// The query without its search operators: `site:…`, `-filetype:…`,
+/// `site: example.org`, and `-word` exclusions (a line holding an excluded
+/// word is the opposite of what was asked).
 pub fn without_operators(q: &str) -> String {
-    q.split_whitespace()
-        .filter(|w| {
-            !w.trim_start_matches('-')
-                .split_once(':')
-                .is_some_and(|(op, _)| OPERATORS.contains(&op.to_ascii_lowercase().as_str()))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out: Vec<&str> = Vec::new();
+    let mut words = q.split_whitespace();
+    while let Some(w) = words.next() {
+        let bare = w.trim_start_matches('-');
+        if let Some((op, value)) = bare.split_once(':')
+            && OPERATORS.contains(&op.to_ascii_lowercase().as_str())
+        {
+            if value.is_empty() {
+                words.next();
+            }
+            continue;
+        }
+        if w.starts_with('-') && bare.starts_with(char::is_alphabetic) {
+            continue;
+        }
+        out.push(w);
+    }
+    out.join(" ")
+}
+
+/// The words a result line is kept by, from a query or the user's terms.
+/// A query of nothing but operators keeps its old words rather than none:
+/// with no words, every line would be thrown away.
+pub fn line_words(q: &str) -> Vec<String> {
+    let words = sources::keywords(&without_operators(q));
+    if words.is_empty() {
+        sources::keywords(q)
+    } else {
+        words
+    }
 }
 
 /// Searches papers for every query and the web for the first, and returns
@@ -554,8 +591,21 @@ mod tests {
             "wave speed"
         );
         assert_eq!(without_operators("site:example.org"), "");
-        // A colon in an ordinary word isn't an operator.
-        assert_eq!(without_operators("ratio 3:2 note:"), "ratio 3:2 note:");
+        assert_eq!(
+            without_operators("site: example.org wave before:2020 -forum"),
+            "wave"
+        );
+        // A colon in an ordinary word isn't an operator, nor is a minus sign.
+        assert_eq!(
+            without_operators("ratio 3:2 note: -273 https://example.org"),
+            "ratio 3:2 note: -273 https://example.org"
+        );
+    }
+
+    #[test]
+    fn a_query_of_only_operators_keeps_its_words() {
+        assert_eq!(line_words("site:example.org wave -forum"), ["wave"]);
+        assert_eq!(line_words("site:example.org"), ["site", "example", "org"]);
     }
 
     #[test]

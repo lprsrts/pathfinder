@@ -558,7 +558,7 @@ impl Runtime {
             queries.push(terms.join(" "));
         }
         // Lines are kept by the user's own terms, not the model's queries.
-        let words = sources::keywords(&terms.join(" "));
+        let words = crate::web::line_words(&terms.join(" "));
         let found = crate::web::search(&queries, &words).await;
         let cands = found.candidates;
         let picked: Vec<sources::WebResult> = match use_model && !cands.is_empty() {

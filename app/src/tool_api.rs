@@ -1315,16 +1315,12 @@ fn web_words(args: &Value, queries: &[String]) -> Vec<String> {
             .iter()
             .filter_map(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !web::without_operators(s).is_empty())
             .map(str::to_string)
             .collect(),
         _ => {
-            let joined = queries
-                .iter()
-                .map(|q| web::without_operators(q))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let kws = sources::keywords(&joined);
+            let joined = queries.join(" ");
+            let kws = web::line_words(&joined);
             if kws.is_empty() {
                 split_search_terms(&joined)
             } else {
@@ -2843,6 +2839,9 @@ mod tests {
         let rendered = sources::render(None, &[], &words, true, &[]);
         assert!(!rendered.contains("/find site"), "{rendered}");
         assert!(!rendered.contains("/find example"), "{rendered}");
+
+        let given = json!({"words": ["site:example.org", "wave", "-forum"]});
+        assert_eq!(web_words(&given, &queries), ["wave"]);
     }
 
     struct NoEngine;

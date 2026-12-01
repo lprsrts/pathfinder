@@ -4,7 +4,7 @@ What changed in each release of Pathfinder, newest first. `pathfinder update` sh
 
 ## 0.7.8
 
-- **Web search from other harnesses works with `site:` in the query.** The agent sometimes narrows a search with `site:example.org` or `filetype:pdf`. Pathfinder took those apart into words like "site", "example" and "org", and a result line had to hold half of the first five words, so such a search came back **Not found**, suggesting you look for "site" and "org". The paper catalogues (OpenAlex, arXiv) also got the operators as search words. Now operators are left out of the words a line is kept by and out of what the catalogues are asked. Brave, which understands them, still gets the query as written.
+- **Web search works with `site:` in the query.** Agents in other harnesses sometimes narrow a search with `site:example.org`, `filetype:pdf` or `-forum`. Pathfinder took those apart into words like "site", "example" and "org", and a result line had to hold half of the first five words, so such a search came back **Not found**, suggesting you look for "site" and "org". An excluded word even became one a line had to hold. `/web` in the terminal had the same problem, and the paper catalogues (OpenAlex, arXiv) got the operators as search words. Now operators and excluded words are left out of the words a line is kept by and out of what the catalogues are asked. Brave, which understands them, still gets the query as written.
 
 ## 0.7.7
 
