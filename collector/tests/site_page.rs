@@ -1,7 +1,8 @@
 //! The site's home page (public/index.html): every file it links to is in
 //! public/ and gets published by scripts/release.sh, and its script runs
-//! (tests/fixtures/site_page.js, with Node; skipped where `node` isn't
-//! installed, except on GitHub-hosted runners).
+//! (tests/fixtures/site_page.js, with Node, and with Python for the real
+//! changelog; skipped where they aren't installed, except on GitHub-hosted
+//! runners).
 
 use std::fs;
 use std::path::Path;
@@ -162,40 +163,78 @@ fn every_anchor_on_the_home_page_has_its_target() {
 #[test]
 fn the_pages_load_nothing_from_other_sites() {
     // Fonts, scripts and images come from the site itself, so a visit
-    // tells no one else about it. Links people click are fine.
-    for page in ["public/index.html", "public/privacy/index.html"] {
-        let html = fs::read_to_string(root().join(page)).unwrap();
+    // tells no one else about it. Links people click are fine. The sign-in
+    // pages are written in src/api.rs, with their quotes escaped.
+    for page in [
+        "public/index.html",
+        "public/privacy/index.html",
+        "src/api.rs",
+    ] {
+        let html = fs::read_to_string(root().join(page))
+            .unwrap()
+            .replace("\\\"", "\"")
+            .replace('\'', "\"");
         for loads in [
             "src=\"http",
+            "src=\"//",
+            "srcset=\"http",
             "poster=\"http",
             "url(http",
+            "url(\"http",
+            "url(//",
             "@import",
+            "fetch(\"http",
+            "fetch(`http",
             "rel=\"stylesheet\"",
+            "rel=\"preconnect\"",
+            "rel=\"dns-prefetch\"",
+            "rel=\"preload\"",
+            "rel=\"prefetch\"",
+            "rel=\"modulepreload\"",
         ] {
             assert!(!html.contains(loads), "{page} has {loads}");
+        }
+        // A <link> loads what it points to whatever order its attributes
+        // come in, so none may point off the site.
+        for (at, _) in html.match_indices("<link") {
+            let tag = &html[at..at + html[at..].find('>').unwrap()];
+            assert!(
+                !tag.contains("=\"http") && !tag.contains("=\"//"),
+                "{page} has {tag}"
+            );
         }
     }
 }
 
-#[test]
-fn the_home_page_script_draws_settles_and_rests() {
-    let out = match Command::new("node")
-        .arg(root().join("tests/fixtures/site_page.js"))
-        .arg(root().join("public/index.html"))
-        .output()
-    {
-        Ok(out) => out,
+/// Runs `command`, or says why it couldn't. GitHub's own runners ship Node
+/// and Python, so there a missing one is a broken setup, not a reason to
+/// skip.
+fn run_or_skip(mut command: Command, what: &str) -> Option<std::process::Output> {
+    match command.output() {
+        Ok(out) => Some(out),
         Err(e) => {
-            // GitHub's own runners ship Node, so there a missing node is a
-            // broken setup, not a reason to skip.
             assert_ne!(
                 std::env::var("RUNNER_ENVIRONMENT").as_deref(),
                 Ok("github-hosted"),
-                "can't run node: {e}"
+                "can't run {what}: {e}"
             );
-            eprintln!("skipped: can't run node ({e})");
-            return;
+            eprintln!("skipped: can't run {what} ({e})");
+            None
         }
+    }
+}
+
+/// Runs the page's script under tests/fixtures/site_page.js, with a release
+/// manifest if given, and checks it passed.
+fn run_page_script(manifest: Option<&Path>) {
+    let mut node = Command::new("node");
+    node.arg(root().join("tests/fixtures/site_page.js"))
+        .arg(root().join("public/index.html"));
+    if let Some(manifest) = manifest {
+        node.arg(manifest);
+    }
+    let Some(out) = run_or_skip(node, "node") else {
+        return;
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -203,4 +242,62 @@ fn the_home_page_script_draws_settles_and_rests() {
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn the_home_page_script_draws_settles_and_rests() {
+    run_page_script(None);
+}
+
+#[test]
+fn the_latest_strip_reads_the_headlines_of_the_real_changelog() {
+    // The fixture's manifest is written by hand; this one comes from the
+    // script that writes the published one, over CHANGELOG.md as it is, so
+    // a change to either that the page can't read fails here.
+    let repo = root().parent().unwrap();
+    let changelog = fs::read_to_string(repo.join("CHANGELOG.md")).unwrap();
+    let version = changelog
+        .lines()
+        .filter_map(|l| l.strip_prefix("## "))
+        .find(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        .and_then(|v| v.split(' ').next())
+        .unwrap()
+        .to_string();
+    let script = "import json, sys\n\
+        sys.path.insert(0, sys.argv[1])\n\
+        import release_manifest as m\n\
+        c = open(sys.argv[2], encoding='utf-8').read()\n\
+        print(json.dumps(dict(version=sys.argv[3], notes=m.notes(c, sys.argv[3]))))";
+    // Windows installs Python as `python`; its `python3` may be a store
+    // placeholder that starts but fails.
+    let pythons = if cfg!(windows) {
+        ["python", "python3"]
+    } else {
+        ["python3", "python"]
+    };
+    let python = |name: &str| {
+        let mut c = Command::new(name);
+        // -B: no __pycache__ left in the checkout.
+        c.args(["-I", "-B", "-c", script])
+            .arg(repo.join("scripts/ci"))
+            .arg(repo.join("CHANGELOG.md"))
+            .arg(&version);
+        c
+    };
+    let out = match python(pythons[0]).output() {
+        Ok(out) => out,
+        Err(_) => match run_or_skip(python(pythons[1]), "python3") {
+            Some(out) => out,
+            None => return,
+        },
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file = std::env::temp_dir().join(format!("site-manifest-{}.json", std::process::id()));
+    fs::write(&file, &out.stdout).unwrap();
+    run_page_script(Some(&file));
+    fs::remove_file(file).ok();
 }

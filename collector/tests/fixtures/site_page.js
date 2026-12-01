@@ -1,14 +1,16 @@
 // Runs the home page's script (public/index.html) against a fake DOM and
-// canvas: the figures get drawn, the hero's lines arrive, settle and the
-// animation stops by itself (below the first screen it is drawn at rest
-// and arrives once scrolled to), a pointer moves them and they rest again,
+// canvas: the figures get drawn, the hero's lines arrive once it is on
+// screen, settle and the animation stops by itself, a pointer moves them
+// and they rest again,
 // nothing animates off screen or with reduced motion, the figures follow
 // the colour scheme, Fig. 2 puts each step level with its text when the
 // columns stack, the newest release shows from the manifest (and nothing
 // shows when it can't be read), the setup command follows the harness
-// picked, the recordings get their own play button, and the copy buttons
+// picked, the recordings play from their own button or a click on the
+// poster, and the copy buttons
 // copy the commands.
-// Usage: node site_page.js <index.html>; exits non-zero on a failure.
+// Usage: node site_page.js <index.html> [<release manifest>]; exits non-zero
+// on a failure.
 const fs = require("fs");
 const vm = require("vm");
 const html = fs.readFileSync(process.argv[2], "utf8");
@@ -77,8 +79,8 @@ const MANIFEST = {
   notes: "- **`pathfinder update` shows every release you skipped.** Detail.\n- **Links open in the ChatGPT app.** More.\n- **A new website.** Yet more.\n- **A fourth change.** Not shown.",
 };
 
-function page({ reduce = false, dark = false, clipboard = false, narrow = false, manifest = MANIFEST, heroTop = 0 } = {}) {
-  const hero = element(600, 620, { getBoundingClientRect: () => ({ left: 0, top: heroTop, width: 600, height: 620 }) }), method = element(narrow ? 120 : 900, narrow ? 900 : 240);
+function page({ reduce = false, dark = false, clipboard = false, narrow = false, manifest = MANIFEST } = {}) {
+  const hero = element(600, 620), method = element(narrow ? 120 : 900, narrow ? 900 : 240);
   const swatches = ["shown", "claimed", "told", "delegated"].map((k) => element(200, 144, { dataset: { kind: k } }));
   const text = (t) => ({ textContent: t });
   // The five steps of Fig. 2, each with a label whose middle is 40px below
@@ -105,7 +107,7 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
   const latest = { hidden: true };
   const byId = {
     tangents: hero, method, "setup-cmd": setupCmd, "setup-note": setupNote,
-    "latest-version": text(""), "latest-date": text(""), "latest-notes": element(0, 0),
+    "latest-version": text(""), "latest-notes": element(0, 0),
   };
   const played = [];
   const video = element(0, 0, { controls: true, focus() {}, play() { played.push(this); return Promise.resolve(); } });
@@ -123,8 +125,6 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
   const queries = { "(prefers-reduced-motion: reduce)": motion, "(prefers-color-scheme: dark)": scheme, "(min-width: 60.01rem)": wide };
   const window = {
     devicePixelRatio: 2,
-    innerHeight: 800,
-    scrollY: 0,
     isSecureContext: true,
     matchMedia: (q) => queries[q] || check(false, "unknown query " + q),
     getComputedStyle: () => ({ getPropertyValue: () => "monospace" }),
@@ -133,12 +133,8 @@ function page({ reduce = false, dark = false, clipboard = false, narrow = false,
     setTimeout() {},
     fetch(url) {
       fetched.push(url);
-      if (!manifest) return Promise.resolve({ ok: false, status: 404, headers: { get: () => null } });
-      return Promise.resolve({
-        ok: true,
-        headers: { get: (h) => (h.toLowerCase() === "last-modified" ? "Tue, 01 Dec 2026 21:04:11 GMT" : null) },
-        json: () => Promise.resolve(manifest),
-      });
+      if (!manifest) return Promise.resolve({ ok: false, status: 404 });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(manifest) });
     },
   };
   const all = {
@@ -269,11 +265,14 @@ check([...latestDraw(still.method).inks].every((c) => c === LIGHT), "switching t
 check(still.swatches.every((s) => [...latestDraw(s).inks].every((c) => c === DARK)), "switching to dark redraws the record");
 check(still.frames.size === 0, "switching schemes doesn't animate");
 
-// The lines arrive one by one, settle onto their places within about two
-// and a half seconds, and the loop stops.
+// Nothing moves until the figure is on screen. Then the lines arrive one by
+// one, settle onto their places within about two and a half seconds, and
+// the loop stops.
 const p = page();
-check(p.frames.size === 1, "a frame is asked for on load");
-check(lines(p.hero.g.draws[0]).length < 124, "the lines haven't all arrived on load");
+check(p.frames.size === 0, "no frame before the figure is seen");
+check(lines(latestDraw(p.hero)).length < 124, "the lines haven't arrived before it is seen");
+p.seen(true);
+check(p.frames.size === 1, "a frame is asked for once it is seen");
 p.run(8);
 const early = latestDraw(p.hero);
 check(lines(early).length > 0 && lines(early).length < 124, "the lines arrive one by one: " + lines(early).length);
@@ -308,29 +307,14 @@ p.seen(true);
 check(p.frames.size === 1, "coming back resumes");
 p.pump();
 
-// Below the first screen, the figure is drawn at rest; coming into view
-// without a scroll (a whole-page capture) leaves it so, and scrolling to
-// it makes the lines arrive and settle.
-const below = page({ heroTop: 900 });
-check(below.hero.g.draws.length === 1 && same(below.hero.g.draws[0], rest, 1e-9), "drawn at rest below the first screen");
-check(below.frames.size === 0, "no frames before it is seen");
-below.seen(true);
-below.pump();
-check(same(latestDraw(below.hero), rest, 1e-9), "seen without a scroll, it stays at rest");
-below.seen(false);
-below.window.scrollY = 700;
-below.seen(true);
-check(below.frames.size === 1, "scrolling to it starts the arrival");
-below.run(1);
-check(lines(latestDraw(below.hero)).length < 124, "the lines arrive once scrolled to");
-below.pump();
-check(same(latestDraw(below.hero), rest, 0.5), "and settle at rest");
-below.seen(false);
-below.seen(true);
-check(below.pump() <= 1 && lines(latestDraw(below.hero)).length === 124, "it arrives only once");
+// Seen again later, it doesn't arrive a second time.
+p.seen(false);
+p.seen(true);
+check(p.pump() <= 1 && lines(latestDraw(p.hero)).length === 124, "it arrives only once");
 
 // Turning on reduced motion mid-way puts every line at rest right away.
 const q = page();
+q.seen(true);
 q.run(3);
 check(q.frames.size === 1, "still settling after three frames");
 q.motion.matches = true;
@@ -356,14 +340,24 @@ check(p.setupCmd.textContent === "pathfinder setup claude" && /hooks/.test(p.set
 
 // The recordings: the browser's controls give way to a play button in the
 // caption, not over the video, named for its recording and with its length;
-// pressing it brings the controls back and plays.
+// pressing it, or clicking the poster, brings the controls back and plays,
+// and then a click on the video is the browser's.
 check(p.video.controls === false, "no browser controls over the poster");
 check(p.player.children.length === 0, "nothing over the video");
 const play = p.what.children[0];
 check(play && play.className === "play" && play.attrs["aria-label"] === "Play 1:44, Everyday task, a recorded session", "a named play button");
 check(play.children[0] && play.children[0].textContent === "1:44", "the button shows the length");
-play.listeners.click();
+const click = () => { const e = { prevented: false, preventDefault() { this.prevented = true; } }; return e; };
+play.listeners.click(click());
 check(p.video.controls === true && p.played.length === 1 && play.removed, "pressing play plays, with the controls back");
+const v = page({ reduce: true });
+const onPoster = click();
+v.video.listeners.click(onPoster);
+check(v.video.controls === true && v.played.length === 1 && v.what.children[0].removed, "clicking the poster plays, with the controls back");
+check(onPoster.prevented, "the browser doesn't also toggle it");
+const later = click();
+v.video.listeners.click(later);
+check(v.played.length === 1 && !later.prevented, "once playing, a click on the video is the browser's");
 
 // Copy buttons, only where the clipboard works, beside the command rather
 // than inside it, each named for its command, copying what it shows now.
@@ -381,22 +375,35 @@ c.radios[3].listeners.change();
 c.rows[2].children[0].listeners.click();
 check(c.copied[1] === "pathfinder setup pi", "the setup button copies the harness picked: " + c.copied[1]);
 
+// A manifest built by scripts/ci/release_manifest.py from the real
+// CHANGELOG, when site_page.rs passes one: the strip shows its headlines.
+const real = process.argv[3] ? page({ reduce: true, manifest: JSON.parse(fs.readFileSync(process.argv[3], "utf8")) }) : null;
 const missing = page({ reduce: true, manifest: null });
 (async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   check(c.status.textContent === "Copied the setup command.", "copying is announced: " + c.status.textContent);
 
-  // The newest release: read from the site's own manifest, its version, the
-  // date it was published and the first three headlines, with `code` kept.
+  // The newest release: read from the site's own manifest, its version and
+  // the first three headlines, with `code` kept.
   check(p.fetched.length === 1 && p.fetched[0] === "/releases/latest.json", "the manifest is read from this site: " + p.fetched);
   check(p.latest.hidden === false, "the newest release shows");
   check(p.byId["latest-version"].textContent === "0.8.1", "its version");
-  check(p.byId["latest-date"].textContent === " · 1 Dec 2026", "when it was published: " + p.byId["latest-date"].textContent);
   const notes = p.byId["latest-notes"].children;
   check(notes.length === 3, "three headlines: " + notes.length);
   check(notes[0].children[0].tag === "code" && notes[0].children[0].textContent === "pathfinder update", "code stays code");
   check(notes[0].children[1].textContent === " shows every release you skipped.", "then plain text");
   check(notes[2].children[0].textContent === "A new website.", "the third headline");
   check(missing.latest.hidden === true, "nothing shows when the manifest can't be read");
+  if (real) {
+    const heads = real.byId["latest-notes"].children;
+    check(real.latest.hidden === false, "the real newest release shows");
+    check(real.byId["latest-version"].textContent === JSON.parse(fs.readFileSync(process.argv[3], "utf8")).version, "with its version");
+    check(heads.length >= 1 && heads.length <= 3, "one to three headlines from the changelog: " + heads.length);
+    for (const h of heads) {
+      const t = h.children.map((c) => c.textContent).join("");
+      check(t.trim().length > 3 && !/\*\*|`/.test(t), "a clean headline: " + t);
+    }
+    console.log("real manifest: " + heads.map((h) => h.children.map((c) => c.textContent).join("")).join(" | "));
+  }
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });
