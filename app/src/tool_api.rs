@@ -853,6 +853,51 @@ fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
+/// What the session view in an MCP Apps host shows: the map, each part's
+/// log entries and summary, and the concepts with their check results.
+/// It's for the learner's eyes, so it never includes a check's key or
+/// candidate.
+pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
+    let root = PathBuf::from(plugin_state::normalize_workspace_root(
+        &ctx.resolve_workspace(args),
+    ));
+    let Some(session) = ctx.load_session_optional(&root, args) else {
+        return json!({"has_session": false});
+    };
+    let mut concept_ids: Vec<String> = Vec::new();
+    for p in &session.map.parts {
+        for c in &p.concepts {
+            if !concept_ids.contains(c) {
+                concept_ids.push(c.clone());
+            }
+        }
+    }
+    let parts: Vec<Value> = session
+        .map
+        .parts
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "title": p.title,
+                "note": p.note,
+                "status_label": p.status.label(),
+                "concepts": p.concepts,
+                "log": p.log,
+                "summary": p.summary,
+            })
+        })
+        .collect();
+    json!({
+        "has_session": true,
+        "goal": session.goal,
+        "active_part": session.active,
+        "parts": parts,
+        "concepts": concept_views_json(ctx, &session, &concept_ids),
+        "check_waiting": session.pending_candidate.is_some(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // 2. Map & part navigation tools
 // ---------------------------------------------------------------------------

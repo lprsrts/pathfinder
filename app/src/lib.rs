@@ -19,6 +19,7 @@ pub mod ledger;
 pub mod llm;
 pub mod mathtext;
 pub mod mcp;
+pub mod mcp_view;
 pub mod operator;
 pub mod options;
 pub mod paths;
