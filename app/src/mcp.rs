@@ -241,7 +241,7 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
             conn.shows_views = mcp_view::host_supports(&params);
             let mut capabilities = json!({"tools": {"listChanged": false}});
             if conn.shows_views {
-                capabilities["resources"] = json!({});
+                mcp_view::advertise(&mut capabilities);
             }
             json_rpc_ok(
                 id,
@@ -558,6 +558,7 @@ mod tests {
         )
         .await;
         assert!(r[0]["result"]["capabilities"].get("resources").is_none());
+        assert!(r[0]["result"]["capabilities"].get("extensions").is_none());
         let tools = r[1]["result"]["tools"].as_array().unwrap();
         assert_eq!(tools, &tool_api::tool_definitions());
         assert_eq!(r[2]["error"]["code"], -32601);
@@ -583,9 +584,12 @@ mod tests {
                     "action": "set",
                     "brief": "One part.",
                     "concepts": [{"id": "snell", "label": "Snell's law", "domain": "optics"}],
-                    "parts": [{"id": "refr", "title": "Refraction", "concepts": ["snell"]}]
+                    "parts": [
+                        {"id": "refr", "title": "Refraction", "concepts": ["snell"]},
+                        {"id": "lens", "title": "Lenses", "depends_on": ["refr"], "concepts": ["snell"]}
+                    ]
                 })),
-                call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass."})),
+                call(9, "pathfinder_record_event", json!({"kind": "log_entry", "part_id": "refr", "text": "Light bends toward the normal in glass; they think it speeds up there."})),
                 call(10, "pathfinder_check_start", json!({
                     "part_id": "refr",
                     "subagent": true,
@@ -595,16 +599,39 @@ mod tests {
                 })),
                 call(11, mcp_view::TOOL, json!({})),
                 json!({"jsonrpc":"2.0","id":12,"method":"resources/templates/list"}),
+                call(13, "pathfinder_check_judge", json!({
+                    "subagent": true,
+                    "user_judgment": "Looks right to me.",
+                    "pass": false,
+                    "feedback": "It shrinks.",
+                    "misconception": "Light speeds up in glass."
+                })),
+                call(14, mcp_view::TOOL, json!({})),
+                call(15, "pathfinder_check_start", json!({
+                    "part_id": "refr",
+                    "subagent": true,
+                    "candidate": "Light keeps its speed in glass.",
+                    "flawed": true,
+                    "key_reason": "SECOND-KEY: it slows down."
+                })),
+                call(16, mcp_view::TOOL, json!({})),
+                call(17, "pathfinder_session", json!({"action": "end"})),
+                call(18, mcp_view::TOOL, json!({})),
             ],
         )
         .await;
         assert!(conn.shows_views);
         assert_eq!(r[0]["result"]["capabilities"]["resources"], json!({}));
+        assert_eq!(
+            r[0]["result"]["capabilities"]["extensions"],
+            json!({"io.modelcontextprotocol/ui": {}})
+        );
 
         let tools = r[1]["result"]["tools"].as_array().unwrap();
         let linked: Vec<&str> = tools
             .iter()
             .filter(|t| t["_meta"]["ui"]["resourceUri"] == mcp_view::URI)
+            .filter(|t| t["_meta"]["ui/resourceUri"] == mcp_view::URI)
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(
@@ -636,16 +663,59 @@ mod tests {
         assert_eq!(view["goal"], "Learn optics");
         assert_eq!(view["active_part"], "refr");
         assert_eq!(view["parts"][0]["title"], "Refraction");
-        assert_eq!(
-            view["parts"][0]["log"],
-            json!(["Light bends toward the normal in glass."])
-        );
+        // Notes can name the belief a check embodies, so they stay out of
+        // the data until the verdict.
+        assert_eq!(view["parts"][0]["log"], json!([]));
+        assert_eq!(view["parts"][0]["log_count"], 0);
+        assert_eq!(view["parts"][0]["has_log"], true);
+        assert!(!r[10].to_string().contains("speeds up"));
         assert_eq!(view["concepts"][0]["label"], "Snell's law");
         assert_eq!(view["check_waiting"], true);
+        assert_eq!(view["check_waiting_part"], "refr");
+        assert_eq!(view["checks"], json!([]));
         assert!(!r[10].to_string().contains("HIDDEN-KEY"));
+        assert!(!r[10].to_string().contains("grows in the denser"));
         assert_eq!(r[11]["result"]["resourceTemplates"], json!([]));
+
+        // After the verdict: the failed check in the history, and the
+        // misconception it showed in plain words.
+        assert_eq!(r[12]["result"]["isError"], false, "{}", r[12]);
+        let view = &r[13]["result"]["structuredContent"];
+        assert_eq!(view["check_waiting"], false);
+        assert_eq!(view["parts"][0]["log_count"], 1);
+        assert_eq!(
+            view["parts"][0]["log"],
+            json!(["Light bends toward the normal in glass; they think it speeds up there."])
+        );
+        let checks = view["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0]["kind"], "check");
+        assert_eq!(checks[0]["passed"], false);
+        assert_eq!(checks[0]["concepts"], json!(["snell"]));
+        // Lenses rests on Snell's law too, but the check was on Refraction.
+        assert_eq!(checks[0]["part"], "refr");
+        assert_eq!(checks[0]["this_session"], true);
+        assert_eq!(view["concepts"][0]["state"], "shaky");
+        assert_eq!(
+            view["concepts"][0]["open_misconceptions"],
+            json!(["Light speeds up in glass."])
+        );
+
+        // A new check on the same concept may embody that misconception,
+        // so it stays out of the view until the verdict.
+        let view = &r[15]["result"]["structuredContent"];
+        assert_eq!(view["check_waiting"], true);
+        assert!(view["concepts"][0].get("withheld").is_none());
+        assert_eq!(view["concepts"][0]["open_misconceptions"], json!([]));
+        assert_eq!(view["parts"][0]["log"], json!([]));
+        assert!(!r[15].to_string().contains("speeds up"));
+        assert!(!r[15].to_string().contains("SECOND-KEY"));
+        assert_eq!(view["ended"], false);
+        let view = &r[17]["result"]["structuredContent"];
+        assert_eq!(view["has_session"], true);
+        assert_eq!(view["ended"], true);
         // The page's calls aren't the agent's.
-        assert_eq!(conn.tool_calls, 4);
+        assert_eq!(conn.tool_calls, 7);
 
         std::fs::remove_dir_all(&dir).ok();
     }

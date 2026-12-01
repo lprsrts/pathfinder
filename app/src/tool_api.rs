@@ -853,10 +853,24 @@ fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
-/// What the session view in an MCP Apps host shows: the map, each part's
-/// log entries and summary, and the concepts with their check results.
-/// It's for the learner's eyes, so it never includes a check's key or
-/// candidate.
+/// Most log entries per part the session view gets, newest kept, most
+/// characters of each, and most characters of all of them together: enough
+/// to read back, small enough that hosts never drop the result for its size.
+const VIEW_LOG_ENTRIES: usize = 60;
+const VIEW_LOG_CHARS: usize = 1200;
+const VIEW_LOG_TOTAL_CHARS: usize = 150_000;
+/// Most checks the view's history gets, newest kept.
+const VIEW_CHECKS: usize = 120;
+
+/// What the session view in an MCP Apps host shows: the map with what each
+/// part builds on, each part's log and summary, the concepts with their
+/// states, what they need first and the misconceptions a verdict showed,
+/// and every judged check over time. It's for the learner's eyes, so it
+/// never includes a check's key or candidate.
+///
+/// While a check waits it leaves out every misconception and every note,
+/// not only those near the check: a check can be built to embody one (A5
+/// T1), so what went missing would say what the check is about.
 pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
     let root = PathBuf::from(plugin_state::normalize_workspace_root(
         &ctx.resolve_workspace(args),
@@ -872,30 +886,210 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
             }
         }
     }
+    let waiting = session.pending_candidate.as_ref();
+    let held = waiting.is_some();
+    let mut logs = if held {
+        vec![Vec::new(); session.map.parts.len()]
+    } else {
+        view_logs(&session)
+    };
     let parts: Vec<Value> = session
         .map
         .parts
         .iter()
-        .map(|p| {
+        .zip(logs.iter_mut())
+        .map(|(p, log)| {
             json!({
                 "id": p.id,
                 "title": p.title,
                 "note": p.note,
-                "status_label": p.status.label(),
+                "status": p.status,
+                "depends_on": p.depends_on,
                 "concepts": p.concepts,
-                "log": p.log,
+                "log": std::mem::take(log),
+                "log_count": if held { 0 } else { p.log.len() },
+                "has_log": !p.log.is_empty(),
                 "summary": p.summary,
+                "objections": p.objections.len(),
+                "review_missed": p.review_missed,
+                "review_caught": p.review_caught,
             })
         })
         .collect();
+
+    let prerequisites = ctx.store.prerequisites().unwrap_or_default();
+    let mut concepts = concept_views_json(ctx, &session, &concept_ids);
+    for c in &mut concepts {
+        let id = c["id"].as_str().unwrap_or("").to_string();
+        let needs: Vec<&String> = prerequisites
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|n| concept_ids.contains(n))
+            .collect();
+        c["needs"] = json!(needs);
+        // Only what a verdict already told you. One found in your log is
+        // what the next check is built to embody (A5 T1): naming it first
+        // would turn that check into a test of memory.
+        let statements: Vec<String> = c["open_misconceptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|_| !held)
+            .filter_map(Value::as_str)
+            .filter_map(|m| ctx.store.misconception(m).ok().flatten())
+            .filter(|m| m.source == "judge")
+            .map(|m| m.statement)
+            .collect();
+        c["open_misconceptions"] = json!(statements);
+    }
+
+    let events = ctx
+        .store
+        .events(&understanding::workspace_key(&session.cwd), &concept_ids)
+        .unwrap_or_default();
+    let here = ctx.store.verdict_event_ids(&session.id).unwrap_or_default();
+    let verdict_parts = ctx.store.verdict_parts(&session.id).unwrap_or_default();
+    let mut checks = check_history(&events, &here, &verdict_parts, &session.map.parts);
+    checks.drain(..checks.len().saturating_sub(VIEW_CHECKS));
+
+    // Ending a session only turns the folder's guard off; the session
+    // itself stays, so the view can still show it as a record. A session
+    // the folder never had a guard for (the terminal app's) hasn't ended.
+    let ended = matches!(
+        plugin_state::get(&ctx.store, &session.cwd),
+        Ok(Some(p)) if !p.active || p.session_id != session.id
+    );
+
     json!({
         "has_session": true,
+        "ended": ended,
         "goal": session.goal,
         "active_part": session.active,
         "parts": parts,
-        "concepts": concept_views_json(ctx, &session, &concept_ids),
-        "check_waiting": session.pending_candidate.is_some(),
+        "concepts": concepts,
+        "checks": checks,
+        "check_waiting": held,
+        "check_waiting_part": waiting.map(|c| c.part_id.as_str()),
     })
+}
+
+/// Each part's log for the view, in map order: the newest entries, clipped,
+/// the active part's first while the total lasts.
+fn view_logs(session: &Session) -> Vec<Vec<String>> {
+    let parts = &session.map.parts;
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| session.active.as_deref() != Some(parts[i].id.as_str()));
+    let mut left = VIEW_LOG_TOTAL_CHARS;
+    let mut out = vec![Vec::new(); parts.len()];
+    for i in order {
+        let mut kept = Vec::new();
+        for entry in parts[i].log.iter().rev().take(VIEW_LOG_ENTRIES) {
+            let entry = clip(entry, VIEW_LOG_CHARS);
+            let n = entry.chars().count();
+            if n > left {
+                left = 0;
+                break;
+            }
+            left -= n;
+            kept.push(entry);
+        }
+        kept.reverse();
+        out[i] = kept;
+    }
+    out
+}
+
+/// Judged checks and reviews, oldest first: one entry per candidate, with
+/// every concept it checked. A passed check on a flawed worked answer says
+/// so (`flawed: true`): that pass is what makes a concept solid, and the
+/// verdict is in, so it gives nothing away. Failed checks don't carry it.
+///
+/// The history is the folder's, so `this_session` says which were judged
+/// in this session (`here` holds their event ids), and `part` which part
+/// of it each was about: as recorded, or for verdicts from before that was
+/// kept, the one part holding all its concepts, if only one does.
+fn check_history(
+    events: &[understanding::Event],
+    here: &std::collections::HashSet<i64>,
+    verdict_parts: &HashMap<String, String>,
+    parts: &[Part],
+) -> Vec<Value> {
+    // A verdict's events are written together, so a check's concepts are
+    // neighbours. Older checks carry an empty id and are never merged.
+    let mut checks: Vec<(Option<&str>, Value)> = Vec::new();
+    for e in events {
+        let (kind, passed) = match e.kind {
+            EventKind::Pass => ("check", true),
+            EventKind::Fail => ("check", false),
+            EventKind::ReviewOk => ("review", true),
+            EventKind::ReviewMissed => ("review", false),
+            _ => continue,
+        };
+        let reference = e.reference.as_deref().filter(|r| !r.is_empty());
+        let this_session = here.contains(&e.id);
+        if let Some((r, c)) = checks.last_mut()
+            && reference.is_some()
+            && *r == reference
+            && c["kind"] == kind
+            && c["this_session"] == this_session
+        {
+            let concepts = c["concepts"].as_array_mut().expect("built below");
+            if !concepts.iter().any(|x| x == e.concept.as_str()) {
+                concepts.push(json!(e.concept));
+            }
+            continue;
+        }
+        let mut c = json!({
+            "at": e.at,
+            "kind": kind,
+            "passed": passed,
+            "concepts": [e.concept],
+            "this_session": this_session,
+        });
+        if e.kind == EventKind::Pass && e.detail["flawed"].as_bool() == Some(true) {
+            c["flawed"] = json!(true);
+        }
+        checks.push((reference, c));
+    }
+    checks
+        .into_iter()
+        .map(|(reference, mut c)| {
+            let part = if c["this_session"] == true {
+                reference
+                    .and_then(|r| verdict_parts.get(r))
+                    .map(String::as_str)
+                    .or_else(|| {
+                        let concepts = c["concepts"].as_array().expect("built above");
+                        let holding: Vec<&Part> = parts
+                            .iter()
+                            .filter(|p| {
+                                concepts
+                                    .iter()
+                                    .all(|x| p.concepts.iter().any(|pc| x == pc.as_str()))
+                            })
+                            .collect();
+                        match holding[..] {
+                            [only] => Some(only.id.as_str()),
+                            _ => None,
+                        }
+                    })
+            } else {
+                None
+            };
+            c["part"] = json!(part);
+            c
+        })
+        .collect()
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -3769,5 +3963,267 @@ mod tests {
         assert_eq!(active_ids, vec![second_sid]);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// While a check waits, nothing in the view says what it's about: the
+    /// concepts it checks look like the others, and the misconception it
+    /// was built on is gone along with every other one, wherever it sits.
+    /// One found in your log never shows; one a verdict told you does.
+    #[tokio::test]
+    async fn the_session_view_gives_nothing_away_while_a_check_waits() {
+        let dir = std::env::temp_dir().join(format!("pf-held-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = test_ctx(&dir);
+        call_tool(
+            &ctx,
+            "pathfinder_session",
+            json!({
+                "action": "start",
+                "goal": "Learn optics",
+                "map": {
+                    "brief": "Two parts.",
+                    "concepts": [
+                        {"id": "snell", "label": "Snell's law", "domain": "optics"},
+                        {"id": "speed", "label": "Speed of light", "domain": "optics"},
+                        {"id": "focus", "label": "Focal length", "domain": "optics"}
+                    ],
+                    "parts": [
+                        {"id": "refr", "title": "Refraction", "concepts": ["snell", "speed"]},
+                        {"id": "lens", "title": "Lenses", "concepts": ["focus"]}
+                    ]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        call_tool(
+            &ctx,
+            "pathfinder_record_event",
+            json!({"kind": "log_entry", "part_id": "lens", "text": "NOTE-ON-LENS"}),
+        )
+        .await
+        .unwrap();
+        let session = ctx.load_session_optional(&dir, &json!({})).unwrap();
+        let ws = understanding::workspace_key(&session.cwd);
+        for (id, concept, source) in [("m-judge", "speed", "judge"), ("m-log", "focus", "log")] {
+            ctx.store
+                .add_misconception(
+                    &ws,
+                    &understanding::Misconception {
+                        id: id.into(),
+                        concept: concept.into(),
+                        statement: format!("STATEMENT-{source}"),
+                        source: source.into(),
+                    },
+                )
+                .unwrap();
+            ctx.store
+                .append_events(
+                    &ws,
+                    &session.id,
+                    &[NewEvent::new(concept, EventKind::MisconceptionShown).reference(id)],
+                    1,
+                )
+                .unwrap();
+        }
+        let concept = |view: &Value, id: &str| -> Value {
+            view["concepts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .unwrap()
+                .clone()
+        };
+
+        let view = session_view(&ctx, &json!({}));
+        assert_eq!(
+            concept(&view, "speed")["open_misconceptions"],
+            json!(["STATEMENT-judge"])
+        );
+        assert_eq!(concept(&view, "focus")["open_misconceptions"], json!([]));
+        assert!(!view.to_string().contains("STATEMENT-log"));
+        assert_eq!(view["parts"][1]["log"], json!(["NOTE-ON-LENS"]));
+
+        // A check on Snell's law alone, built on the misconception on
+        // another part's concept.
+        call_tool(
+            &ctx,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "refr",
+                "subagent": true,
+                "candidate": "CANDIDATE",
+                "flawed": true,
+                "key_reason": "KEY",
+                "targets": ["snell"],
+                "misconception_id": "m-log"
+            }),
+        )
+        .await
+        .unwrap();
+        let view = session_view(&ctx, &json!({}));
+        let text = view.to_string();
+        for hidden in ["STATEMENT", "NOTE-ON-LENS", "CANDIDATE", "KEY", "withheld"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+        let shapes: Vec<Value> = ["snell", "speed", "focus"]
+            .iter()
+            .map(|id| {
+                let mut c = concept(&view, id);
+                for k in ["id", "label"] {
+                    c.as_object_mut().unwrap().remove(k);
+                }
+                c
+            })
+            .collect();
+        assert_eq!(shapes[0], shapes[1]);
+        assert_eq!(shapes[0], shapes[2]);
+        for p in view["parts"].as_array().unwrap() {
+            assert_eq!(p["log"], json!([]));
+            assert_eq!(p["log_count"], 0);
+        }
+        // Whether a part has notes at all gives nothing away.
+        assert_eq!(view["parts"][0]["has_log"], false);
+        assert_eq!(view["parts"][1]["has_log"], true);
+
+        call_tool(
+            &ctx,
+            "pathfinder_check_judge",
+            json!({"subagent": true, "user_judgment": "Wrong.", "pass": false, "feedback": "No."}),
+        )
+        .await
+        .unwrap();
+        let view = session_view(&ctx, &json!({}));
+        assert_eq!(view["check_waiting"], false);
+        assert_eq!(view["checks"][0]["part"], "refr");
+        assert_eq!(view["checks"][0]["this_session"], true);
+        assert_eq!(view["parts"][1]["log"], json!(["NOTE-ON-LENS"]));
+        assert!(!view.to_string().contains("STATEMENT-log"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn verdict(id: i64, concept: &str, kind: EventKind, reference: &str) -> understanding::Event {
+        understanding::Event {
+            id,
+            workspace: "/w".into(),
+            concept: concept.into(),
+            kind,
+            reference: Some(reference.into()),
+            detail: json!({"flawed": false}),
+            at: 100 + id,
+        }
+    }
+
+    /// The view marks the passes on a flawed worked answer, since those are
+    /// what make a concept solid; fails and reviews carry no such mark.
+    #[test]
+    fn the_check_history_marks_passes_on_a_flawed_answer() {
+        let ev = |id: i64, concept: &str, kind: EventKind, reference: &str, flawed: bool| {
+            understanding::Event {
+                detail: json!({"flawed": flawed}),
+                ..verdict(id, concept, kind, reference)
+            }
+        };
+        let history = check_history(
+            &[
+                ev(1, "a", EventKind::Pass, "k1", false),
+                ev(2, "a", EventKind::Pass, "k2", true),
+                ev(3, "b", EventKind::Pass, "k2", true),
+                ev(4, "a", EventKind::Fail, "k3", true),
+                ev(5, "a", EventKind::ReviewOk, "r1", true),
+            ],
+            &Default::default(),
+            &HashMap::new(),
+            &[],
+        );
+        assert_eq!(history.len(), 4);
+        assert!(history[0].get("flawed").is_none());
+        assert_eq!(history[1]["flawed"], true);
+        assert_eq!(history[1]["concepts"], json!(["a", "b"]));
+        assert!(history[2].get("flawed").is_none());
+        assert!(history[3].get("flawed").is_none());
+    }
+
+    /// Checks saved before they had an id all carry an empty one; each is
+    /// still its own check, and only a check's own events are merged.
+    #[test]
+    fn the_check_history_keeps_checks_without_an_id_apart() {
+        let history = check_history(
+            &[
+                verdict(1, "a", EventKind::Pass, ""),
+                verdict(2, "a", EventKind::Fail, ""),
+                verdict(3, "a", EventKind::Pass, ""),
+                verdict(4, "a", EventKind::Pass, "k1"),
+                verdict(5, "b", EventKind::Pass, "k1"),
+                verdict(6, "a", EventKind::Fail, "k2"),
+                verdict(7, "c", EventKind::Pass, "k1"),
+            ],
+            &Default::default(),
+            &HashMap::new(),
+            &[],
+        );
+        let passed: Vec<bool> = history
+            .iter()
+            .map(|c| c["passed"].as_bool().unwrap())
+            .collect();
+        assert_eq!(passed, [true, false, true, true, false, true]);
+        assert_eq!(history[3]["concepts"], json!(["a", "b"]));
+        assert_eq!(history[5]["concepts"], json!(["c"]));
+    }
+
+    /// The history is the folder's: a check from another session isn't
+    /// this session's, and a check on a concept two parts share belongs to
+    /// the part it was started on, not to both.
+    #[test]
+    fn the_check_history_says_which_part_each_check_was_about() {
+        let mut p1 = Part::new("p1".into(), "One".into(), String::new(), vec![]);
+        p1.concepts = vec!["a".into()];
+        let mut p2 = Part::new("p2".into(), "Two".into(), String::new(), vec![]);
+        p2.concepts = vec!["a".into(), "b".into()];
+        let recorded = HashMap::from([("k1".to_string(), "p1".to_string())]);
+        let history = check_history(
+            &[
+                verdict(1, "a", EventKind::Pass, "k0"),
+                verdict(2, "a", EventKind::Fail, "k1"),
+                verdict(3, "b", EventKind::Pass, "k2"),
+                verdict(4, "a", EventKind::Pass, ""),
+            ],
+            &[2, 3, 4].into(),
+            &recorded,
+            &[p1, p2],
+        );
+        assert_eq!(history[0]["this_session"], false);
+        assert_eq!(history[0]["part"], Value::Null);
+        assert_eq!(history[1]["this_session"], true);
+        assert_eq!(history[1]["part"], "p1");
+        // Older checks have no part recorded: the one part holding all
+        // their concepts, and none when two do.
+        assert_eq!(history[2]["part"], "p2");
+        assert_eq!(history[3]["part"], Value::Null);
+    }
+
+    /// A long session's notes stay within one total, the newest of the
+    /// active part's kept first.
+    #[test]
+    fn the_view_keeps_the_notes_within_one_total() {
+        let mut session = Session::new("s".into(), PathBuf::from("/w"));
+        let entry = "x".repeat(VIEW_LOG_CHARS);
+        for i in 0..40 {
+            let mut p = Part::new(format!("p{i}"), format!("Part {i}"), String::new(), vec![]);
+            p.log = (0..VIEW_LOG_ENTRIES)
+                .map(|n| format!("{n} {entry}"))
+                .collect();
+            session.map.parts.push(p);
+        }
+        session.active = Some("p39".into());
+        let logs = view_logs(&session);
+        let total: usize = logs.iter().flatten().map(|l| l.chars().count()).sum();
+        assert!(total <= VIEW_LOG_TOTAL_CHARS, "{total}");
+        assert_eq!(logs[39].len(), VIEW_LOG_ENTRIES);
+        assert!(logs[39].last().unwrap().starts_with("59 "));
+        assert!(logs[0].len() > logs[3].len());
+        assert!(logs[38].is_empty());
     }
 }
