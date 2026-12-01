@@ -2,6 +2,10 @@
 
 What changed in each release of Pathfinder, newest first. `pathfinder update` shows the newest section.
 
+## 0.7.8
+
+- **Web search works with `site:` in the query.** Agents in other harnesses sometimes narrow a search with `site:example.org`, `filetype:pdf` or `-forum`. Pathfinder took those apart into words like "site", "example" and "org", and a result line had to hold half of the first five words, so such a search came back **Not found**, suggesting you look for "site" and "org". An excluded word even became one a line had to hold. `/web` in the terminal had the same problem, and the paper catalogues (OpenAlex, arXiv) got the operators as search words. Now operators and excluded words are left out of the words a line is kept by and out of what the catalogues are asked. Brave, which understands them, still gets the query as written.
+
 ## 0.7.7
 
 - **`pathfinder auth` tells you about the web search keys.** The Brave Search and OpenAlex keys had commands (`pathfinder auth set brave`, `pathfinder auth set openalex`), but you could only find them in the reference docs: `pathfinder auth --help` showed your account status instead of the help, `pathfinder auth set --help` named only the model accounts, and the status didn't mention search at all. `--help` and `-h` now show the help after any auth command, the help lists the Brave, OpenAlex and Gemini keys on lines of their own, `pathfinder auth status` ends with a Web search section saying which keys you have and how to add a missing one, and `pathfinder auth set` without a name lists those keys too.

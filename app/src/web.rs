@@ -165,6 +165,62 @@ fn page_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// Operators only a web search engine understands. The paper catalogues read
+/// `site:example.org` as the words "site", "example" and "org", and no result
+/// line holds those.
+const OPERATORS: &[&str] = &[
+    "site",
+    "filetype",
+    "inurl",
+    "intitle",
+    "intext",
+    "allintitle",
+    "allinurl",
+    "allintext",
+    "inanchor",
+    "related",
+    "before",
+    "after",
+    "lang",
+    "loc",
+];
+
+/// The query without its search operators: `site:…`, `-filetype:…`,
+/// `site: example.org`, and `-word` exclusions (a line holding an excluded
+/// word is the opposite of what was asked).
+pub fn without_operators(q: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut words = q.split_whitespace();
+    while let Some(w) = words.next() {
+        let bare = w.trim_start_matches('-');
+        if let Some((op, value)) = bare.split_once(':')
+            && OPERATORS.contains(&op.to_ascii_lowercase().as_str())
+        {
+            if value.is_empty() {
+                words.next();
+            }
+            continue;
+        }
+        if w.starts_with('-') && bare.starts_with(char::is_alphabetic) {
+            continue;
+        }
+        out.push(w);
+    }
+    out.join(" ")
+}
+
+/// The words a result line is kept by, from a query or the user's terms.
+/// A query of nothing but operators keeps its old words rather than none:
+/// with no words, every line would be thrown away.
+pub fn line_words(q: &str) -> Vec<String> {
+    let words = sources::keywords(&without_operators(q));
+    if words.is_empty() {
+        sources::keywords(q)
+    } else {
+        words
+    }
+}
+
 /// Searches papers for every query and the web for the first, and returns
 /// the lines of each result that hold at least half of `words`. Offline in
 /// `local_only` mode and in tests.
@@ -187,7 +243,11 @@ pub async fn search(queries: &[String], words: &[String]) -> WebFound {
     // One query at a time: the catalogues rate-limit bursts.
     let papers = async {
         let mut out = Vec::new();
-        for q in queries {
+        for q in queries.iter().map(|q| without_operators(q)) {
+            if q.is_empty() {
+                continue;
+            }
+            let q = q.as_str();
             out.push(tokio::join!(
                 openalex(&c, q, openalex_key.as_deref()),
                 arxiv(&c, q)
@@ -522,6 +582,30 @@ mod tests {
         let r = reqwest::get(format!("http://{addr}/")).await.unwrap();
         let body = read_capped(r, 100_000).await.unwrap();
         assert_eq!(body.len(), 100_000);
+    }
+
+    #[test]
+    fn search_operators_are_left_out_for_the_catalogues() {
+        assert_eq!(
+            without_operators("site:example.org wave speed -FileType:pdf intitle:x"),
+            "wave speed"
+        );
+        assert_eq!(without_operators("site:example.org"), "");
+        assert_eq!(
+            without_operators("site: example.org wave before:2020 -forum"),
+            "wave"
+        );
+        // A colon in an ordinary word isn't an operator, nor is a minus sign.
+        assert_eq!(
+            without_operators("ratio 3:2 note: -273 https://example.org"),
+            "ratio 3:2 note: -273 https://example.org"
+        );
+    }
+
+    #[test]
+    fn a_query_of_only_operators_keeps_its_words() {
+        assert_eq!(line_words("site:example.org wave -forum"), ["wave"]);
+        assert_eq!(line_words("site:example.org"), ["site", "example", "org"]);
     }
 
     #[test]
