@@ -1,9 +1,10 @@
 // Runs the session view page's script (app/src/mcp_view.html) against a
 // fake MCP Apps host and a minimal DOM: the handshake, host theme and
 // display modes, size reports, loading on a tool result, the newest load
-// winning, what the view says to do next, the map's wire lanes, notes
-// staying folded until asked for, the error and empty paths, and answers
-// to host requests.
+// winning, what the view says to do next, how concepts are counted and
+// named, why a shaky concept is still shaky, the map's columns and wire
+// lanes, notes staying folded until asked for, the error and empty paths,
+// and answers to host requests.
 // Usage: node view_page.js <page.html>; exits non-zero on a failure.
 const fs = require("fs");
 const vm = require("vm");
@@ -33,7 +34,7 @@ function all(n, pred, out = []) { if (pred(n)) out.push(n); (n.children || []).f
 const byKey = (root, k) => all(root, (n) => n.attrs && n.attrs["data-k"] === k)[0];
 const click = (n) => n.listeners.click({ preventDefault() {} });
 
-const ids = { main: node("main"), where: node("span"), refresh: node("button"), expand: node("button") };
+const ids = { main: node("main"), where: node("div"), refresh: node("button"), expand: node("button"), legend: node("button"), status: node("p") };
 ids.expand.attrs.hidden = "";
 const root = node("html");
 const sent = [];
@@ -106,17 +107,18 @@ const view = (goal) => ({
   await tick();
   deliver({ jsonrpc: "2.0", id: first.id, result: { content: [{ type: "text", text: JSON.stringify(view("Old")) }] } });
   await tick();
-  check(shown().includes("New") && !shown().includes("Old"), "newest load renders");
+  check(ids.where.textContent.includes("New") && !ids.where.textContent.includes("Old"), "newest load renders");
   check(shown().includes("1 of 2 concepts shown in a check"), "headline counts shown concepts");
-  check(shown().includes("C two isn't checked yet"), "names the concept still to check");
+  check(shown().includes("Not checked yet: C two"), "names the concept still to check");
   check(shown().includes("1 of 2 parts understood"), "parts tally");
   check(shown().includes("Light speeds up in glass."), "open misconception in plain words");
   check(shown().includes("Part <img>"), "titles are text");
   check(!shown().includes("a note") && !shown().includes("first <script>"), "notes stay folded");
+  check(!("hidden" in ids.legend.attrs), "the marks are explained once there's a map");
 
   // Open the part, then its notes.
   click(byKey(ids.main, "row-p2"));
-  check(shown().includes("Builds on") && shown().includes("Needs first: C one"), "part detail shows what it builds on");
+  check(shown().includes("Builds on Part <img>.") && shown().includes("Needs first: C one"), "part detail says what it builds on");
   check(!shown().includes("a note"), "notes still folded in the detail");
   click(byKey(ids.main, "notes-p2"));
   check(shown().includes("a note"), "notes shown on request");
@@ -124,7 +126,45 @@ const view = (goal) => ({
   click(byKey(ids.main, "tab-checks"));
   check(shown().includes("1 of 1") && shown().includes("Right · C one"), "check history");
   click(byKey(ids.main, "tab-concepts"));
-  check(shown().includes("Still shaky") && shown().includes("Not checked yet") === false, "concepts grouped by state");
+  check(shown().includes("Not checked yet") && !shown().includes("Shaky"), "concepts grouped by the same words as the top");
+
+  // Only a verdict makes a concept shaky. A misconception from the log
+  // doesn't, and while a check waits it's withheld, so going by it would
+  // give the check away.
+  check(pf.conceptState({ state: "shown", open_misconceptions: ["x"] }) === "shown", "a log misconception doesn't demote");
+  check(pf.conceptState({ state: "shown", open_misconceptions: [], withheld: true }) === "shown", "a waiting check changes nothing");
+  check(pf.conceptState({ state: "claimed" }) === "none" && pf.conceptState({ state: "delegated" }) === "none", "claims and hand-offs aren't checks");
+  const sv = view("x");
+  sv.concepts[1].state = "shaky";
+  sv.checks = [
+    { at: t0 - 300, kind: "check", passed: false, concepts: ["c2"] },
+    { at: t0 - 200, kind: "review", passed: true, concepts: ["c2"] },
+  ];
+  check(/^Catching the flaw in review didn't clear it\. It stays shaky until you pass a check built on/.test(pf.shakyWhy(sv, sv.concepts[1])), "a caught flaw doesn't clear a misconception");
+  sv.concepts[1].open_misconceptions = [];
+  check(pf.shakyWhy(sv, sv.concepts[1]).endsWith("until a check on it passes."), "without a misconception, a pass clears it");
+  check(pf.shakyWhy(sv, sv.concepts[0]) === null, "nothing to explain for a shown concept");
+  const g = pf.conceptGroups({ ...sv, concepts: [...sv.concepts, { id: "c3", label: "C three", state: "unknown" }], active_part: "p1" });
+  check(g.shaky.length === 1 && g.shown.length === 1 && g.none.map((c) => c.id).join() === "c3", "groups by the four words");
+
+  // The map strip: a part one column right of what it builds on.
+  const d = pf.dagLayout([
+    { id: "a" }, { id: "b", depends_on: ["a"] }, { id: "c", depends_on: ["a"] },
+    { id: "d", depends_on: ["b", "c"] }, { id: "e", depends_on: ["a", "d"] }, { id: "f", depends_on: ["f", "zz"] },
+  ]);
+  check(d.cols === 4 && d.at.a.col === 0 && d.at.b.col === 1 && d.at.d.col === 2 && d.at.e.col === 3 && d.at.f.col === 0, "columns by what parts build on, got " + JSON.stringify(d.at));
+  check(d.rows === 2 && d.at.b.row !== d.at.c.row, "parts in one column don't overlap");
+  check(pf.dagLayout([{ id: "x", depends_on: ["y"] }, { id: "y", depends_on: ["x"] }]).cols >= 1, "a loop in the map doesn't hang it");
+
+  // Notes open with what was read; that becomes a source line.
+  const np = pf.noteParts("User read notes.md:7-11 and 41-43. In their words: Earth is closest in January.");
+  check(np.src === "notes.md:7-11 and 41-43" && np.text === "Earth is closest in January.", "source split off, got " + JSON.stringify(np));
+  check(pf.noteParts("User: null is the default.").text === "null is the default." && pf.noteParts("I read it twice.").src === null, "other notes kept as they are");
+
+  // A review that counts is one where you caught the planted flaw.
+  pf.render({ ...sv, concepts: view("x").concepts });
+  click(byKey(ids.main, "tab-checks"));
+  check(shown().includes("Caught the planted flaw · C two") && !shown().includes("approved"), "a caught flaw is named as one");
 
   // What to do next.
   const v = view("x");
@@ -173,6 +213,7 @@ const view = (goal) => ({
   deliver({ jsonrpc: "2.0", id: last().id, result: { structuredContent: { has_session: false } } });
   await tick();
   check(shown().includes("No session in this folder yet") && shown().includes("You could say"), "no session gets people started");
+  check("hidden" in ids.legend.attrs, "no marks to explain without a session");
 
   deliver({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light" } });
   check(root.attrs["data-theme"] === "light", "theme change followed");
