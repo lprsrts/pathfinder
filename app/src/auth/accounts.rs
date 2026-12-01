@@ -687,6 +687,7 @@ mod tests {
             "{set}"
         );
         assert!(!set.contains("VERYSECRET"), "{set}");
+        assert!(!set.contains("oa-key"), "{set}");
     }
 
     #[test]

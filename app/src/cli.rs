@@ -24,14 +24,13 @@ const AUTH_USAGE: &str = "Usage:
                                                 --forget also drops the ChatGPT registration
   pathfinder auth status                        Your accounts, search keys and what each uses
   pathfinder auth set <account> [--stdin]       Same as `auth login <account>`
+  pathfinder auth remove <provider>             Remove Pathfinder's stored key (also the keys below)
+  pathfinder auth import <provider>             Copy a <provider>-api-key macOS keychain item
 
 Keys that aren't model accounts:
   pathfinder auth set brave                     Brave Search: web pages for `/web` and online answers
-  pathfinder auth set openalex                  OpenAlex: past its few free searches a day
-  pathfinder auth set gemini                    Gemini Decision 1: a decision service
-
-  pathfinder auth remove <provider>             Remove Pathfinder's stored key (these three too)
-  pathfinder auth import <provider>             Copy a <provider>-api-key macOS keychain item";
+  pathfinder auth set openalex                  OpenAlex: more than its few free searches a day
+  pathfinder auth set gemini                    Gemini Decision 1: a decision service for the gate";
 
 pub async fn auth(args: &[String]) -> Result<()> {
     let creds = Credentials::system();
@@ -42,7 +41,7 @@ pub async fn auth(args: &[String]) -> Result<()> {
         .map(String::as_str)
         .filter(|a| !a.starts_with("--"))
         .collect();
-    if wants_help(args) {
+    if wants_help(args, &positional) {
         println!("{AUTH_USAGE}");
         return Ok(());
     }
@@ -125,8 +124,8 @@ pub async fn auth(args: &[String]) -> Result<()> {
 
 /// `auth help`, or `--help`/`-h` after any auth command. Without this,
 /// `auth --help` showed the status and `auth set --help` started a login.
-fn wants_help(args: &[String]) -> bool {
-    args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "--help" || a == "-h")
+fn wants_help(args: &[String], positional: &[&str]) -> bool {
+    positional.first() == Some(&"help") || args.iter().any(|a| a == "--help" || a == "-h")
 }
 
 pub async fn models(args: &[String]) -> Result<()> {
@@ -420,16 +419,11 @@ fn status(creds: &Credentials) -> Result<()> {
     let cfg = Config::load();
     let catalog = cfg.catalog();
     // A status report: nothing is cut; a long line wraps in the terminal.
-    let search = if cfg.local_only {
-        Vec::new()
-    } else {
-        accounts::search_lines(creds, &process_env)
-    };
     for line in status_text(
         &account_rows(creds, &cfg),
         cfg.local_only,
         catalog.len(),
-        search,
+        accounts::search_lines(creds, &process_env),
     ) {
         println!("{line}");
     }
@@ -437,7 +431,8 @@ fn status(creds: &Credentials) -> Result<()> {
 }
 
 /// `auth status`: the accounts, then how many models the pickers list (the
-/// same catalog: discovered, CLI and server models), then the search keys.
+/// same catalog: discovered, CLI and server models), then the search keys
+/// unless local only, which doesn't search online.
 fn status_text(
     views: &[accounts::RowView],
     local_only: bool,
@@ -454,7 +449,7 @@ fn status_text(
         1 => "1 model listed; `pathfinder models` shows it.".into(),
         n => format!("{n} models listed; `pathfinder models` shows them."),
     });
-    if !search.is_empty() {
+    if !local_only && !search.is_empty() {
         out.push(String::new());
         out.extend(search);
     }
@@ -917,19 +912,27 @@ mod tests {
             with_search.ends_with("`pathfinder auth login` connects an account.\n\nWeb search"),
             "{with_search}"
         );
+        let local = super::status_text(&[], true, 0, vec!["Web search".into()]).join("\n");
+        assert!(!local.contains("Web search"), "{local}");
     }
 
     #[test]
     fn help_is_asked_for_after_any_auth_command() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let wants = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            let positional: Vec<&str> =
+                a.iter().copied().filter(|s| !s.starts_with("--")).collect();
+            super::wants_help(&args, &positional)
+        };
         for asked in [
             &["--help"][..],
             &["-h"],
             &["help"],
+            &["--stdin", "help"],
             &["set", "--help"],
             &["login", "-h"],
         ] {
-            assert!(super::wants_help(&args(asked)), "{asked:?}");
+            assert!(wants(asked), "{asked:?}");
         }
         for not in [
             &[][..],
@@ -937,7 +940,20 @@ mod tests {
             &["set", "brave"],
             &["login", "--stdin"],
         ] {
-            assert!(!super::wants_help(&args(not)), "{not:?}");
+            assert!(!wants(not), "{not:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn help_comes_before_any_auth_command_runs() {
+        // Without a terminal, `auth set` and `auth login` with no account
+        // fail, so an Ok here means the help was printed instead.
+        if crate::prompt::interactive() {
+            return;
+        }
+        for cmd in ["set", "login", "logout"] {
+            let args = [cmd.to_string(), "--help".to_string()];
+            assert!(super::auth(&args).await.is_ok(), "{cmd}");
         }
     }
 
