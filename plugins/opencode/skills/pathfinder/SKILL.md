@@ -12,7 +12,7 @@ compatibility: >-
   connected via MCP (pathfinder mcp) or CLI fallback (pathfinder tool).
 metadata:
   author: Alper Sarıtaş
-  version: "0.7.3"
+  version: "0.7.4"
   homepage: https://pathfinder.lprsrts.com
 ---
 
@@ -28,7 +28,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
 
 - **Start:** Call `pathfinder_session` with `action: "start"` when the user enters Pathfinder mode. If the goal is already clear, pass the map in the same call (`map`, see §2) so the session opens mapped and focused in one round trip. The start result lists the workspace `files`: open the relevant ones with `pathfinder_source` `open` instead of searching first. Zero external LLM API keys are needed in Pathfinder: Examiner and Judge always run in `host_subagent` mode using your host harness's own model, while an optional decision-model key upgrades leak gating and hunk tagging (`decision_model: "configured" | "deterministic_only"`). Mention the returned `capabilities.limits` briefly when relevant (see [references/honesty-boundaries.md](references/honesty-boundaries.md)).
 - **Status:** `pathfinder_session` with `action: "status"` when resuming or checking the active part, edit grant, or waiting secret.
-- **End:** `pathfinder_session` with `action: "end"` when the user leaves Pathfinder mode. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
+- **End:** `pathfinder_session` with `action: "end"` when the user leaves Pathfinder mode, after §2.3's check offer if it applies. This deactivates session-gated hooks (returning the harness to normal work) and returns the final `/why` and coverage summary.
 
 ## 2. Map and Focus
 
@@ -37,7 +37,7 @@ Pathfinder makes sure the user understands a task well enough to direct an agent
    - 1–4 core concepts per part with short topic `domain` tags (never raw paths or repo names).
    - Never put answers, computed results, or hints in part titles, notes, or briefs.
 2. The set result already includes the active part's `focus` (concept states, priors, next step), so no separate focus call is needed. Use `action: "focus"` only to switch parts.
-3. **Before switching parts**, if the user worked through the part they're leaving themselves (not delegated or claimed as known) and it has no judged check, don't call `focus` in that turn. Offer a check in one line, once per part: they sum the part up, then judge a candidate (§4). If they take it, switch after the verdict is judged; if they decline, switch right away, since moving on is their call. If a candidate is already waiting, ask for the verdict instead: `focus` retires it.
+3. **Before switching parts or ending the session**, if the user worked through the part they're leaving themselves (not delegated or claimed as known) and it has no judged check, don't call `focus` or `end` in that turn. Offer a check in one line, once per part: they sum the part up, then judge a candidate (§4). If they take it, switch or end after the verdict is judged; if they decline, or already said no check, do it right away, since moving on is their call. If a candidate is already waiting, ask for the verdict first (`focus` retires it, `end` leaves it unjudged); if they'd rather go anyway, go.
 4. If the work reveals a missing dependency or scope change, show the proposed change to the user first and apply it with `action: "change"` only after they accept.
 
 ## 3. Sources-Only Discipline (No Reasoning Exposure)
