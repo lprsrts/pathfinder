@@ -1011,9 +1011,12 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
   table {{ border-collapse: collapse; width: 100%; margin: 1.2rem 0; border-top: 1px solid var(--rule); }}
   td {{ padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--rule); vertical-align: baseline; }}
   td:last-child {{ text-align: right; font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; }}
-  /* A hairline frame, like the home page's copy buttons, at full width. */
+  /* Framed like the home page's copy buttons, so signing in looks like the
+     same site, and full width, so it is easy to hit on a phone. */
   button {{ display: flex; justify-content: space-between; align-items: center; width: 100%; font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink); background: transparent; border: 1px solid var(--ink); border-radius: 0; padding: 1.05rem 1.1rem; margin-top: 1rem; cursor: pointer; }}
-  button::after {{ content: "→"; font-size: 1rem; letter-spacing: 0; }}
+  /* The arrow is decoration, so it gets empty alt text and isn't read out;
+     browsers that don't know the syntax keep the first value. */
+  button::after {{ content: "→"; content: "→" / ""; font-size: 1rem; letter-spacing: 0; }}
   button:hover {{ background: rgba(127, 127, 127, .12); }}
   footer {{ border-top: 1px solid var(--rule); padding: 1.6rem 0 2.4rem; }}
   footer .wrap {{ display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }}
