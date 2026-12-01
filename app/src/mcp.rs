@@ -146,9 +146,11 @@ where
     let mut lines = read_lines(reader);
     let mut stop = std::pin::pin!(stop);
     loop {
+        // A stop wins over frames still queued: the harness is going away.
         let line = tokio::select! {
-            line = lines.recv() => line,
+            biased;
             () = &mut stop => break,
+            line = lines.recv() => line,
         };
         let Some(line) = line else { break };
         let line = line?;
@@ -503,6 +505,23 @@ mod tests {
         }
     }
 
+    /// Collects what the server writes and says when the first reply is out.
+    struct Replies {
+        out: Vec<u8>,
+        first: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl Write for Replies {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.out.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(tx) = self.first.take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn a_stop_ends_the_connection_while_stdin_stays_open() {
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -511,26 +530,22 @@ mod tests {
         let ctx = ToolContext::with_runtime(rt, store, std::env::temp_dir()).unwrap();
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client"}}}).to_string() + "\n";
         let reader = io::BufReader::new(OpenStdin(Cursor::new(init.into_bytes())));
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (replied, first_reply) = tokio::sync::oneshot::channel();
+        let mut out = Replies {
+            out: Vec::new(),
+            first: Some(replied),
+        };
+        // The stop comes once initialize is answered, while stdin stays open.
+        let stop = async {
+            let _ = first_reply.await;
+        };
 
-        let mut out = Vec::new();
-        let run = run_io(&ctx, reader, &mut out, async {
-            let _ = stopped.await;
-        });
-        let conn = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut run = std::pin::pin!(run);
-            // The initialize frame is answered before the stop comes.
-            tokio::select! {
-                _ = &mut run => panic!("ended before the stop"),
-                () = tokio::time::sleep(Duration::from_millis(200)) => {}
-            }
-            stop.send(()).unwrap();
-            run.await
-        })
-        .await
-        .expect("the stop ends the loop")
-        .unwrap();
+        let conn =
+            tokio::time::timeout(Duration::from_secs(5), run_io(&ctx, reader, &mut out, stop))
+                .await
+                .expect("the stop ends the loop")
+                .unwrap();
         assert_eq!(conn.harness, Some(Harness::Codex));
-        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+        assert_eq!(String::from_utf8(out.out).unwrap().lines().count(), 1);
     }
 }
