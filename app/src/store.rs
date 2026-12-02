@@ -64,7 +64,34 @@ fn still_mine(mine: &fs::File, path: &Path) -> bool {
             _ => false,
         }
     }
-    #[cfg(not(unix))]
+    // Windows frees a deleted file's name while handles to it are still
+    // open, so a file at the path may be a new one: compare file ids.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        fn id(file: &fs::File) -> Option<(u32, u32, u32)> {
+            // SAFETY: the handle stays open for the call, and `info` is a
+            // zeroed struct the call only writes into.
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+                return None;
+            }
+            Some((
+                info.dwVolumeSerialNumber,
+                info.nFileIndexHigh,
+                info.nFileIndexLow,
+            ))
+        }
+        let theirs = fs::File::open(path).ok();
+        match (id(mine), theirs.as_ref().and_then(id)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = mine;
         path.is_file()
@@ -184,8 +211,8 @@ impl Store {
                 };
                 let due = failed_at.is_none_or(|t| now - t >= BACKUP_RETRY_SECS)
                     && !failed_lately(backup, now);
-                // Copied before the project tables exist, so the copy is the
-                // store exactly as the older version left it.
+                // Copied before any project row is written, so the copy is
+                // the store exactly as the older version left it.
                 let copied = if due {
                     Self::write_backup(&conn, backup)
                 } else {
@@ -290,7 +317,8 @@ impl Store {
         }
         let tmp = crate::paths::pre_projects_temp(backup);
         let mut open = fs::OpenOptions::new();
-        open.write(true).create_new(true);
+        // Read too, so Windows can tell which file the handle is (`still_mine`).
+        open.read(true).write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
