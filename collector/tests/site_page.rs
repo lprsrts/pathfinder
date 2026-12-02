@@ -122,13 +122,22 @@ fn the_home_page_says_where_checks_run_and_who_sends_data() {
     let start = html.find("<h2>Your data</h2>").expect("data section");
     let section = &html[start..];
     let section = &section[..section.find("<p class=\"meta\">Built").unwrap()];
-    let gate = section
+    let data = section
         .split("<p>")
         .find(|p| p.contains("shared gate"))
         .expect("a paragraph on the shared gate");
+    let gate = &data[data.find("shared gate").unwrap()..];
+    let gate = &gate[..gate.find("TypeSafe").expect("where the gate goes")];
     for who in ["terminal app", "harness"] {
         assert!(gate.contains(who), "{who}: {gate}");
     }
+    assert!(!html.contains("terminal app’s gate check"));
+    assert!(
+        data.contains("only counts checks per person per day"),
+        "{data}"
+    );
+    // Harness users can send bug reports too, with the command.
+    assert!(data.contains("<code>pathfinder bug</code>"), "{data}");
 }
 
 #[test]

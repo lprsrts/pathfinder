@@ -653,6 +653,13 @@ mod tests {
         let (s, html) = join(&st, "GET", &code.to_lowercase(), Some("friend@example.com")).await;
         assert_eq!(s, StatusCode::OK);
         assert!(html.contains(&code) && html.contains("Link this computer"));
+        // The shared gate goes through the server from a harness too, and
+        // the server keeps only a daily count per person.
+        let gate = &html[html.find("shared gate").unwrap()..];
+        let gate = &gate[..gate.find("TypeSafe").unwrap()];
+        assert!(gate.contains("harness"), "{gate}");
+        assert!(!html.contains("the terminal app’s gate check"));
+        assert!(html.contains("only counts checks per person per day"));
         let (s, html) = join(&st, "POST", &code, Some("friend@example.com")).await;
         assert_eq!(s, StatusCode::OK, "{html}");
 
