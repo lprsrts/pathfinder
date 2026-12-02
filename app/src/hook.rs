@@ -579,8 +579,9 @@ fn has_active_secret_in_db(conn: &Connection, session_id: &str) -> Result<bool> 
 }
 
 /// Candidate workspace roots to match against `plugin_sessions.workspace_root`:
-/// shared `plugin_state::normalize_workspace_root`, canonicalized `cwd`, raw
-/// `cwd`, git repo root, and ancestors.
+/// the shared `project::key_for`, canonicalized `cwd`, raw `cwd`, git repo
+/// root, and ancestors. The others stay so rows an older version keyed
+/// differently are still found.
 fn workspace_candidates(cwd: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let canonical_key = crate::project::key_for(cwd);

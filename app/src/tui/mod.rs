@@ -2665,7 +2665,7 @@ impl App {
             .filter(|(s, _)| !s.history.is_empty())
             .collect();
         if threads.iter().all(|(s, _)| s.id == self.session.id) {
-            self.status = "No earlier threads in this folder.".into();
+            self.status = "No earlier threads in this repo or folder.".into();
             return;
         }
         let items = threads
@@ -5951,7 +5951,7 @@ mod tests {
         let (mut app, _rx, store) = test_app();
         app.on_key(ctrl(KeyCode::Char('o')));
         assert!(app.modal.is_none());
-        assert_eq!(app.status, "No earlier threads in this folder.");
+        assert_eq!(app.status, "No earlier threads in this repo or folder.");
 
         app.session.push_turn("user", "this one");
         store.save_session(&app.session).unwrap();

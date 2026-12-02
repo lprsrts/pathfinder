@@ -20,9 +20,14 @@ use crate::understanding;
 /// The longest project name made from a folder name.
 const MAX_NAME_CHARS: usize = 40;
 
-/// Settings keys in the `settings` table.
+// Kept in `settings`, not in their own columns, so adding one later needs no
+// schema change an older binary would trip over.
 const MIGRATED_AT: &str = "projects_migrated_at";
 const DEFAULT_PROJECT: &str = "default_project";
+/// How far the last sync read the older tables (see `high_water`).
+const SYNCED_TO: &str = "projects_synced_to";
+/// When copying the store before setting up projects last failed.
+pub(crate) const BACKUP_FAILED_AT: &str = "projects_backup_failed_at";
 
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -33,7 +38,8 @@ CREATE TABLE IF NOT EXISTS projects (
     last_active INTEGER NOT NULL,
     archived INTEGER NOT NULL DEFAULT 0
 );
--- Folders a project is linked to.
+-- Repo roots (and later folders the user links), so a hook's folder can be
+-- matched to its project without walking up for `.git` each time.
 CREATE TABLE IF NOT EXISTS project_roots (
     root TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
@@ -82,9 +88,11 @@ pub(crate) const EVENT_SCOPE_SQL: &str = "COALESCE( \
      WHERE k.key = e.workspace), \
     e.workspace)";
 
-/// Every distinct scope string the older tables carry.
-const SCOPE_STRINGS_SQL: &str = "SELECT workspace AS w FROM events \
-    UNION SELECT workspace FROM ledger \
+/// Every distinct scope string the older tables carry, reading `events` and
+/// `ledger` (append-only, and the big ones) only past the ids in `?1` and
+/// `?2`, which the last sync had listed.
+const SCOPE_STRINGS_SQL: &str = "SELECT workspace AS w FROM events WHERE id > ?1 \
+    UNION SELECT workspace FROM ledger WHERE seq > ?2 \
     UNION SELECT workspace FROM misconceptions \
     UNION SELECT workspace FROM workspace_concepts \
     UNION SELECT workspace FROM concept_id_map \
@@ -146,11 +154,19 @@ pub fn resolve_through_existing_ancestor(path: &Path) -> PathBuf {
 
 /// The project `raw` (a scope string from any table) belongs to, made the
 /// first time a key is seen. Variants of one folder land in one project.
+/// Writes, so callers hold an immediate transaction: another process may be
+/// making the same project.
 pub(crate) fn project_for_key(conn: &Connection, raw: &str) -> Result<Project> {
+    project_for(conn, raw, None)
+}
+
+/// [`project_for_key`] with `key_for(raw)` worked out already, so a caller
+/// can do the file system walk before it takes the write lock.
+pub(crate) fn project_for(conn: &Connection, raw: &str, key: Option<&str>) -> Result<Project> {
     if let Some(p) = by_key(conn, raw)? {
         return Ok(p);
     }
-    let key = key_for(Path::new(raw));
+    let key = key.map_or_else(|| key_for(Path::new(raw)), str::to_string);
     let project = match by_key(conn, &key)? {
         Some(p) => p,
         None => create(conn, &key)?,
@@ -181,36 +197,52 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
+/// Makes the project for `key`, or returns the one another process made
+/// for it first.
 fn create(conn: &Connection, key: &str) -> Result<Project> {
-    let id = format!("p_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-    let name = free_name(conn, &base_name(key))?;
     let now = understanding::now();
-    conn.execute(
-        "INSERT INTO projects (id, name, key, created_at, last_active) VALUES (?1, ?2, ?3, ?4, ?4)",
-        params![id, name, key, now],
-    )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO project_keys (key, project_id) VALUES (?1, ?2)",
-        params![key, id],
-    )?;
-    if linkable(Path::new(key)) {
-        conn.execute(
-            "INSERT OR IGNORE INTO project_roots (root, project_id, kind) VALUES (?1, ?2, 'linked')",
-            params![key, id],
+    // A few tries, since another process can take the free name between
+    // the look and the insert.
+    for _ in 0..4 {
+        let id = format!("p_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let name = free_name(conn, &base_name(key))?;
+        let added = conn.execute(
+            "INSERT OR IGNORE INTO projects (id, name, key, created_at, last_active) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, name, key, now],
         )?;
+        let Some(project) = conn
+            .query_row(
+                "SELECT id, name, key FROM projects WHERE key = ?1",
+                params![key],
+                row_to_project,
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO project_keys (key, project_id) VALUES (?1, ?2)",
+            params![key, project.id],
+        )?;
+        if added > 0 && linkable(Path::new(key)) {
+            conn.execute(
+                "INSERT OR IGNORE INTO project_roots (root, project_id, kind) \
+                 VALUES (?1, ?2, 'linked')",
+                params![key, project.id],
+            )?;
+        }
+        return Ok(project);
     }
-    Ok(Project {
-        id,
-        name,
-        key: key.to_string(),
-    })
+    bail!("could not find a free project name for {key}")
 }
 
-/// A folder may be linked as a project's root unless it is the home folder
-/// or a filesystem root: those would take in every folder below them once
-/// roots are matched by prefix.
+/// Only a repo root is linked on its own: any other folder (Downloads, a
+/// temp folder) is just where a session happened to start. The home folder
+/// and a filesystem root never are, as they would take in every folder
+/// below them once roots are matched by prefix.
 fn linkable(dir: &Path) -> bool {
-    dir.is_dir()
+    dir.join(".git").exists()
         && dir.parent().is_some()
         && crate::paths::home().is_none_or(|h| dunce::canonicalize(&h).unwrap_or(h) != dir)
 }
@@ -262,12 +294,13 @@ pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let (events, ledger) = synced_to(&tx)?;
     let unlisted: Vec<String> = {
         let mut stmt = tx.prepare(&format!(
             "SELECT w FROM ({SCOPE_STRINGS_SQL}) \
              WHERE w NOT IN (SELECT key FROM project_keys) ORDER BY w"
         ))?;
-        stmt.query_map([], |r| r.get(0))?
+        stmt.query_map(params![events, ledger], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
     for raw in &unlisted {
@@ -278,8 +311,11 @@ pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
          SELECT s.id, k.project_id FROM sessions s JOIN project_keys k ON k.key = s.cwd",
         [],
     )?;
+    // `updated_at` is in seconds, so a row an older binary changed in the
+    // same second as the copy still counts as newer when anything differs.
     tx.execute(
-        "INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
+        &format!(
+            "INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
              edit_grant_part_id, edit_grant_base_tree, edit_grant_granted_at, updated_at) \
          SELECT k.project_id, ps.session_id, ps.active, ps.edit_grant_kind, ps.edit_grant_part_id, \
              ps.edit_grant_base_tree, ps.edit_grant_granted_at, ps.updated_at \
@@ -292,9 +328,13 @@ pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
              edit_grant_base_tree = excluded.edit_grant_base_tree, \
              edit_grant_granted_at = excluded.edit_grant_granted_at, \
              updated_at = excluded.updated_at \
-         WHERE excluded.updated_at > project_sessions.updated_at",
+         WHERE excluded.updated_at > project_sessions.updated_at \
+            OR (excluded.updated_at = project_sessions.updated_at AND ({}))",
+            mirror_differs("excluded", "project_sessions")
+        ),
         [],
     )?;
+    set_setting(&tx, SYNCED_TO, &high_water(&tx)?)?;
     if setting(&tx, MIGRATED_AT)?.is_none() {
         let latest: Option<String> = tx
             .query_row(
@@ -314,34 +354,89 @@ pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// SQL that is true when the `plugin_sessions` row `a` and the
+/// `project_sessions` row `b` say different things.
+fn mirror_differs(a: &str, b: &str) -> String {
+    [
+        "session_id",
+        "active",
+        "edit_grant_kind",
+        "edit_grant_part_id",
+        "edit_grant_base_tree",
+        "edit_grant_granted_at",
+    ]
+    .iter()
+    .map(|c| format!("{a}.{c} IS NOT {b}.{c}"))
+    .collect::<Vec<_>>()
+    .join(" OR ")
+}
+
+/// The last `events` id and `ledger` seq whose scope strings are all
+/// listed in `project_keys`.
+fn synced_to(conn: &Connection) -> Result<(i64, i64)> {
+    let mark = setting(conn, SYNCED_TO)?.unwrap_or_default();
+    let mut parts = mark.split(':').map(|p| p.parse::<i64>().unwrap_or(0));
+    Ok((parts.next().unwrap_or(0), parts.next().unwrap_or(0)))
+}
+
+fn high_water(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT (SELECT IFNULL(MAX(id), 0) FROM events) || ':' || \
+             (SELECT IFNULL(MAX(seq), 0) FROM ledger)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Moves the mark past events this binary just wrote under a listed key,
+/// as long as nothing unlisted came before them, so the next open doesn't
+/// read them again.
+pub(crate) fn advance_events_mark(conn: &Connection, before: i64, last: i64) -> Result<()> {
+    let (events, ledger) = synced_to(conn)?;
+    if events == before {
+        set_setting(conn, SYNCED_TO, &format!("{last}:{ledger}"))?;
+    }
+    Ok(())
+}
+
+/// Only reads, and only what changed since the last sync in the big
+/// tables, so an open with nothing new costs about the same at 50 events
+/// or 50,000.
 fn needs_sync(conn: &Connection) -> Result<bool> {
     if setting(conn, MIGRATED_AT)?.is_none() {
         return Ok(true);
     }
+    let (events, ledger) = synced_to(conn)?;
     let unlisted = conn
         .prepare(&format!(
             "SELECT 1 FROM ({SCOPE_STRINGS_SQL}) \
              WHERE w NOT IN (SELECT key FROM project_keys) LIMIT 1"
         ))?
-        .exists([])?;
-    let sessions = conn
+        .exists(params![events, ledger])?;
+    let unplaced = conn
         .prepare(
             "SELECT 1 FROM sessions WHERE id NOT IN (SELECT session_id FROM session_projects) \
              LIMIT 1",
         )?
         .exists([])?;
-    let active = conn
-        .prepare(
-            "SELECT 1 FROM plugin_sessions ps JOIN project_keys k ON k.key = ps.workspace_root \
+    if unlisted || unplaced {
+        return Ok(true);
+    }
+    // One row per folder a session was started in, so this stays small. An
+    // older binary updates these rows in place.
+    Ok(conn
+        .prepare(&format!(
+            "SELECT 1 FROM plugin_sessions ps LEFT JOIN project_keys k ON k.key = ps.workspace_root \
              LEFT JOIN project_sessions s ON s.project_id = k.project_id \
-             WHERE s.project_id IS NULL OR ps.updated_at > s.updated_at LIMIT 1",
-        )?
-        .exists([])?;
-    Ok(unlisted || sessions || active)
+             WHERE k.key IS NULL OR s.project_id IS NULL OR ps.updated_at > s.updated_at \
+                OR (ps.updated_at = s.updated_at AND ({})) LIMIT 1",
+            mirror_differs("ps", "s")
+        ))?
+        .exists([])?)
 }
 
-/// Whether the projects have been set up in this store, so the backup taken
-/// before that is no longer needed.
+/// Whether the projects have been set up in this store. Until then nothing
+/// writes a project row: the copy of the store must come first.
 pub(crate) fn migrated(conn: &Connection) -> Result<bool> {
     let has_settings = conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")?
@@ -349,7 +444,7 @@ pub(crate) fn migrated(conn: &Connection) -> Result<bool> {
     Ok(has_settings && setting(conn, MIGRATED_AT)?.is_some())
 }
 
-fn setting(conn: &Connection, k: &str) -> Result<Option<String>> {
+pub(crate) fn setting(conn: &Connection, k: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT v FROM settings WHERE k = ?1", params![k], |r| {
             r.get(0)
@@ -357,7 +452,7 @@ fn setting(conn: &Connection, k: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn set_setting(conn: &Connection, k: &str, v: &str) -> Result<()> {
+pub(crate) fn set_setting(conn: &Connection, k: &str, v: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
         params![k, v],
@@ -365,8 +460,12 @@ fn set_setting(conn: &Connection, k: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-/// Puts a session in the project of its folder, unless it has one.
+/// Puts a session in the project of its folder, unless it has one or the
+/// projects aren't set up yet (the first sync places it then).
 pub(crate) fn place_session(conn: &Connection, session_id: &str, cwd: &str) -> Result<()> {
+    if !migrated(conn)? {
+        return Ok(());
+    }
     let placed = conn
         .prepare("SELECT 1 FROM session_projects WHERE session_id = ?1")?
         .exists(params![session_id])?;
@@ -383,6 +482,9 @@ pub(crate) fn place_session(conn: &Connection, session_id: &str, cwd: &str) -> R
 /// Copies the `plugin_sessions` row for `workspace_root` to its project's
 /// `project_sessions` row, so the two stay the same while both are kept.
 pub(crate) fn mirror_plugin_session(conn: &Connection, workspace_root: &str) -> Result<()> {
+    if !migrated(conn)? {
+        return Ok(());
+    }
     let project = project_for_key(conn, workspace_root)?;
     conn.execute(
         "INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
@@ -412,10 +514,24 @@ pub struct Hint<'a> {
     pub path: Option<&'a Path>,
 }
 
+/// The project `raw` (a scope string or a folder) is in, without making one.
+pub(crate) fn lookup(conn: &Connection, raw: &str) -> Result<Option<Project>> {
+    if let Some(p) = by_key(conn, raw)? {
+        return Ok(Some(p));
+    }
+    let key = key_for(Path::new(raw));
+    if key == raw {
+        return Ok(None);
+    }
+    by_key(conn, &key)
+}
+
 /// The project a call works in: the one it names, else its session's, else
-/// the one its folder belongs to (made when the folder is new), else the
-/// store's default. An unknown name is an error that lists the names.
-pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Project> {
+/// the one its folder belongs to, else the store's default. Only reads, so
+/// a folder no project has seen yet gives `None` (callers then go by the
+/// exact folder, as before projects). An unknown name is an error that
+/// lists the names.
+pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Option<Project>> {
     if let Some(name) = hint.project {
         if let Some(p) = conn
             .query_row(
@@ -425,7 +541,7 @@ pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Project> {
             )
             .optional()?
         {
-            return Ok(p);
+            return Ok(Some(p));
         }
         let names = names(conn)?;
         bail!(
@@ -447,7 +563,7 @@ pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Project> {
             )
             .optional()?
         {
-            return Ok(p);
+            return Ok(Some(p));
         }
         let cwd: Option<String> = conn
             .query_row("SELECT cwd FROM sessions WHERE id = ?1", params![id], |r| {
@@ -455,12 +571,11 @@ pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Project> {
             })
             .optional()?;
         if let Some(cwd) = cwd {
-            place_session(conn, id, &cwd)?;
-            return project_for_key(conn, &cwd);
+            return lookup(conn, &cwd);
         }
     }
     if let Some(path) = hint.path {
-        return project_for_key(conn, &key_for(path));
+        return lookup(conn, &path.to_string_lossy());
     }
     if let Some(id) = setting(conn, DEFAULT_PROJECT)?
         && let Some(p) = conn
@@ -471,9 +586,9 @@ pub fn resolve(conn: &Connection, hint: &Hint<'_>) -> Result<Project> {
             )
             .optional()?
     {
-        return Ok(p);
+        return Ok(Some(p));
     }
-    bail!("there is no project yet")
+    Ok(None)
 }
 
 fn names(conn: &Connection) -> Result<Vec<String>> {
@@ -483,7 +598,8 @@ fn names(conn: &Connection) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The ids of the sessions in a project.
+/// Read from `session_projects`, not by matching each session's folder, so
+/// a session moved by hand counts where it was moved to.
 pub(crate) fn session_ids(conn: &Connection, project_id: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT session_id FROM session_projects WHERE project_id = ?1")?;
     let rows = stmt.query_map(params![project_id], |r| r.get(0))?;
@@ -536,14 +652,11 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
-    /// A store file as an older version left it: the same tables, none of
-    /// the project ones.
+    /// A store file as 0.8.0 left it, from that version's schema.
     fn legacy_db(path: &Path) -> Connection {
-        drop(Store::open(path).unwrap());
         let conn = Connection::open(path).unwrap();
-        for t in PROJECT_TABLES.iter().chain(&["settings"]) {
-            conn.execute(&format!("DROP TABLE {t}"), []).unwrap();
-        }
+        conn.execute_batch(include_str!("testdata/schema-0.8.0.sql"))
+            .unwrap();
         conn
     }
 
@@ -760,7 +873,7 @@ mod tests {
         // A folder that doesn't exist is not linked as a root.
         assert_eq!(count(&store, "SELECT COUNT(*) FROM project_roots"), 1);
         // The most recent event's project is the default.
-        let default = store.resolve_project(&Hint::default()).unwrap();
+        let default = store.resolve_project(&Hint::default()).unwrap().unwrap();
         assert_eq!(default.id, b.id);
         fs::remove_dir_all(&dir).ok();
     }
@@ -773,7 +886,7 @@ mod tests {
         assert_eq!(count(&store, "SELECT COUNT(*) FROM projects"), 0);
         assert!(store.with_conn(migrated).unwrap());
         assert!(!crate::paths::pre_projects_backup(&db).exists());
-        assert!(store.resolve_project(&Hint::default()).is_err());
+        assert!(store.resolve_project(&Hint::default()).unwrap().is_none());
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -1002,6 +1115,9 @@ mod tests {
         sb.goal = Some("g".into());
         store.save_session(&sb).unwrap();
         store
+            .save_session(&Session::new("sa".into(), a.clone()))
+            .unwrap();
+        store
             .append_events(
                 &s(&b),
                 "sb",
@@ -1014,6 +1130,7 @@ mod tests {
                 path: Some(&a.join("src")),
                 ..Default::default()
             })
+            .unwrap()
             .unwrap();
         let pb = project_of(&store, &s(&b));
         assert_eq!(pa.name, "alpha");
@@ -1024,6 +1141,7 @@ mod tests {
                 session_id: Some("nope"),
                 path: Some(&a),
             })
+            .unwrap()
             .unwrap();
         assert_eq!(by_name.id, pb.id);
         let by_id = store
@@ -1031,6 +1149,7 @@ mod tests {
                 project: Some(pa.id.as_str()),
                 ..Default::default()
             })
+            .unwrap()
             .unwrap();
         assert_eq!(by_id.id, pa.id);
         let err = store
@@ -1051,14 +1170,18 @@ mod tests {
                 path: Some(&a),
                 ..Default::default()
             })
+            .unwrap()
             .unwrap();
         assert_eq!(by_session.id, pb.id);
         // Nothing named: no default was ever set in a store made empty.
-        assert!(store.resolve_project(&Hint::default()).is_err());
+        assert!(store.resolve_project(&Hint::default()).unwrap().is_none());
         store
             .with_conn(|c| set_setting(c, DEFAULT_PROJECT, &pa.id))
             .unwrap();
-        assert_eq!(store.resolve_project(&Hint::default()).unwrap().id, pa.id);
+        assert_eq!(
+            store.resolve_project(&Hint::default()).unwrap().unwrap().id,
+            pa.id
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -1100,6 +1223,268 @@ mod tests {
         drop(store);
         let store = Store::open(&db).unwrap();
         assert_eq!(row(&store), ("s2".into(), None));
+        // Also when it changed the row within the same second.
+        store
+            .with_conn(|c| {
+                c.execute("UPDATE plugin_sessions SET session_id = 's3'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        assert_eq!(row(&store), ("s3".into(), None));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn table_count(path: &Path, table: &str) -> i64 {
+        Connection::open(path)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_copy_is_whole_and_leaves_out_what_was_waiting_to_be_sent() {
+        let dir = temp_dir("copy");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        conn.execute("INSERT INTO telemetry_outbox (json) VALUES ('{}')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO history_outbox (id, json) VALUES ('h', '{}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        // Something already at the copy's name (a copy cut short) is
+        // replaced by a whole one, not trusted.
+        let backup = crate::paths::pre_projects_backup(&db);
+        fs::write(&backup, b"cut short").unwrap();
+        store_write_backup(&db, &backup);
+        assert_eq!(table_count(&backup, "events"), 1);
+        assert_eq!(table_count(&backup, "telemetry_outbox"), 0);
+        assert_eq!(table_count(&backup, "history_outbox"), 0);
+        // No temporary copy is left next to it.
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("pre-projects"))
+            .collect();
+        assert_eq!(names, ["harness.sqlite-pre-projects"]);
+        crate::paths::remove_pre_projects_backup(&db);
+        assert!(!backup.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn store_write_backup(db: &Path, backup: &Path) {
+        let conn = Connection::open(db).unwrap();
+        Store::write_backup(&conn, backup).unwrap();
+    }
+
+    #[test]
+    fn a_store_holding_only_an_active_session_is_copied_too() {
+        let dir = temp_dir("only-active");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_plugin_session(&conn, &s(&w), "s1", 5);
+        drop(conn);
+        drop(Store::open(&db).unwrap());
+        assert!(crate::paths::pre_projects_backup(&db).is_file());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn without_the_copy_no_project_is_written_and_it_is_retried_later() {
+        let dir = temp_dir("no-copy");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_session(&conn, "s1", &s(&w));
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        drop(conn);
+        // A folder in the copy's place makes the copy fail.
+        let backup = crate::paths::pre_projects_backup(&db);
+        fs::create_dir_all(backup.join("in-the-way")).unwrap();
+        let projects = |store: &Store| {
+            count(
+                store,
+                "SELECT (SELECT COUNT(*) FROM projects) + (SELECT COUNT(*) FROM project_keys) \
+                 + (SELECT COUNT(*) FROM session_projects)",
+            )
+        };
+
+        let store = Store::open(&db).unwrap();
+        assert!(!store.with_conn(migrated).unwrap());
+        assert_eq!(projects(&store), 0);
+        // Writes go on without projects; reads go by the older keys.
+        store
+            .append_events(
+                &s(&w),
+                "s1",
+                &[crate::understanding::NewEvent::new("x", EventKind::Fail)],
+                2,
+            )
+            .unwrap();
+        store
+            .save_session(&Session::new("s2".into(), w.clone()))
+            .unwrap();
+        crate::plugin_state::activate(&store, &w, "s2").unwrap();
+        assert_eq!(projects(&store), 0);
+        assert_eq!(store.events(&s(&w), &["x".into()]).unwrap().len(), 2);
+        drop(store);
+
+        // The next open soon after doesn't try again.
+        fs::remove_dir_all(&backup).unwrap();
+        let store = Store::open(&db).unwrap();
+        assert!(!backup.exists());
+        assert_eq!(projects(&store), 0);
+        // An hour later it does, and picks up what was written meanwhile.
+        store
+            .with_conn(|c| set_setting(c, BACKUP_FAILED_AT, "0"))
+            .unwrap();
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        assert!(backup.is_file());
+        assert!(store.with_conn(migrated).unwrap());
+        assert_eq!(
+            store.project_session_ids(&w).unwrap(),
+            HashSet::from(["s1".to_string(), "s2".to_string()])
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn looking_at_a_new_folder_writes_nothing() {
+        let dir = temp_dir("read");
+        let w = repo(&dir.join("w"));
+        let plain = dir.join("downloads");
+        fs::create_dir_all(&plain).unwrap();
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_session(&conn, "s1", &s(&w));
+        add_session(&conn, "here", &s(&plain));
+        drop(conn);
+        let store = Store::open(&db).unwrap();
+        let fresh = repo(&dir.join("fresh"));
+        let before = count(&store, "SELECT total_changes()");
+        let hint = Hint {
+            path: Some(&fresh.join("src")),
+            ..Default::default()
+        };
+        assert!(store.resolve_project(&hint).unwrap().is_none());
+        assert!(store.project_session_ids(&fresh).unwrap().is_empty());
+        assert!(store.events(&s(&fresh), &["x".into()]).unwrap().is_empty());
+        assert!(store.workspace_concepts(&s(&fresh)).unwrap().is_empty());
+        assert_eq!(count(&store, "SELECT total_changes()"), before);
+        // A folder that isn't a repo gets a project for its sessions but is
+        // not linked as a root.
+        let roots: Vec<String> = store
+            .with_conn(|c| {
+                let mut stmt = c.prepare("SELECT root FROM project_roots")?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        assert_eq!(roots, [s(&w)]);
+        assert_eq!(
+            store.project_session_ids(&plain).unwrap(),
+            HashSet::from(["here".to_string()])
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn making_a_project_another_process_just_made_returns_that_one() {
+        let store = Store::open_in_memory().unwrap();
+        let (made, existing) = store
+            .with_conn(|c| {
+                // Committed by another process between our look and our insert.
+                c.execute(
+                    "INSERT INTO projects (id, name, key, created_at, last_active) \
+                     VALUES ('p_other', 'w', '/x/w', 1, 1)",
+                    [],
+                )?;
+                Ok((create(c, "/x/w")?, by_key(c, "/x/w")?))
+            })
+            .unwrap();
+        assert_eq!(made.id, "p_other");
+        assert_eq!(existing.unwrap().id, "p_other");
+    }
+
+    #[test]
+    fn a_result_is_written_while_another_process_holds_the_write_lock() {
+        let dir = temp_dir("busy");
+        let db = dir.join("harness.sqlite");
+        let store = Store::open(&db).unwrap();
+        store
+            .append_events(
+                "/x/w",
+                "s1",
+                &[crate::understanding::NewEvent::new("x", EventKind::Claim)],
+                1,
+            )
+            .unwrap();
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            rx.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other
+                .execute(
+                    "INSERT INTO sessions (id, cwd, state_json) VALUES ('o', '/x/w', '{}')",
+                    [],
+                )
+                .unwrap();
+            other.execute_batch("COMMIT").unwrap();
+        });
+        tx.send(()).unwrap();
+        // Waits for the other writer instead of failing, so the judged
+        // result isn't lost.
+        store
+            .append_events(
+                "/x/w",
+                "s1",
+                &[crate::understanding::NewEvent::new("x", EventKind::Pass)],
+                2,
+            )
+            .unwrap();
+        writer.join().unwrap();
+        assert_eq!(store.events("/x/w", &["x".into()]).unwrap().len(), 2);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn evidence_under_a_subfolder_or_a_link_now_counts_for_the_repo() {
+        // Older versions kept each of these strings apart: a pass written
+        // from a subfolder or through a link didn't count at the repo root.
+        // Projects fold them together, a change the changelog states.
+        let dir = temp_dir("strings");
+        let root = repo(&dir.join("real"));
+        fs::create_dir_all(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(&root, dir.join("link")).unwrap();
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        let stored = [
+            s(&root.join("src")),
+            s(&dir.join("link")),
+            s(&dir.join("link").join("src")),
+        ];
+        for (i, ws) in stored.iter().enumerate() {
+            add_event(&conn, ws, "s", "ohm", "pass", i as i64);
+        }
+        assert!(stored.iter().all(|w| *w != s(&root)));
+        drop(conn);
+        let store = Store::open(&db).unwrap();
+        for ws in stored.iter().chain([&s(&root)]) {
+            let events = store.events(ws, &["ohm".into()]).unwrap();
+            assert_eq!(events.len(), 3, "{ws}");
+            assert!(events.iter().all(|e| e.workspace == s(&root)));
+        }
         fs::remove_dir_all(&dir).ok();
     }
 }

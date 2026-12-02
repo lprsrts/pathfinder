@@ -20,6 +20,10 @@ fn normalize_label(label: &str) -> String {
         .to_lowercase()
 }
 
+/// How long after a failed copy of the store (see `migrate_projects`) the
+/// next open tries again.
+const BACKUP_RETRY_SECS: i64 = 3600;
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -32,11 +36,26 @@ impl Store {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("open sqlite database {}", path.display()))?;
+        // Several servers often start at once (right after an update, say):
+        // one waits for another's write instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let store = Self {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
-        store.migrate_projects(Some(&crate::paths::pre_projects_backup(path)))?;
+        // Projects only add to what older versions wrote, and every read
+        // falls back to the older keys, so a store they can't be set up in
+        // this time still opens.
+        if let Err(err) = store.migrate_projects(Some(&crate::paths::pre_projects_backup(path))) {
+            tracing::warn!("projects not set up: {err:#}");
+            let conn = store.conn.lock().unwrap();
+            if !Self::has_table(&conn, "project_keys")? {
+                // A store that can't be written to (a read-only folder):
+                // empty project tables for this connection only, so the
+                // reads that join them still work.
+                conn.execute_batch(&project::SCHEMA.replace("CREATE TABLE", "CREATE TEMP TABLE"))?;
+            }
+        }
         Ok(store)
     }
 
@@ -52,49 +71,103 @@ impl Store {
 
     /// Sets up projects (see `project`). The first time, a store that holds
     /// anything is copied to `backup` before any project row is written, so
-    /// the file as it was can be put back by hand. Without that copy the
-    /// projects wait for the next open: until then every read falls back to
-    /// the older keys, which is how older versions read.
+    /// the file as it was can be put back by hand. Without that copy no
+    /// project row is written and every read goes by the older keys, as
+    /// older versions read; the copy is tried again an hour later, not on
+    /// every open, since a full copy of a large store isn't free.
     fn migrate_projects(&self, backup: Option<&Path>) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         if let Some(backup) = backup
             && !project::migrated(&conn)?
+            && !backup.is_file()
             && Self::holds_anything(&conn)?
-            && !backup.exists()
-            && let Err(err) = Self::write_backup(&conn, backup)
         {
-            tracing::warn!("projects not set up yet: {err:#}");
-            conn.execute_batch(project::SCHEMA)?;
-            return Ok(());
+            let now = crate::understanding::now();
+            let failed_at = if Self::has_table(&conn, "settings")? {
+                project::setting(&conn, project::BACKUP_FAILED_AT)?
+                    .and_then(|v| v.parse::<i64>().ok())
+            } else {
+                None
+            };
+            let due = failed_at.is_none_or(|t| now - t >= BACKUP_RETRY_SECS);
+            // Copied before the project tables exist, so the copy is the
+            // store exactly as the older version left it.
+            let failed = if due {
+                Self::write_backup(&conn, backup).err()
+            } else {
+                None
+            };
+            if !due || failed.is_some() {
+                conn.execute_batch(project::SCHEMA)?;
+                if let Some(err) = failed {
+                    tracing::warn!("projects not set up yet: {err:#}");
+                    project::set_setting(&conn, project::BACKUP_FAILED_AT, &now.to_string())?;
+                }
+                return Ok(());
+            }
         }
         project::sync(&mut conn)
     }
 
     fn holds_anything(conn: &Connection) -> Result<bool> {
-        Ok(conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions) OR EXISTS (SELECT 1 FROM events) \
-             OR EXISTS (SELECT 1 FROM ledger)",
-            [],
-            |r| r.get(0),
-        )?)
+        let mut tables = vec!["sessions", "events", "ledger"];
+        // Made on first use, so an older store may not have them.
+        for t in ["secrets", "plugin_sessions"] {
+            if Self::has_table(conn, t)? {
+                tables.push(t);
+            }
+        }
+        let sql = tables
+            .iter()
+            .map(|t| format!("EXISTS (SELECT 1 FROM {t})"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        Ok(conn.query_row(&format!("SELECT {sql}"), [], |r| r.get(0))?)
     }
 
-    fn write_backup(conn: &Connection, backup: &Path) -> Result<()> {
-        let written = conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy().as_ref()]);
-        // Another process opening the store at the same moment may have
-        // written it first.
-        if let Err(err) = written
-            && !backup.exists()
-        {
-            return Err(err).with_context(|| format!("back up the store to {}", backup.display()));
+    fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+        Ok(conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+            .exists(params![name])?)
+    }
+
+    /// Writes the copy under a name of its own and renames it into place,
+    /// so only a whole copy ever has the final name, even when two
+    /// processes open the store at once.
+    pub(crate) fn write_backup(conn: &Connection, backup: &Path) -> Result<()> {
+        let mut tmp = backup.as_os_str().to_os_string();
+        tmp.push(format!("-{}.tmp", uuid::Uuid::new_v4().simple()));
+        let tmp = std::path::PathBuf::from(tmp);
+        let result = Self::write_copy(conn, &tmp).and_then(|()| {
+            fs::rename(&tmp, backup)
+                .with_context(|| format!("move the copy to {}", backup.display()))
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        result
+    }
+
+    fn write_copy(conn: &Connection, to: &Path) -> Result<()> {
+        conn.execute("VACUUM INTO ?1", params![to.to_string_lossy().as_ref()])
+            .with_context(|| format!("copy the store to {}", to.display()))?;
         // The copy holds everything the store does, answer keys included.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(backup, fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("make {} private", backup.display()))?;
+            fs::set_permissions(to, fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("make {} private", to.display()))?;
         }
+        // The copy is for putting the store back by hand. What was waiting
+        // to be sent is left out, so `pathfinder data off` or `delete`
+        // can't leave it behind in here; VACUUM drops the deleted pages.
+        let copy = Connection::open(to)?;
+        for t in ["telemetry_outbox", "history_outbox"] {
+            if Self::has_table(&copy, t)? {
+                copy.execute(&format!("DELETE FROM {t}"), [])?;
+            }
+        }
+        copy.execute_batch("VACUUM")?;
         Ok(())
     }
 
@@ -113,22 +186,25 @@ impl Store {
     }
 
     /// The project a call works in (see [`project::resolve`]).
-    pub fn resolve_project(&self, hint: &project::Hint<'_>) -> Result<project::Project> {
+    pub fn resolve_project(&self, hint: &project::Hint<'_>) -> Result<Option<project::Project>> {
         let conn = self.conn.lock().unwrap();
         project::resolve(&conn, hint)
     }
 
-    /// The ids of the sessions in the project `cwd` belongs to.
+    /// The ids of the sessions in the project `cwd` belongs to, or of those
+    /// started in exactly `cwd` when no project has it yet.
     pub fn project_session_ids(&self, cwd: &Path) -> Result<HashSet<String>> {
         let conn = self.conn.lock().unwrap();
-        let p = project::resolve(
-            &conn,
-            &project::Hint {
-                path: Some(cwd),
-                ..Default::default()
-            },
-        )?;
-        project::session_ids(&conn, &p.id)
+        let hint = project::Hint {
+            path: Some(cwd),
+            ..Default::default()
+        };
+        if let Some(p) = project::resolve(&conn, &hint)? {
+            return project::session_ids(&conn, &p.id);
+        }
+        let mut stmt = conn.prepare("SELECT id FROM sessions WHERE cwd = ?1")?;
+        let rows = stmt.query_map(params![cwd.to_string_lossy()], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Runs `f` with exclusive access to the underlying SQLite connection.
@@ -528,8 +604,11 @@ impl Store {
 
     pub fn save_session(&self, session: &Session) -> Result<()> {
         let json = serde_json::to_string(session)?;
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        // Immediate: placing the session may make its project, which
+        // another process may be making too.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             r#"
             INSERT INTO sessions (id, cwd, goal, state_json, updated_at)
             VALUES (?1, ?2, ?3, ?4, datetime('now'))
@@ -546,7 +625,8 @@ impl Store {
                 json,
             ],
         )?;
-        project::place_session(&conn, &session.id, &session.cwd.to_string_lossy())?;
+        project::place_session(&tx, &session.id, &session.cwd.to_string_lossy())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -833,13 +913,23 @@ impl Store {
         events: &[NewEvent],
         at: i64,
     ) -> Result<Vec<i64>> {
+        // Worked out before the lock: it walks the file system.
+        let key = project::key_for(Path::new(workspace));
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let project = project::project_for_key(&tx, workspace)?;
-        tx.execute(
-            "UPDATE projects SET last_active = ?2 WHERE id = ?1",
-            params![project.id, at],
-        )?;
+        // Immediate, so the write lock is taken up front: a deferred
+        // transaction that read first could fail with SQLITE_BUSY when it
+        // came to write, and the judged result would be lost.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let migrated = project::migrated(&tx)?;
+        let before: i64 =
+            tx.query_row("SELECT IFNULL(MAX(id), 0) FROM events", [], |r| r.get(0))?;
+        if migrated {
+            let project = project::project_for(&tx, workspace, Some(&key))?;
+            tx.execute(
+                "UPDATE projects SET last_active = ?2 WHERE id = ?1",
+                params![project.id, at],
+            )?;
+        }
         let mut ids = Vec::new();
         for e in events {
             tx.execute(
@@ -859,6 +949,9 @@ impl Store {
                 "INSERT OR IGNORE INTO workspace_concepts (workspace, concept_id) VALUES (?1, ?2)",
                 params![workspace, e.concept],
             )?;
+        }
+        if migrated && let Some(&last) = ids.last() {
+            project::advance_events_mark(&tx, before, last)?;
         }
         tx.commit()?;
         Ok(ids)
@@ -937,10 +1030,76 @@ impl Store {
     pub fn events(&self, workspace: &str, concepts: &[String]) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
         let scope = Self::scope_of(&conn, workspace)?;
-        // Filtered from every project's events, so the local fold can never
-        // disagree with what `events_for_concepts` calls local.
-        let mut out = Self::events_for_concepts_conn(&conn, concepts)?;
-        out.retain(|e| e.workspace == scope);
+        let moved = conn
+            .prepare("SELECT 1 FROM session_projects WHERE moved_at IS NOT NULL LIMIT 1")?
+            .exists([])?;
+        if moved {
+            // A moved session's events belong where it went, whatever their
+            // key, so only the per-row project test is right here.
+            let mut out = Self::events_for_concepts_conn(&conn, concepts)?;
+            out.retain(|e| e.workspace == scope);
+            return Ok(out);
+        }
+        // Otherwise an event is in the project exactly when its key is
+        // listed under it, which the (workspace, concept) index answers.
+        let mut stmt = conn.prepare(
+            "WITH keys(key) AS ( \
+                 SELECT ?1 UNION SELECT k.key FROM project_keys k \
+                 JOIN projects p ON p.id = k.project_id WHERE p.key = ?1 \
+             ) \
+             SELECT e.id, e.kind, e.ref, e.detail_json, e.at \
+             FROM events e \
+             WHERE e.workspace IN (SELECT key FROM keys) \
+               AND ( \
+                   (e.concept = ?2 AND NOT EXISTS ( \
+                       SELECT 1 FROM concept_id_map m \
+                       WHERE m.workspace = e.workspace \
+                         AND m.legacy_id = e.concept \
+                         AND e.id <= m.max_event_id \
+                         AND m.concept_id != ?2 \
+                   )) \
+                   OR EXISTS ( \
+                       SELECT 1 FROM concept_id_map m \
+                       WHERE m.workspace = e.workspace \
+                         AND m.legacy_id = e.concept \
+                         AND e.id <= m.max_event_id \
+                         AND m.concept_id = ?2 \
+                   ) \
+               ) \
+             ORDER BY e.id",
+        )?;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for c in concepts {
+            if !seen.insert(c.as_str()) {
+                continue;
+            }
+            let rows = stmt.query_map(params![scope, c], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, kind, reference, detail, at) = row?;
+                let Some(kind) = EventKind::parse(&kind) else {
+                    continue;
+                };
+                out.push(Event {
+                    id,
+                    workspace: scope.clone(),
+                    concept: c.clone(),
+                    kind,
+                    reference,
+                    detail: serde_json::from_str(&detail).unwrap_or_default(),
+                    at,
+                });
+            }
+        }
+        out.sort_by_key(|e| e.id);
         Ok(out)
     }
 

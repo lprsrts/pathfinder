@@ -97,8 +97,10 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
     r.lines.push(format!("Database: {}", db.display()));
     let backup = crate::paths::pre_projects_backup(&db);
     if backup.is_file() {
-        r.lines
-            .push(format!("Copy from before projects: {}", backup.display()));
+        r.lines.push(format!(
+            "Database copy from before the update: {} (safe to delete)",
+            backup.display()
+        ));
     }
 
     if let (Some(exe), Some(on_path)) = (exe.as_deref(), first_on_path())

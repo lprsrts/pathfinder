@@ -78,10 +78,23 @@ pub fn get(store: &Store, workspace: &Path) -> Result<Option<PluginSession>> {
     store.with_conn(|conn| get_by_key_conn(conn, &key))
 }
 
+/// Runs `f` in one immediate transaction, so the row hooks read and its
+/// project copy change together (a hook never sees one without the other)
+/// and making the project can't race another process making it.
+fn write<T>(store: &Store, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    store.with_conn(|conn| {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    })
+}
+
 pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<PluginSession> {
     let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    store.with_conn(|conn| {
+    write(store, |conn| {
         ensure_table_conn(conn)?;
         conn.execute(
             r#"
@@ -122,7 +135,7 @@ pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<Plu
 pub fn deactivate(store: &Store, workspace: &Path) -> Result<bool> {
     let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    store.with_conn(|conn| {
+    write(store, |conn| {
         ensure_table_conn(conn)?;
         let changed = conn.execute(
             "UPDATE plugin_sessions \
@@ -150,7 +163,7 @@ pub fn grant_edit(
     }
     let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    store.with_conn(|conn| {
+    write(store, |conn| {
         ensure_table_conn(conn)?;
         let changed = conn.execute(
             "UPDATE plugin_sessions \
@@ -160,7 +173,9 @@ pub fn grant_edit(
             params![key, kind, part_id, base_tree, now],
         )?;
         if changed == 0 {
-            bail!("no Pathfinder plugin session exists for workspace `{key}`; call pathfinder_session_start first");
+            bail!(
+                "no Pathfinder plugin session exists for workspace `{key}`; call pathfinder_session_start first"
+            );
         }
         crate::project::mirror_plugin_session(conn, &key)?;
         Ok(get_by_key_conn(conn, &key)?.expect("plugin_session updated"))
@@ -170,7 +185,7 @@ pub fn grant_edit(
 pub fn clear_edit(store: &Store, workspace: &Path) -> Result<bool> {
     let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    store.with_conn(|conn| {
+    write(store, |conn| {
         ensure_table_conn(conn)?;
         let changed = conn.execute(
             "UPDATE plugin_sessions \

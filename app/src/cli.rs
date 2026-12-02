@@ -783,6 +783,7 @@ pub async fn data(args: &[String]) -> Result<()> {
             } else {
                 consent.save()?;
                 Outbox::open(&cfg.db_path)?.clear_histories()?;
+                crate::paths::remove_pre_projects_backup(&cfg.db_path);
                 if let Err(e) = telemetry::set_remote_consent(&consent).await {
                     eprintln!(
                         "Stopped here, but couldn't tell the collector ({e:#}). No more histories are sent."
@@ -803,6 +804,7 @@ pub async fn data(args: &[String]) -> Result<()> {
             consent.stamp();
             consent.save()?;
             Outbox::open(&cfg.db_path)?.clear()?;
+            crate::paths::remove_pre_projects_backup(&cfg.db_path);
             if let Err(e) = telemetry::set_remote_consent(&consent).await {
                 eprintln!(
                     "Stopped here, but couldn't tell the collector ({e:#}). Nothing more is sent."
@@ -816,6 +818,7 @@ pub async fn data(args: &[String]) -> Result<()> {
         Some("delete") => {
             telemetry::delete_remote(&consent).await?;
             Outbox::open(&cfg.db_path)?.clear()?;
+            crate::paths::remove_pre_projects_backup(&cfg.db_path);
             consent.forget()?;
             consent.stamp();
             consent.save()?;

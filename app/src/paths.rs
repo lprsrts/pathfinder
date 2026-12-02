@@ -264,6 +264,18 @@ pub fn pre_projects_backup(db: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Deletes that copy. It holds what the store held on the day it was made
+/// (deleted threads, answer keys), so whenever someone asks Pathfinder to
+/// forget, it goes too.
+pub fn remove_pre_projects_backup(db: &Path) {
+    let backup = pre_projects_backup(db);
+    if let Err(err) = std::fs::remove_file(&backup)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("could not delete {}: {err}", backup.display());
+    }
+}
+
 /// Where staged handoffs keep their copies: `staging/` next to the
 /// database. Each copy may hold a planted flaw, so another run must not see
 /// it.
