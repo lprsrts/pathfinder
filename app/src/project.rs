@@ -107,16 +107,38 @@ pub struct Project {
     pub key: String,
 }
 
+/// Where a folder belongs, worked out from the file system. Callers that
+/// write work this out before they take the write lock, since a slow or
+/// unmounted folder can make the walk take a while.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Folder {
+    pub key: String,
+    /// Whether `key` is a repo root, so the project is linked to it.
+    pub repo: bool,
+}
+
 /// The one key for a folder: its real path (links resolved through the
 /// longest part that still exists), then the enclosing git root, if any.
 /// Without a subprocess, so it is cheap enough for every read. A project's
 /// `key` is always this function's output, and `key_for(key) == key`.
 pub fn key_for(path: &Path) -> String {
+    locate(path).key
+}
+
+pub(crate) fn locate(path: &Path) -> Folder {
+    let home = crate::paths::home().map(|h| dunce::canonicalize(&h).unwrap_or(h));
+    locate_with_home(path, home.as_deref())
+}
+
+/// The home folder and a filesystem root are never a repo root here, even
+/// with a `.git` in them (dotfiles kept in a repo): that would put every
+/// folder under them in one project.
+fn locate_with_home(path: &Path, home: Option<&Path>) -> Folder {
     let real = resolve_through_existing_ancestor(path);
-    let root = real
+    let found = real
         .ancestors()
-        .find(|d| d.join(".git").exists())
-        .unwrap_or(&real);
+        .find(|d| d.parent().is_some() && Some(*d) != home && d.join(".git").exists());
+    let root = found.unwrap_or(&real);
     let mut s = root.to_string_lossy().into_owned();
     while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
         // Keep a Windows drive root like `C:\`.
@@ -125,7 +147,10 @@ pub fn key_for(path: &Path) -> String {
         }
         s.pop();
     }
-    s
+    Folder {
+        key: s,
+        repo: found.is_some(),
+    }
 }
 
 /// Resolves links through the longest existing ancestor, so a linked folder
@@ -153,23 +178,17 @@ pub fn resolve_through_existing_ancestor(path: &Path) -> PathBuf {
 }
 
 /// The project `raw` (a scope string from any table) belongs to, made the
-/// first time a key is seen. Variants of one folder land in one project.
+/// first time a key is seen; `folder` is `locate(raw)`, worked out before
+/// the write lock was taken. Variants of one folder land in one project.
 /// Writes, so callers hold an immediate transaction: another process may be
 /// making the same project.
-pub(crate) fn project_for_key(conn: &Connection, raw: &str) -> Result<Project> {
-    project_for(conn, raw, None)
-}
-
-/// [`project_for_key`] with `key_for(raw)` worked out already, so a caller
-/// can do the file system walk before it takes the write lock.
-pub(crate) fn project_for(conn: &Connection, raw: &str, key: Option<&str>) -> Result<Project> {
+pub(crate) fn project_for(conn: &Connection, raw: &str, folder: &Folder) -> Result<Project> {
     if let Some(p) = by_key(conn, raw)? {
         return Ok(p);
     }
-    let key = key.map_or_else(|| key_for(Path::new(raw)), str::to_string);
-    let project = match by_key(conn, &key)? {
+    let project = match by_key(conn, &folder.key)? {
         Some(p) => p,
-        None => create(conn, &key)?,
+        None => create(conn, folder)?,
     };
     conn.execute(
         "INSERT OR IGNORE INTO project_keys (key, project_id) VALUES (?1, ?2)",
@@ -199,7 +218,8 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
 
 /// Makes the project for `key`, or returns the one another process made
 /// for it first.
-fn create(conn: &Connection, key: &str) -> Result<Project> {
+fn create(conn: &Connection, folder: &Folder) -> Result<Project> {
+    let key = folder.key.as_str();
     let now = understanding::now();
     // A few tries, since another process can take the free name between
     // the look and the insert.
@@ -225,7 +245,10 @@ fn create(conn: &Connection, key: &str) -> Result<Project> {
             "INSERT OR IGNORE INTO project_keys (key, project_id) VALUES (?1, ?2)",
             params![key, project.id],
         )?;
-        if added > 0 && linkable(Path::new(key)) {
+        // Only a repo root is linked on its own: any other folder
+        // (Downloads, a temp folder) is just where a session happened to
+        // start.
+        if added > 0 && folder.repo {
             conn.execute(
                 "INSERT OR IGNORE INTO project_roots (root, project_id, kind) \
                  VALUES (?1, ?2, 'linked')",
@@ -235,16 +258,6 @@ fn create(conn: &Connection, key: &str) -> Result<Project> {
         return Ok(project);
     }
     bail!("could not find a free project name for {key}")
-}
-
-/// Only a repo root is linked on its own: any other folder (Downloads, a
-/// temp folder) is just where a session happened to start. The home folder
-/// and a filesystem root never are, as they would take in every folder
-/// below them once roots are matched by prefix.
-fn linkable(dir: &Path) -> bool {
-    dir.join(".git").exists()
-        && dir.parent().is_some()
-        && crate::paths::home().is_none_or(|h| dunce::canonicalize(&h).unwrap_or(h) != dir)
 }
 
 fn base_name(key: &str) -> String {
@@ -287,25 +300,72 @@ fn free_name(conn: &Connection, base: &str) -> Result<String> {
 /// transaction: a project for every scope string not listed yet, a project
 /// for every session, and the active sessions an older binary may have
 /// changed. On the first run it also picks the default project. Safe to run
-/// on every open: when nothing is new it only reads.
+/// on every open: when nothing is new it only reads, or at most moves the
+/// mark of what it has read.
 pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
-    if !needs_sync(conn)? {
-        return Ok(());
+    match needs_sync(conn)? {
+        Sync::Done => return Ok(()),
+        Sync::MoveMark(mark) => {
+            // Events an older binary wrote under listed strings. Only saves
+            // the next open from reading them again, so a failure (a
+            // read-only store) changes nothing else.
+            if let Err(err) = set_setting(conn, SYNCED_TO, &mark) {
+                tracing::debug!("sync mark not moved: {err}");
+            }
+            return Ok(());
+        }
+        Sync::Needed => {}
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let (events, ledger) = synced_to(&tx)?;
-    let unlisted: Vec<String> = {
-        let mut stmt = tx.prepare(&format!(
-            "SELECT w FROM ({SCOPE_STRINGS_SQL}) \
-             WHERE w NOT IN (SELECT key FROM project_keys) ORDER BY w"
-        ))?;
-        stmt.query_map(params![events, ledger], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    for raw in &unlisted {
-        project_for_key(&tx, raw)?;
+    // The folders are looked up before the write lock is taken: another
+    // process (an older one waits for nothing) must not wait on a slow or
+    // unmounted folder. A string that shows up in between sends us round
+    // again.
+    let mut folders = std::collections::HashMap::new();
+    for _ in 0..3 {
+        for raw in unlisted(conn)? {
+            folders
+                .entry(raw)
+                .or_insert_with_key(|raw| locate(Path::new(raw)));
+        }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let unlisted = unlisted(&tx)?;
+        if unlisted.iter().all(|raw| folders.contains_key(raw)) {
+            for raw in &unlisted {
+                project_for(&tx, raw, &folders[raw])?;
+            }
+            return finish_sync(tx);
+        }
     }
+    bail!("the store kept changing while projects were brought up to date")
+}
+
+/// Scope strings in the older tables not listed in `project_keys` yet.
+fn unlisted(conn: &Connection) -> Result<Vec<String>> {
+    let (events, ledger) = synced_to(conn)?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT w FROM ({SCOPE_STRINGS_SQL}) \
+         WHERE w NOT IN (SELECT key FROM project_keys) ORDER BY w"
+    ))?;
+    let rows = stmt.query_map(params![events, ledger], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The newest `plugin_sessions` row of each project. Several rows can be
+/// in one project (older versions keyed a repo different ways); comparing
+/// only the newest keeps two that disagree from being copied over each
+/// other on every open. On a tie the row under the project's own key wins.
+const NEWEST_PLUGIN_SESSIONS: &str = "newest AS ( \
+    SELECT * FROM ( \
+        SELECT k.project_id, ps.*, ROW_NUMBER() OVER ( \
+            PARTITION BY k.project_id \
+            ORDER BY ps.updated_at DESC, ps.workspace_root = p.key DESC, ps.workspace_root DESC \
+        ) AS n \
+        FROM plugin_sessions ps JOIN project_keys k ON k.key = ps.workspace_root \
+        JOIN projects p ON p.id = k.project_id \
+    ) WHERE n = 1)";
+
+fn finish_sync(tx: rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO session_projects (session_id, project_id) \
          SELECT s.id, k.project_id FROM sessions s JOIN project_keys k ON k.key = s.cwd",
@@ -315,12 +375,12 @@ pub(crate) fn sync(conn: &mut Connection) -> Result<()> {
     // same second as the copy still counts as newer when anything differs.
     tx.execute(
         &format!(
-            "INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
+            "WITH {NEWEST_PLUGIN_SESSIONS} \
+         INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
              edit_grant_part_id, edit_grant_base_tree, edit_grant_granted_at, updated_at) \
-         SELECT k.project_id, ps.session_id, ps.active, ps.edit_grant_kind, ps.edit_grant_part_id, \
-             ps.edit_grant_base_tree, ps.edit_grant_granted_at, ps.updated_at \
-         FROM plugin_sessions ps JOIN project_keys k ON k.key = ps.workspace_root \
-         WHERE true ORDER BY ps.updated_at \
+         SELECT project_id, session_id, active, edit_grant_kind, edit_grant_part_id, \
+             edit_grant_base_tree, edit_grant_granted_at, updated_at \
+         FROM newest WHERE true \
          ON CONFLICT(project_id) DO UPDATE SET \
              session_id = excluded.session_id, active = excluded.active, \
              edit_grant_kind = excluded.edit_grant_kind, \
@@ -399,13 +459,24 @@ pub(crate) fn advance_events_mark(conn: &Connection, before: i64, last: i64) -> 
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Sync {
+    Done,
+    /// Nothing to do, but rows past the mark were read: move it here.
+    MoveMark(String),
+    Needed,
+}
+
 /// Only reads, and only what changed since the last sync in the big
 /// tables, so an open with nothing new costs about the same at 50 events
 /// or 50,000.
-fn needs_sync(conn: &Connection) -> Result<bool> {
+fn needs_sync(conn: &Connection) -> Result<Sync> {
     if setting(conn, MIGRATED_AT)?.is_none() {
-        return Ok(true);
+        return Ok(Sync::Needed);
     }
+    // Read before the look below, so the rows up to here were all looked
+    // at even if another process writes more meanwhile.
+    let high = high_water(conn)?;
     let (events, ledger) = synced_to(conn)?;
     let unlisted = conn
         .prepare(&format!(
@@ -420,19 +491,28 @@ fn needs_sync(conn: &Connection) -> Result<bool> {
         )?
         .exists([])?;
     if unlisted || unplaced {
-        return Ok(true);
+        return Ok(Sync::Needed);
     }
     // One row per folder a session was started in, so this stays small. An
-    // older binary updates these rows in place.
-    Ok(conn
+    // older binary updates these rows in place. (A row under an unlisted
+    // string was found above.)
+    let changed = conn
         .prepare(&format!(
-            "SELECT 1 FROM plugin_sessions ps LEFT JOIN project_keys k ON k.key = ps.workspace_root \
-             LEFT JOIN project_sessions s ON s.project_id = k.project_id \
-             WHERE k.key IS NULL OR s.project_id IS NULL OR ps.updated_at > s.updated_at \
+            "WITH {NEWEST_PLUGIN_SESSIONS} \
+             SELECT 1 FROM newest ps LEFT JOIN project_sessions s ON s.project_id = ps.project_id \
+             WHERE s.project_id IS NULL OR ps.updated_at > s.updated_at \
                 OR (ps.updated_at = s.updated_at AND ({})) LIMIT 1",
             mirror_differs("ps", "s")
         ))?
-        .exists([])?)
+        .exists([])?;
+    if changed {
+        return Ok(Sync::Needed);
+    }
+    Ok(if high == format!("{events}:{ledger}") {
+        Sync::Done
+    } else {
+        Sync::MoveMark(high)
+    })
 }
 
 /// Whether the projects have been set up in this store. Until then nothing
@@ -460,17 +540,29 @@ pub(crate) fn set_setting(conn: &Connection, k: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-/// Puts a session in the project of its folder, unless it has one or the
-/// projects aren't set up yet (the first sync places it then).
-pub(crate) fn place_session(conn: &Connection, session_id: &str, cwd: &str) -> Result<()> {
-    if !migrated(conn)? {
+/// Whether `place_session` would have anything to do, so the caller knows
+/// to look up the folder before it takes the write lock.
+pub(crate) fn needs_placing(conn: &Connection, session_id: &str) -> Result<bool> {
+    Ok(migrated(conn)?
+        && !conn
+            .prepare("SELECT 1 FROM session_projects WHERE session_id = ?1")?
+            .exists(params![session_id])?)
+}
+
+/// Puts a session in the project of its folder (`folder` is `locate(cwd)`),
+/// unless it has one or the projects aren't set up yet. Without `folder`
+/// it is left for the next open's sync to place.
+pub(crate) fn place_session(
+    conn: &Connection,
+    session_id: &str,
+    cwd: &str,
+    folder: Option<&Folder>,
+) -> Result<()> {
+    let Some(folder) = folder else {
         return Ok(());
-    }
-    let placed = conn
-        .prepare("SELECT 1 FROM session_projects WHERE session_id = ?1")?
-        .exists(params![session_id])?;
-    if !placed {
-        let project = project_for_key(conn, cwd)?;
+    };
+    if needs_placing(conn, session_id)? {
+        let project = project_for(conn, cwd, folder)?;
         conn.execute(
             "INSERT OR IGNORE INTO session_projects (session_id, project_id) VALUES (?1, ?2)",
             params![session_id, project.id],
@@ -481,11 +573,16 @@ pub(crate) fn place_session(conn: &Connection, session_id: &str, cwd: &str) -> R
 
 /// Copies the `plugin_sessions` row for `workspace_root` to its project's
 /// `project_sessions` row, so the two stay the same while both are kept.
-pub(crate) fn mirror_plugin_session(conn: &Connection, workspace_root: &str) -> Result<()> {
+/// `folder` is `locate(workspace_root)`, worked out before the write lock.
+pub(crate) fn mirror_plugin_session(
+    conn: &Connection,
+    workspace_root: &str,
+    folder: &Folder,
+) -> Result<()> {
     if !migrated(conn)? {
         return Ok(());
     }
-    let project = project_for_key(conn, workspace_root)?;
+    let project = project_for(conn, workspace_root, folder)?;
     conn.execute(
         "INSERT INTO project_sessions (project_id, session_id, active, edit_grant_kind, \
              edit_grant_part_id, edit_grant_base_tree, edit_grant_granted_at, updated_at) \
@@ -626,7 +723,7 @@ mod tests {
 
     /// The tables an older version wrote, which setting up projects must
     /// leave exactly as they were.
-    const LEGACY_TABLES: [&str; 8] = [
+    const LEGACY_TABLES: [&str; 9] = [
         "sessions",
         "events",
         "ledger",
@@ -635,6 +732,7 @@ mod tests {
         "concept_id_map",
         "plugin_sessions",
         "concepts",
+        "plugin_tool_calls",
     ];
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -913,6 +1011,12 @@ mod tests {
         .unwrap();
         add_ledger(&conn, &s(&w1), "l1");
         add_plugin_session(&conn, &s(&w1), "s1", 5);
+        conn.execute(
+            "INSERT INTO plugin_tool_calls (session_id, name, args_json, result_json, ok, at) \
+             VALUES ('s1', 'pathfinder_check', '{}', '{}', 1, 6)",
+            [],
+        )
+        .unwrap();
         let before = legacy_rows(&conn);
         drop(conn);
 
@@ -1280,7 +1384,7 @@ mod tests {
 
     fn store_write_backup(db: &Path, backup: &Path) {
         let conn = Connection::open(db).unwrap();
-        Store::write_backup(&conn, backup).unwrap();
+        assert!(Store::write_backup(&conn, backup).unwrap());
     }
 
     #[test]
@@ -1407,7 +1511,11 @@ mod tests {
                      VALUES ('p_other', 'w', '/x/w', 1, 1)",
                     [],
                 )?;
-                Ok((create(c, "/x/w")?, by_key(c, "/x/w")?))
+                let folder = Folder {
+                    key: "/x/w".into(),
+                    repo: false,
+                };
+                Ok((create(c, &folder)?, by_key(c, "/x/w")?))
             })
             .unwrap();
         assert_eq!(made.id, "p_other");
@@ -1472,10 +1580,30 @@ mod tests {
         }
         add_event(&conn, &s(&w), "s1", "x", "pass", 1);
         drop(conn);
+        // Only the file: in a read-only folder the store never opened, as
+        // the WAL needs its `-shm` file beside it.
         fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
-        let store = Store::open(&db).unwrap();
-        assert_eq!(store.events(&s(&w), &["x".into()]).unwrap().len(), 1);
-        assert!(store.project_session_ids(&w).unwrap().is_empty());
+        let before = fs::read(&db).unwrap();
+        // Root writes anyway, so there is nothing to prove there.
+        let writable = Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE probe (x)")
+            .is_ok();
+        if !writable {
+            let store = Store::open(&db).unwrap();
+            assert_eq!(store.events(&s(&w), &["x".into()]).unwrap().len(), 1);
+            assert!(store.project_session_ids(&w).unwrap().is_empty());
+            // The project tables are this connection's own empty ones.
+            assert_eq!(
+                count(
+                    &store,
+                    "SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'project_keys'"
+                ),
+                1
+            );
+            drop(store);
+            assert_eq!(fs::read(&db).unwrap(), before);
+        }
         fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).ok();
     }
@@ -1508,6 +1636,254 @@ mod tests {
             assert_eq!(events.len(), 3, "{ws}");
             assert!(events.iter().all(|e| e.workspace == s(&root)));
         }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_home_folder_kept_in_git_is_not_a_repo_root() {
+        // Dotfiles kept in a repo put a `.git` in the home folder.
+        let home = repo(&temp_dir("home"));
+        let notes = home.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let code = repo(&home.join("code").join("app"));
+        fs::create_dir_all(code.join("src")).unwrap();
+        let at = |p: &Path| locate_with_home(p, Some(&home));
+        assert_eq!(
+            at(&notes),
+            Folder {
+                key: s(&notes),
+                repo: false
+            }
+        );
+        assert_eq!(at(&home).key, s(&home));
+        assert!(!at(&home).repo);
+        // A repo inside it is still its own root.
+        assert_eq!(
+            at(&code.join("src")),
+            Folder {
+                key: s(&code),
+                repo: true
+            }
+        );
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_stale_copy_in_progress_is_removed_and_a_live_one_left_alone() {
+        let dir = temp_dir("stale");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        drop(conn);
+        let backup = crate::paths::pre_projects_backup(&db);
+        let tmp = crate::paths::pre_projects_temp(&backup);
+
+        // Another process is writing the copy right now: this open leaves
+        // it to that one and writes no project.
+        fs::write(&tmp, b"half").unwrap();
+        let store = Store::open(&db).unwrap();
+        assert!(!store.with_conn(migrated).unwrap());
+        assert!(tmp.exists() && !backup.exists());
+        drop(store);
+
+        // A process stopped half way left it there long ago.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let store = Store::open(&db).unwrap();
+        assert!(store.with_conn(migrated).unwrap());
+        assert!(!tmp.exists());
+        assert_eq!(table_count(&backup, "events"), 1);
+        drop(store);
+
+        // Deleting the copy takes one cut short too.
+        fs::write(&tmp, b"half").unwrap();
+        assert!(crate::paths::remove_pre_projects_backup(&db));
+        assert!(!tmp.exists() && !backup.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_already_at_the_copy_name_is_checked_not_trusted() {
+        let dir = temp_dir("planted");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        drop(conn);
+        let backup = crate::paths::pre_projects_backup(&db);
+        fs::write(&backup, b"cut short").unwrap();
+        let store = Store::open(&db).unwrap();
+        assert!(store.with_conn(migrated).unwrap());
+        assert_eq!(table_count(&backup, "events"), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn what_was_waiting_to_be_sent_is_not_left_in_the_copy_file() {
+        let dir = temp_dir("scrub");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        conn.execute(
+            "INSERT INTO history_outbox (id, json) VALUES ('h', ?1)",
+            params![format!("{{\"q\":\"{}\"}}", "waiting-to-send ".repeat(300))],
+        )
+        .unwrap();
+        drop(conn);
+        drop(Store::open(&db).unwrap());
+        let bytes = fs::read(crate::paths::pre_projects_backup(&db)).unwrap();
+        let needle = b"waiting-to-send";
+        assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_sync_mark_moves_past_what_an_older_version_wrote() {
+        let dir = temp_dir("mark");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        let store = Store::open(&db).unwrap();
+        store
+            .append_events(
+                &s(&w),
+                "s1",
+                &[crate::understanding::NewEvent::new("x", EventKind::Claim)],
+                1,
+            )
+            .unwrap();
+        // An older version writes under the listed string, and its own
+        // ledger entry, without moving the mark.
+        store
+            .with_conn(|c| {
+                add_event(c, &s(&w), "s1", "x", "pass", 2);
+                add_ledger(c, &s(&w), "l1");
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        let (mark, high) = store
+            .with_conn(|c| Ok((setting(c, SYNCED_TO)?.unwrap(), high_water(c)?)))
+            .unwrap();
+        assert_eq!(mark, high);
+        assert_eq!(store.with_conn(needs_sync).unwrap(), Sync::Done);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_rows_of_one_project_that_disagree_are_synced_once() {
+        let dir = temp_dir("tie");
+        let root = repo(&dir.join("r"));
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let db = dir.join("harness.sqlite");
+        let conn = legacy_db(&db);
+        // Two versions keyed the one repo two ways, in the same second.
+        add_plugin_session(&conn, &s(&root), "a", 50);
+        add_plugin_session(&conn, &s(&root.join("sub")), "b", 50);
+        drop(conn);
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.with_conn(needs_sync).unwrap(), Sync::Done);
+        // The row under the project's own key wins the tie.
+        let session: String = store
+            .with_conn(|c| {
+                Ok(c.query_row("SELECT session_id FROM project_sessions", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(session, "a");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_server_finds_a_session_an_older_version_keyed_by_a_subfolder() {
+        let dir = temp_dir("subrow");
+        let root = repo(&dir.join("r"));
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let db = dir.join("harness.sqlite");
+        let store = Store::open(&db).unwrap();
+        // 0.8.0 without git keyed the session by the folder it started in.
+        store
+            .with_conn(|c| {
+                add_plugin_session(c, &s(&sub), "old", 5);
+                Ok(())
+            })
+            .unwrap();
+        let found = crate::plugin_state::get(&store, &sub).unwrap().unwrap();
+        assert_eq!(found.session_id, "old");
+        // And changes go to that row, the one the hooks read.
+        crate::plugin_state::grant_edit(&store, &sub, "handoff", "p1", None).unwrap();
+        let row = crate::plugin_state::get(&store, &sub).unwrap().unwrap();
+        assert_eq!(row.workspace_root, s(&sub));
+        assert_eq!(row.edit_grant_part_id.as_deref(), Some("p1"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn workspace_concepts_uses_the_events_index_unless_a_session_moved() {
+        let store = Store::open_in_memory().unwrap();
+        let plan = |moved: bool| -> String {
+            store
+                .with_conn(|c| {
+                    let sql = format!(
+                        "EXPLAIN QUERY PLAN {}",
+                        Store::workspace_concepts_sql(moved)
+                    );
+                    let mut stmt = c.prepare(&sql)?;
+                    let rows = stmt.query_map(params!["/w"], |r| r.get::<_, String>(3))?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
+                })
+                .unwrap()
+        };
+        let fast = plan(false);
+        assert!(fast.contains("idx_events_concept "), "{fast}");
+        assert!(!fast.contains("SCAN e"), "{fast}");
+    }
+
+    #[test]
+    fn enough_space_wants_twice_the_store() {
+        assert!(crate::store::enough_space(100, 200));
+        assert!(!crate::store::enough_space(100, 199));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_that_cannot_be_recorded_is_not_retried_by_the_same_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("unrecorded");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        drop(Store::open(&db).unwrap());
+        let conn = Connection::open(&db).unwrap();
+        for t in PROJECT_TABLES.iter().chain(&["settings"]) {
+            conn.execute(&format!("DROP TABLE {t}"), []).unwrap();
+        }
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        drop(conn);
+        // The copy fails (a folder is in its place) and the store can't
+        // be written to keep the time of the failure.
+        let backup = crate::paths::pre_projects_backup(&db);
+        fs::create_dir_all(backup.join("in-the-way")).unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
+        let writable = Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE probe (x)")
+            .is_ok();
+        if !writable {
+            drop(Store::open(&db).unwrap());
+            fs::remove_dir_all(&backup).unwrap();
+            // The way is clear now, but this process doesn't try again
+            // until the hour is up.
+            drop(Store::open(&db).unwrap());
+            assert!(!backup.exists());
+        }
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).ok();
     }
 }

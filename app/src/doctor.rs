@@ -98,7 +98,9 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
     let backup = crate::paths::pre_projects_backup(&db);
     if backup.is_file() {
         r.lines.push(format!(
-            "Database copy from before the update: {} (safe to delete)",
+            "Database copy from before the update: {} (safe to delete; it keeps what the \
+             database held then, threads deleted since included, until you delete it or run \
+             `pathfinder data delete`)",
             backup.display()
         ));
     }

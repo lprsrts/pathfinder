@@ -264,16 +264,28 @@ pub fn pre_projects_backup(db: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Deletes that copy. It holds what the store held on the day it was made
-/// (deleted threads, answer keys), so whenever someone asks Pathfinder to
-/// forget, it goes too.
-pub fn remove_pre_projects_backup(db: &Path) {
+/// Where that copy is written before it is renamed into place: one fixed
+/// name, so the guards can list it and only one process writes it at once.
+pub fn pre_projects_temp(backup: &Path) -> PathBuf {
+    let mut name = backup.as_os_str().to_os_string();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Deletes that copy, and one cut short. It holds what the store held on
+/// the day it was made (deleted threads, answer keys). Returns whether
+/// there was a copy.
+pub fn remove_pre_projects_backup(db: &Path) -> bool {
     let backup = pre_projects_backup(db);
-    if let Err(err) = std::fs::remove_file(&backup)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!("could not delete {}: {err}", backup.display());
+    let mut removed = false;
+    for file in [pre_projects_temp(&backup), backup] {
+        match std::fs::remove_file(&file) {
+            Ok(()) => removed = true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!("could not delete {}: {err}", file.display()),
+        }
     }
+    removed
 }
 
 /// Where staged handoffs keep their copies: `staging/` next to the
@@ -421,6 +433,7 @@ pub fn private_paths_for(db: &Path) -> Private {
             files.push(PathBuf::from(name));
         }
         files.push(pre_projects_backup(db));
+        files.push(pre_projects_temp(&pre_projects_backup(db)));
     }
     files.push(tui_log(&db));
     files.push(tui_log_old(&db));
@@ -559,6 +572,7 @@ mod tests {
             "harness.sqlite-shm",
             "harness.sqlite-journal",
             "harness.sqlite-pre-projects",
+            "harness.sqlite-pre-projects.tmp",
             "tui.log",
             "tui.log.1",
             "latest-version",

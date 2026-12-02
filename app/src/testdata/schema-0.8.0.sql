@@ -115,3 +115,14 @@ CREATE INDEX idx_concept_id_map_concept ON concept_id_map(concept_id);
 -- Made by 0.8.0's telemetry on first use, in the same file.
 CREATE TABLE telemetry_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
 CREATE TABLE history_outbox (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+-- Made by 0.8.0's shared histories on the first MCP tool call.
+CREATE TABLE plugin_tool_calls (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX idx_plugin_tool_calls_session ON plugin_tool_calls(session_id, seq);

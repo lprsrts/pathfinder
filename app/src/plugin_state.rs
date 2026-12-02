@@ -73,29 +73,59 @@ pub fn get_by_key_conn(conn: &Connection, workspace_root: &str) -> Result<Option
     Ok(row)
 }
 
+/// The row the hooks find for `workspace`: the first of their candidates
+/// with an active session, else the one under its key. An older version
+/// may have keyed it by a subfolder (when git wasn't there to find the
+/// repo), and the server must see and change the row the hooks gate by.
+fn row_key(conn: &Connection, workspace: &Path) -> Result<String> {
+    ensure_table_conn(conn)?;
+    let mut stmt =
+        conn.prepare("SELECT 1 FROM plugin_sessions WHERE workspace_root = ?1 AND active = 1")?;
+    for candidate in crate::hook::workspace_candidates(workspace) {
+        if stmt.exists(params![candidate])? {
+            return Ok(candidate);
+        }
+    }
+    Ok(crate::project::key_for(workspace))
+}
+
 pub fn get(store: &Store, workspace: &Path) -> Result<Option<PluginSession>> {
-    let key = crate::project::key_for(workspace);
-    store.with_conn(|conn| get_by_key_conn(conn, &key))
+    store.with_conn(|conn| get_by_key_conn(conn, &row_key(conn, workspace)?))
 }
 
 /// Runs `f` in one immediate transaction, so the row hooks read and its
 /// project copy change together (a hook never sees one without the other)
-/// and making the project can't race another process making it.
-fn write<T>(store: &Store, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+/// and making the project can't race another process making it. `f` gets
+/// the row's key and its folder, looked up before the write lock is taken.
+/// A new session goes under the folder's key; a change goes to the row the
+/// hooks read (see `row_key`).
+fn write<T>(
+    store: &Store,
+    workspace: &Path,
+    new: bool,
+    f: impl FnOnce(&Connection, &str, &crate::project::Folder) -> Result<T>,
+) -> Result<T> {
     store.with_conn(|conn| {
+        ensure_table_conn(conn)?;
+        let (key, folder) = if new {
+            let folder = crate::project::locate(workspace);
+            (folder.key.clone(), folder)
+        } else {
+            let key = row_key(conn, workspace)?;
+            let folder = crate::project::locate(Path::new(&key));
+            (key, folder)
+        };
         let tx =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        let out = f(&tx)?;
+        let out = f(&tx, &key, &folder)?;
         tx.commit()?;
         Ok(out)
     })
 }
 
 pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<PluginSession> {
-    let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    write(store, |conn| {
-        ensure_table_conn(conn)?;
+    write(store, workspace, true, |conn, key, folder| {
         conn.execute(
             r#"
             INSERT INTO plugin_sessions (
@@ -127,16 +157,14 @@ pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<Plu
             "#,
             params![key, session_id, now],
         )?;
-        crate::project::mirror_plugin_session(conn, &key)?;
-        Ok(get_by_key_conn(conn, &key)?.expect("plugin_session inserted"))
+        crate::project::mirror_plugin_session(conn, key, folder)?;
+        Ok(get_by_key_conn(conn, key)?.expect("plugin_session inserted"))
     })
 }
 
 pub fn deactivate(store: &Store, workspace: &Path) -> Result<bool> {
-    let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    write(store, |conn| {
-        ensure_table_conn(conn)?;
+    write(store, workspace, false, |conn, key, folder| {
         let changed = conn.execute(
             "UPDATE plugin_sessions \
              SET active = 0, edit_grant_kind = NULL, edit_grant_part_id = NULL, \
@@ -145,7 +173,7 @@ pub fn deactivate(store: &Store, workspace: &Path) -> Result<bool> {
             params![key, now],
         )?;
         if changed > 0 {
-            crate::project::mirror_plugin_session(conn, &key)?;
+            crate::project::mirror_plugin_session(conn, key, folder)?;
         }
         Ok(changed > 0)
     })
@@ -161,10 +189,8 @@ pub fn grant_edit(
     if !matches!(kind, "handoff" | "delegate") {
         bail!("invalid edit grant kind `{kind}`; expected `handoff` or `delegate`");
     }
-    let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    write(store, |conn| {
-        ensure_table_conn(conn)?;
+    write(store, workspace, false, |conn, key, folder| {
         let changed = conn.execute(
             "UPDATE plugin_sessions \
              SET active = 1, edit_grant_kind = ?2, edit_grant_part_id = ?3, \
@@ -177,16 +203,14 @@ pub fn grant_edit(
                 "no Pathfinder plugin session exists for workspace `{key}`; call pathfinder_session_start first"
             );
         }
-        crate::project::mirror_plugin_session(conn, &key)?;
-        Ok(get_by_key_conn(conn, &key)?.expect("plugin_session updated"))
+        crate::project::mirror_plugin_session(conn, key, folder)?;
+        Ok(get_by_key_conn(conn, key)?.expect("plugin_session updated"))
     })
 }
 
 pub fn clear_edit(store: &Store, workspace: &Path) -> Result<bool> {
-    let key = crate::project::key_for(workspace);
     let now = understanding::now();
-    write(store, |conn| {
-        ensure_table_conn(conn)?;
+    write(store, workspace, false, |conn, key, folder| {
         let changed = conn.execute(
             "UPDATE plugin_sessions \
              SET edit_grant_kind = NULL, edit_grant_part_id = NULL, \
@@ -195,7 +219,7 @@ pub fn clear_edit(store: &Store, workspace: &Path) -> Result<bool> {
             params![key, now],
         )?;
         if changed > 0 {
-            crate::project::mirror_plugin_session(conn, &key)?;
+            crate::project::mirror_plugin_session(conn, key, folder)?;
         }
         Ok(changed > 0)
     })
