@@ -208,7 +208,7 @@ fn create(conn: &Connection, key: &str) -> Result<Project> {
 
 /// A folder may be linked as a project's root unless it is the home folder
 /// or a filesystem root: those would take in every folder below them once
-/// roots are matched by prefix (theory A4).
+/// roots are matched by prefix.
 fn linkable(dir: &Path) -> bool {
     dir.is_dir()
         && dir.parent().is_some()
