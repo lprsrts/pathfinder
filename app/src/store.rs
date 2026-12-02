@@ -1526,17 +1526,6 @@ impl Store {
         self.secrets_where("session_id = ?1 AND status = 'active'", session_id)
     }
 
-    /// Retires an active secret; false if it was already retired (another
-    /// process judged it first), so a verdict is recorded once.
-    pub fn claim_secret(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
-            "UPDATE secrets SET status = 'retired' WHERE id = ?1 AND status = 'active'",
-            params![id],
-        )?;
-        Ok(changed == 1)
-    }
-
     pub fn retire_secret(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

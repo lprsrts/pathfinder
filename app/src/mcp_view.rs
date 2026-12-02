@@ -97,12 +97,11 @@ pub fn resource_read(uri: &str) -> Option<Value> {
 /// The page's tool call: what it shows, as JSON text for hosts that only
 /// pass `content` on, and as `structuredContent` for the page.
 /// `checks_here` tells the page whether this host may run checks at all
-/// (see `tool_api::Host`; a host without subagents may when the server
-/// writes checks with its own model), so it doesn't send people to one that
-/// would be refused.
+/// (see `tool_api::Host`), so it doesn't send people to one that would be
+/// refused.
 pub fn call(ctx: &ToolContext, host: Host, args: &Value) -> Value {
     let mut view = tool_api::session_view(ctx, args);
-    view["checks_here"] = json!(host != Host::WithoutSubagents || ctx.server_checks_ready());
+    view["checks_here"] = json!(host != Host::WithoutSubagents);
     json!({
         "content": [{"type": "text", "text": view.to_string()}],
         "structuredContent": view,
