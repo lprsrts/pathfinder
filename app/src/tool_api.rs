@@ -36,9 +36,9 @@ use crate::understanding::{self, ConceptState, EventKind, NewEvent, PriorState};
 use crate::validate::{check_candidate, check_change, check_map, format_violations};
 use crate::web;
 
-/// Placeholder engine for the plugin tool server: Examiner and Judge run via
-/// fresh isolated host subagents (`host_subagent` mode), so the plugin never
-/// invokes external LLM agent engines or requires LLM API keys.
+/// The plugin runtime's engine: the host's subagents run the Examiner and
+/// Judge (`host_subagent` mode), so nothing in the runtime calls a model.
+/// Server checks (S2) have their own engine in [`ToolContext`].
 struct PluginNoEngine;
 
 impl Engine for PluginNoEngine {
@@ -58,7 +58,18 @@ pub struct ToolContext {
     pub runtime: Arc<Runtime>,
     pub store: Arc<Store>,
     pub default_workspace: PathBuf,
+    /// Runs Pathfinder's own Examiner and Judge for a host that can't keep
+    /// them apart (S2), when a model is configured. Nothing else uses it,
+    /// so a host with subagents never spends on the account.
+    server_checks: Option<Arc<dyn Engine>>,
+    /// How long one of those model calls may take.
+    check_timeout: std::time::Duration,
 }
+
+/// How long the server's Examiner or Judge may take before the tool call
+/// gives up. A provider alone may wait minutes (first event, retries); the
+/// host is waiting on the tool call meanwhile.
+pub const SERVER_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 impl ToolContext {
     /// Opens the system Pathfinder SQLite store and runtime using optional
@@ -70,12 +81,14 @@ impl ToolContext {
         let creds = Arc::new(Credentials::system());
         let runtime = Arc::new(
             Runtime::new(store.clone(), Arc::new(PluginNoEngine))
-                .with_decider(Arc::new(SystemDecider::new(creds))),
+                .with_decider(Arc::new(SystemDecider::new(creds.clone()))),
         );
         Ok(Self {
             runtime,
             store,
             default_workspace,
+            server_checks: Some(Arc::new(crate::agent::ApiEngine::with_credentials(creds))),
+            check_timeout: SERVER_CHECK_TIMEOUT,
         })
     }
 
@@ -89,7 +102,32 @@ impl ToolContext {
             runtime,
             store,
             default_workspace,
+            server_checks: None,
+            check_timeout: SERVER_CHECK_TIMEOUT,
         })
+    }
+
+    /// Runs server checks through `engine`, each call bounded by `timeout`.
+    pub fn with_server_checks(
+        mut self,
+        engine: Arc<dyn Engine>,
+        timeout: std::time::Duration,
+    ) -> Self {
+        self.server_checks = Some(engine);
+        self.check_timeout = timeout;
+        self
+    }
+
+    /// The engine and models for server checks, if a model is configured.
+    fn server_checks(&self) -> Option<(Arc<dyn Engine>, crate::engine::TierModels)> {
+        let engine = self.server_checks.clone()?;
+        Some((engine, self.runtime.server_check_models()?))
+    }
+
+    /// Whether a host without subagents can take checks here: the server
+    /// writes and grades them with its own model.
+    pub fn server_checks_ready(&self) -> bool {
+        self.server_checks().is_some()
     }
 
     pub(crate) fn resolve_workspace(&self, args: &Value) -> PathBuf {
@@ -301,7 +339,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "pathfinder_check_start",
             "annotations": annotations("Open an understanding check", Effect::Writes, Reach::Local),
-            "description": "Open an understanding check. Main thread: part_id and summary; returns target concepts and whether the candidate should be flawed. Examiner subagent: also candidate, flawed, key_reason; returns only secret_id and the candidate.",
+            "description": "Open an understanding check. Main thread: part_id and summary; returns target concepts and whether the candidate should be flawed, or (mode server_model) the server's candidate. Examiner subagent: also candidate, flawed, key_reason; returns only secret_id and the candidate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -328,7 +366,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "pathfinder_check_judge",
             "annotations": annotations("Record a check's verdict", Effect::Writes, Reach::Local),
-            "description": "Record the Judge subagent's grading of the user's verdict; retires the check. Set is_judgment=false if the message was not a verdict. Returns: pass and feedback.",
+            "description": "Record the Judge subagent's grading of the user's verdict; retires the check. Set is_judgment=false if the message was not a verdict. For a server_model check, send only user_judgment: the server's Judge grades it. Returns: pass and feedback.",
             "inputSchema": {
                 "type": "object",
                 "required": ["user_judgment"],
@@ -395,7 +433,8 @@ pub fn tool_definitions() -> Vec<Value> {
 /// Whether the host can run the Examiner and Judge as subagents, apart from
 /// the model that talks to the learner (§11). Without them that one model
 /// would write the key, read it and grade the learner itself, and the record
-/// would call it isolated.
+/// would call it isolated. So such a host gets checks only when the server
+/// has a model to run its own Examiner and Judge (S2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
     WithSubagents,
@@ -405,10 +444,18 @@ pub enum Host {
     CommandLine,
 }
 
-/// What every check tool answers on a host without subagents, for the model
-/// to pass on to the learner. It says "can't confirm", not "has no
-/// subagents": the host is known only by the name it sends.
-pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. Pathfinder can't confirm this app keeps the answer key apart from the model talking to the user, so that one model could write the key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in the coding harnesses Pathfinder has a plugin for, such as Claude Code and Codex, and in the Pathfinder terminal app. Tell the user this, and don't quiz or grade them yourself.";
+/// What every check tool answers on a host without subagents when the
+/// server has no model, for the model to pass on to the learner. It says
+/// "can't confirm", not "has no subagents": the host is known only by the
+/// name it sends.
+pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. Pathfinder can't confirm this app keeps the answer key apart from the model talking to the user, so that one model could write the key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in the coding harnesses Pathfinder has a plugin for, such as Claude Code and Codex, in the Pathfinder terminal app, and here once the computer running this Pathfinder server has a model account connected (`pathfinder auth login` there). Tell the user this, and don't quiz or grade them yourself.";
+
+/// What a check opened by Pathfinder's own Examiner answers to anything but
+/// its own Judge: the key never leaves the server.
+pub const KEY_STAYS_ON_SERVER: &str = "This check was written by Pathfinder's server, and its answer key stays there: Pathfinder's own Judge grades the user's verdict. Ask the user whether the candidate is right or flawed, and why, then pass their words to pathfinder_check_judge as user_judgment, in the app where the check was opened. Don't grade it yourself.";
+
+/// What the server Judge answers about a check a host's subagents opened.
+pub const CHECK_OPENED_ELSEWHERE: &str = "This check was opened by an app that runs its own Examiner and Judge, so it's graded there. Finish it in that app, or start a new check here with pathfinder_check_start.";
 
 /// The tools that open, read or grade a check.
 const CHECK_TOOLS: &[&str] = &[
@@ -420,10 +467,16 @@ const CHECK_TOOLS: &[&str] = &[
 /// Dispatches one tool call by name and returns its JSON result. The 20 tool
 /// names from 0.5 stay accepted so older skills and scripts keep working.
 /// On a host without subagents the check tools refuse before touching the
-/// store: no secret is made, so nothing can count for a handoff (G6).
+/// store, unless the server has a model for its own Examiner and Judge: no
+/// secret is made, so nothing can count for a handoff (G6).
 pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
     if host == Host::WithoutSubagents && CHECK_TOOLS.contains(&name) {
-        bail!(NO_CHECKS_HERE);
+        if !ctx.server_checks_ready() {
+            bail!(NO_CHECKS_HERE);
+        }
+        if name == "pathfinder_check_secret_for_judge" {
+            bail!(KEY_STAYS_ON_SERVER);
+        }
     }
     match name {
         "pathfinder_session" => session_tool(ctx, args).await,
@@ -444,6 +497,9 @@ pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value
             other => bail!("unknown kind `{other}`; use handoff or delegate"),
         },
         "pathfinder_record_event" => record_event(ctx, args),
+        "pathfinder_check_start" if host == Host::WithoutSubagents => {
+            server_check_start(ctx, args).await
+        }
         "pathfinder_check_start" => check_start(ctx, args).await,
         "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
         "pathfinder_check_judge" => check_judge(ctx, host, args).await,
@@ -605,7 +661,7 @@ fn capabilities_json(ctx: &ToolContext, session: &Session, cwd: &Path, with_limi
     if with_limits {
         let mut limits = vec![
             "Replies stream straight to the user: run pathfinder_gate_check on drafts while a check is waiting.",
-            "Examiner and Judge must run as fresh subagents on this harness's model.",
+            "Examiner and Judge must run apart from you: as fresh subagents on this harness's model, or on Pathfinder's server when check_start says mode server_model. Never write or grade a check yourself.",
         ];
         if !decision_service {
             limits.push("No decision model: the gate only catches echoed answer keys.");
@@ -2074,9 +2130,9 @@ fn why(ctx: &ToolContext, args: Value) -> Result<Value> {
 // 5. Host-subagent Examiner / Judge & Gate tools (G3, G4, G5)
 // ---------------------------------------------------------------------------
 
-async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
-    let cwd = ctx.resolve_workspace(&args);
-    let mut session = ctx.load_session(&cwd, &args)?;
+/// The part a check is on (`part_id`, else the active part), with the
+/// user's `summary` saved on it.
+fn check_part(session: &mut Session, args: &Value) -> Result<Part> {
     let part_id = args
         .get("part_id")
         .and_then(Value::as_str)
@@ -2090,7 +2146,6 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         .get(&part_id)
         .cloned()
         .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
-
     if let Some(summary) = args
         .get("summary")
         .and_then(Value::as_str)
@@ -2100,6 +2155,270 @@ async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
     {
         p.summary = Some(summary.to_string());
     }
+    Ok(part)
+}
+
+/// Fields only a host's Examiner or Judge sends. From a host without
+/// subagents they would mean the model talking to the user wrote or graded
+/// the check.
+const EXAMINER_FIELDS: &[&str] = &[
+    "subagent",
+    "candidate",
+    "candidate_text",
+    "flawed",
+    "key_correct",
+    "key_reason",
+];
+const JUDGE_FIELDS: &[&str] = &[
+    "subagent",
+    "pass",
+    "is_judgment",
+    "feedback",
+    "misconception",
+];
+
+fn sends_any(args: &Value, fields: &[&str]) -> bool {
+    fields
+        .iter()
+        .any(|f| args.get(*f).is_some_and(|v| !v.is_null()))
+}
+
+pub const SERVER_WRITES_CHECKS: &str = "Pathfinder's server writes and grades checks in this app, so it takes no candidate, key or verdict from you. Call pathfinder_check_start with only part_id (and the user's summary), and pathfinder_check_judge with only the user's words as user_judgment.";
+
+/// What the host's model is told once the server has written a check.
+const SERVER_CHECK_NEXT: &str = "Show the user the candidate (or exam question) exactly as written, and ask whether it is right or flawed, and why (or for their answer). Pass their reply, in their own words, to pathfinder_check_judge as user_judgment. Pathfinder's server holds the answer key and grades the reply: you don't know the answer, so don't hint, confirm or grade.";
+
+/// Which of the server's roles a model call is, for its error.
+#[derive(Clone, Copy)]
+enum ServerRole {
+    Examiner,
+    Judge,
+}
+
+/// Why a server Examiner or Judge call failed, by class only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ServerFailure {
+    TimedOut,
+    Account,
+    Unreachable,
+    Unusable,
+}
+
+impl ServerFailure {
+    fn of(e: &anyhow::Error) -> Self {
+        use crate::llm::LlmError;
+        for cause in e.chain() {
+            if cause.is::<crate::auth::MissingCredentials>()
+                || cause.is::<crate::auth::chatgpt::ChatGptError>()
+            {
+                return Self::Account;
+            }
+            if let Some(llm) = cause.downcast_ref::<LlmError>() {
+                return match llm {
+                    LlmError::Auth(_) | LlmError::UsageLimit(_) | LlmError::Request { .. } => {
+                        Self::Account
+                    }
+                    l if l.retryable() => Self::Unreachable,
+                    _ => Self::Unusable,
+                };
+            }
+            if cause.is::<reqwest::Error>() {
+                return Self::Unreachable;
+            }
+        }
+        Self::Unusable
+    }
+
+    /// A fixed sentence for the host's model to pass on. Never built from
+    /// the error: a failed shape check quotes the model's output, which can
+    /// hold the key.
+    fn message(self, role: ServerRole, timeout: std::time::Duration) -> String {
+        let cause = match (self, role) {
+            (Self::TimedOut, _) => format!(
+                "Pathfinder's server model didn't answer within {} seconds.",
+                timeout.as_secs()
+            ),
+            (Self::Account, _) => "The model provider refused Pathfinder's server (sign-in, key, usage limit or model); whoever runs the server can check it with `pathfinder auth status` there.".to_string(),
+            (Self::Unreachable, _) => "Pathfinder's server couldn't reach its model provider.".to_string(),
+            (Self::Unusable, ServerRole::Examiner) => "Pathfinder's server model didn't write a usable check.".to_string(),
+            (Self::Unusable, ServerRole::Judge) => "Pathfinder's server model didn't return a usable grade.".to_string(),
+        };
+        let outcome = match role {
+            ServerRole::Examiner => {
+                "No check was opened and nothing was recorded. Tell the user, and try again in a moment if they want."
+            }
+            ServerRole::Judge => {
+                "Nothing was recorded and the check is still waiting: pass the user's verdict to pathfinder_check_judge again in a moment."
+            }
+        };
+        format!("{cause} {outcome}")
+    }
+}
+
+/// Runs one server Examiner or Judge call, bounded by the context's
+/// timeout (the call is dropped and cancelled when it runs out).
+async fn bounded<T>(
+    ctx: &ToolContext,
+    role: ServerRole,
+    run: crate::engine::RunContext,
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let failure = match tokio::time::timeout(ctx.check_timeout, call).await {
+        Ok(Ok(v)) => return Ok(v),
+        Ok(Err(e)) => ServerFailure::of(&e),
+        Err(_) => {
+            run.cancel.cancel();
+            ServerFailure::TimedOut
+        }
+    };
+    tracing::warn!(?failure, "a server check's model call failed");
+    bail!(failure.message(role, ctx.check_timeout))
+}
+
+/// `check_start` for a host without subagents (S2): Pathfinder's own
+/// Examiner writes the candidate and the key goes straight to the secrets
+/// table. The host gets the candidate to show, never the key, the flaw coin
+/// or the belief the flaw aims at.
+async fn server_check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
+    if sends_any(&args, EXAMINER_FIELDS) {
+        bail!(SERVER_WRITES_CHECKS);
+    }
+    let (engine, models) = ctx.server_checks().ok_or_else(|| anyhow!(NO_CHECKS_HERE))?;
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let part = check_part(&mut session, &args)?;
+    let exam = args.get("exam").and_then(Value::as_bool).unwrap_or(false);
+    session.exam = exam;
+    let run = crate::engine::RunContext::default();
+    let (proposal, aim) = bounded(
+        ctx,
+        ServerRole::Examiner,
+        run.clone(),
+        ctx.runtime
+            .server_examine(engine.as_ref(), models, run, &session, &part.id),
+    )
+    .await?;
+
+    session.pending_candidate = None;
+    ctx.runtime.api_retire_stale_secrets(&session);
+    session.push_turn("assistant", &proposal.candidate);
+    let opened_at = session.history.len().saturating_sub(1);
+    let secret = if exam {
+        Secret::exam_key(&proposal.candidate, &proposal.key_reason, opened_at)
+    } else {
+        Secret::candidate_key(
+            &proposal.candidate,
+            !aim.flawed,
+            &proposal.key_reason,
+            opened_at,
+        )
+    }
+    .written_by_server();
+    let secret_id = secret.id.clone();
+    ctx.store.add_secret(&session.id, &secret)?;
+    let targets = if aim.targets.is_empty() {
+        part.concepts.clone()
+    } else {
+        aim.targets
+    };
+    let candidate_id = format!("cand-{}", uuid::Uuid::new_v4().simple());
+    session.pending_candidate = Some(PendingCandidate {
+        part_id: part.id.clone(),
+        candidate: proposal.candidate.clone(),
+        // Never saved with the session; the judge reads the secret.
+        key_correct: true,
+        key_reason: String::new(),
+        secret: Some(secret_id.clone()),
+        targets: targets.clone(),
+        misconception: aim.misconception.filter(|_| !exam),
+        id: candidate_id.clone(),
+    });
+    ctx.store.save_session(&session)?;
+
+    Ok(json!({
+        "mode": understanding::Isolation::ServerModel.as_str(),
+        "secret_id": secret_id,
+        "candidate_id": candidate_id,
+        "part_id": part.id,
+        "candidate_text": proposal.candidate,
+        "exam": exam,
+        "targets": targets,
+        "next": SERVER_CHECK_NEXT,
+    }))
+}
+
+/// `check_judge` for a check the server wrote: Pathfinder's own Judge, with
+/// no tools, grades the user's words against the key (§11).
+async fn server_check_judge(
+    ctx: &ToolContext,
+    session: &mut Session,
+    mut pending: PendingCandidate,
+    secret: Secret,
+    user_judgment: &str,
+    args: &Value,
+) -> Result<Value> {
+    if sends_any(args, JUDGE_FIELDS) {
+        bail!(SERVER_WRITES_CHECKS);
+    }
+    let (engine, models) = ctx.server_checks().ok_or_else(|| anyhow!(NO_CHECKS_HERE))?;
+    let part_title = session
+        .map
+        .get(&pending.part_id)
+        .map(|p| p.title.clone())
+        .ok_or_else(|| anyhow!("that check's part is no longer on the map"))?;
+    let run = crate::engine::RunContext::default();
+    let verdict = bounded(
+        ctx,
+        ServerRole::Judge,
+        run.clone(),
+        ctx.runtime.server_judge(
+            engine.as_ref(),
+            models,
+            run,
+            session,
+            &part_title,
+            &secret,
+            user_judgment,
+        ),
+    )
+    .await?;
+    if !verdict.is_judgment {
+        // The Judge's words are dropped: they were written with the key.
+        return Ok(json!({
+            "judged_by": understanding::Isolation::ServerModel.as_str(),
+            "is_judgment": false,
+            "secret_retired": false,
+            "part_id": pending.part_id,
+            "note": "That wasn't a verdict on the candidate, so the check is still waiting. Ask the user whether it is right or flawed, and why, and pass their answer to pathfinder_check_judge.",
+        }));
+    }
+    // Retired before recording, so a second judge (another process on the
+    // same store) can't record the check twice.
+    if !ctx.store.claim_secret(&secret.id)? {
+        bail!(
+            "This check was already judged, and a check's verdict is recorded once. Start a new check with pathfinder_check_start."
+        );
+    }
+    pending.key_correct = secret.correct();
+    pending.key_reason = secret.reason().to_string();
+    finalize_judgment(
+        ctx,
+        understanding::Isolation::ServerModel,
+        session,
+        pending,
+        &secret.id,
+        user_judgment,
+        verdict.pass,
+        verdict.feedback,
+        verdict.misconception,
+    )
+}
+
+async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
+    let cwd = ctx.resolve_workspace(&args);
+    let mut session = ctx.load_session(&cwd, &args)?;
+    let part = check_part(&mut session, &args)?;
+    let part_id = part.id.clone();
     let exam = args.get("exam").and_then(Value::as_bool).unwrap_or(false);
     let subagent = args
         .get("subagent")
@@ -2260,6 +2579,9 @@ fn check_secret_for_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
     if !secret.active {
         bail!("secret `{secret_id}` is already retired and cannot be accessed");
     }
+    if secret.is_by_server() {
+        bail!(KEY_STAYS_ON_SERVER);
+    }
     Ok(json!({
         "secret_id": secret.id,
         "kind": secret.kind,
@@ -2312,6 +2634,19 @@ async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value
     if !secret.active {
         bail!("secret `{expected_secret_id}` is already retired");
     }
+    // A check is graded where it was written: the server's Judge grades
+    // only the server's checks, and only for a host without subagents.
+    let by_server = secret.is_by_server();
+    if by_server != (host == Host::WithoutSubagents) {
+        bail!(if by_server {
+            KEY_STAYS_ON_SERVER
+        } else {
+            CHECK_OPENED_ELSEWHERE
+        });
+    }
+    if by_server {
+        return server_check_judge(ctx, &mut session, pending, secret, &user_judgment, &args).await;
+    }
 
     let has_verdict_payload = args.get("pass").is_some() || args.get("is_judgment").is_some();
 
@@ -2353,9 +2688,15 @@ async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value
         pending.key_correct = secret.correct();
         pending.key_reason = secret.reason().to_string();
 
+        // The command line could be any app, so its verdicts say so, on
+        // this machine only.
+        let isolation = match host {
+            Host::CommandLine => understanding::Isolation::CommandLine,
+            _ => understanding::Isolation::HostSubagent,
+        };
         return finalize_judgment(
             ctx,
-            host,
+            isolation,
             &mut session,
             pending,
             &expected_secret_id,
@@ -2380,7 +2721,7 @@ async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value
 #[allow(clippy::too_many_arguments)]
 fn finalize_judgment(
     ctx: &ToolContext,
-    host: Host,
+    isolation: understanding::Isolation,
     session: &mut Session,
     pending: PendingCandidate,
     secret_id: &str,
@@ -2389,12 +2730,6 @@ fn finalize_judgment(
     feedback: String,
     misconception: Option<String>,
 ) -> Result<Value> {
-    // A host without subagents never gets here (`call_tool_on`). The command
-    // line could be any app, so its verdicts say so, on this machine only.
-    let isolation = match host {
-        Host::CommandLine => understanding::Isolation::CommandLine,
-        _ => understanding::Isolation::HostSubagent,
-    };
     let part_id = pending.part_id.clone();
     session.push_turn("user", user_judgment);
     ctx.runtime
@@ -2436,9 +2771,14 @@ fn finalize_judgment(
         .map(|p| p.status.label())
         .unwrap_or("unknown");
 
+    // The role that judged: the host's subagent (the command line's too, as
+    // before; how it was kept apart is local), or the server's own Judge.
+    let judged_by = match isolation {
+        understanding::Isolation::ServerModel => isolation,
+        _ => understanding::Isolation::HostSubagent,
+    };
     Ok(json!({
-        // The role that judged, as before; how it was kept apart is local.
-        "judged_by": understanding::Isolation::HostSubagent.as_str(),
+        "judged_by": judged_by.as_str(),
         "is_judgment": true,
         "pass": pass,
         "feedback": feedback,
@@ -4407,5 +4747,643 @@ mod tests {
         assert!(logs[39].last().unwrap().starts_with("59 "));
         assert!(logs[0].len() > logs[3].len());
         assert!(logs[38].is_empty());
+    }
+
+    // Server checks (S2): a host without subagents, a server with a model.
+
+    enum Reply {
+        Text(String),
+        Fail(anyhow::Error),
+        Hang,
+    }
+
+    /// Answers each model call with the next scripted reply and keeps the
+    /// requests. A call with nothing scripted fails the test.
+    #[derive(Default)]
+    struct Scripted {
+        replies: std::sync::Mutex<std::collections::VecDeque<Reply>>,
+        seen: std::sync::Mutex<Vec<EngineRequest>>,
+        /// Runs during each call, before it answers.
+        during: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
+    }
+
+    impl Scripted {
+        fn push(&self, reply: Reply) {
+            self.replies.lock().unwrap().push_back(reply);
+        }
+        fn text(&self, v: Value) {
+            self.push(Reply::Text(v.to_string()));
+        }
+        fn calls(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    impl Engine for Scripted {
+        fn run_text<'a>(
+            &'a self,
+            req: &'a EngineRequest,
+            _sink: StreamSink,
+        ) -> BoxFuture<'a, Result<String>> {
+            self.seen.lock().unwrap().push(req.clone());
+            if let Some(during) = self.during.lock().unwrap().as_ref() {
+                during();
+            }
+            let reply = self.replies.lock().unwrap().pop_front();
+            Box::pin(async move {
+                match reply {
+                    Some(Reply::Text(t)) => Ok(t),
+                    Some(Reply::Fail(e)) => Err(e),
+                    Some(Reply::Hang) => std::future::pending().await,
+                    None => panic!("unexpected model call: {}", req.system_prompt),
+                }
+            })
+        }
+    }
+
+    fn api_config() -> Config {
+        Config {
+            models: vec![crate::config::ModelEntry {
+                id: "anthropic:test".into(),
+                label: "test".into(),
+                route: crate::config::Route::Anthropic,
+                model: "test-model".into(),
+                effort: None,
+                endpoint: None,
+            }],
+            discover: false,
+            ..Config::default()
+        }
+    }
+
+    fn cli_config() -> Config {
+        let mut cfg = api_config();
+        cfg.models[0].id = "claude:test".into();
+        cfg.models[0].route = crate::config::Route::Claude;
+        cfg
+    }
+
+    const KEY_MARK: &str = "KEYMARK";
+    const JUDGE_MARK: &str = "JUDGEMARK";
+
+    /// A context whose server checks run through `engine` with `config`.
+    fn server_ctx(
+        dir: &Path,
+        config: fn() -> Config,
+        engine: Arc<Scripted>,
+        timeout: std::time::Duration,
+    ) -> ToolContext {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let runtime = Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(config));
+        ToolContext::with_runtime(runtime, store, dir.to_path_buf())
+            .unwrap()
+            .with_server_checks(engine, timeout)
+    }
+
+    async fn on(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
+        call_tool_on(ctx, host, name, args).await
+    }
+
+    /// A session on one part, ready for a check.
+    async fn mapped(ctx: &ToolContext) {
+        let host = Host::WithoutSubagents;
+        on(
+            ctx,
+            host,
+            "pathfinder_session",
+            json!({"action": "start", "goal": "Learn tides"}),
+        )
+        .await
+        .unwrap();
+        on(
+            ctx,
+            host,
+            "pathfinder_map",
+            json!({
+                "action": "set",
+                "brief": "One part.",
+                "concepts": [{"id": "pull", "label": "The Moon's pull", "domain": "tides"}],
+                "parts": [{"id": "tides", "title": "Why tides happen", "concepts": ["pull"]}]
+            }),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn candidate_reply() -> Value {
+        json!({
+            "candidate": "Tides come from wind pushing the sea.",
+            "key_reason": format!("{KEY_MARK}: the Moon's pull, not wind, raises the tides.")
+        })
+    }
+
+    fn count(ctx: &ToolContext, sql: &str) -> i64 {
+        ctx.store
+            .with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    fn verdicts(ctx: &ToolContext) -> i64 {
+        count(
+            ctx,
+            "SELECT COUNT(*) FROM events WHERE kind IN ('pass', 'fail')",
+        )
+    }
+
+    fn active_secrets(ctx: &ToolContext) -> i64 {
+        count(ctx, "SELECT COUNT(*) FROM secrets WHERE status = 'active'")
+    }
+
+    /// Opens a server check; returns its secret id.
+    async fn open_server_check(ctx: &ToolContext, engine: &Scripted) -> String {
+        engine.text(candidate_reply());
+        let started = on(
+            ctx,
+            Host::WithoutSubagents,
+            "pathfinder_check_start",
+            json!({"part_id": "tides", "summary": "The Moon pulls the sea."}),
+        )
+        .await
+        .unwrap();
+        started["secret_id"].as_str().unwrap().to_string()
+    }
+
+    /// Nothing the host's model reads may carry the key or the flaw coin.
+    fn assert_keyless(v: &Value) {
+        let text = v.to_string();
+        for leak in [
+            KEY_MARK,
+            JUDGE_MARK,
+            "should_be_flawed",
+            "open_misconception",
+            "key_reason",
+            "key_correct",
+            "\"flawed\"",
+            "\"correct\"",
+            "FLAWED",
+            "CORRECT",
+        ] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn server_check_round_trip_keeps_the_key_on_the_server() {
+        let dir = std::env::temp_dir().join(format!("pf-srv-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+
+        engine.text(candidate_reply());
+        let started = on(
+            &ctx,
+            host,
+            "pathfinder_check_start",
+            json!({"part_id": "tides", "summary": "The Moon pulls the sea."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["mode"], "server_model");
+        assert_eq!(
+            started["candidate_text"],
+            "Tides come from wind pushing the sea."
+        );
+        assert_keyless(&started);
+        // The Examiner had no tools; its brief and the stored key agree.
+        let examiner = engine.seen.lock().unwrap()[0].clone();
+        assert_eq!(examiner.tools, crate::engine::ToolAccess::None);
+        let secret_id = started["secret_id"].as_str().unwrap();
+        let secret = ctx.store.secret(secret_id).unwrap().unwrap();
+        assert!(secret.is_by_server());
+        assert!(secret.reason().contains(KEY_MARK));
+        let asked_flawed = examiner.prompt.contains("Make this candidate FLAWED");
+        assert_eq!(secret.correct(), !asked_flawed, "{}", examiner.prompt);
+        // The session (shared in histories) holds no key either.
+        let session = ctx
+            .store
+            .load_session(&ctx.load_session(&dir, &json!({})).unwrap().id);
+        let saved = serde_json::to_string(&session.unwrap().unwrap()).unwrap();
+        assert!(!saved.contains(KEY_MARK), "{saved}");
+
+        // Not a verdict: the Judge's words are dropped, the check waits.
+        engine.text(json!({"is_judgment": false, "pass": false, "feedback": format!("{JUDGE_MARK} it is flawed")}));
+        let asked = on(
+            &ctx,
+            host,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "What does the Moon do?"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked["is_judgment"], false);
+        assert_keyless(&asked);
+        assert_eq!(active_secrets(&ctx), 1);
+        assert_eq!(verdicts(&ctx), 0);
+
+        engine.text(
+            json!({"is_judgment": true, "pass": true, "feedback": "Right: the Moon's pull."}),
+        );
+        let judged = on(
+            &ctx,
+            host,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "Wrong: it's the Moon's pull."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged["judged_by"], "server_model", "{judged}");
+        assert_eq!(judged["pass"], true);
+        assert_eq!(judged["secret_retired"], true);
+        let judge = engine.seen.lock().unwrap()[2].clone();
+        assert_eq!(judge.tools, crate::engine::ToolAccess::None);
+        assert!(judge.prompt.contains(KEY_MARK));
+        assert!(judge.prompt.contains("Wrong: it's the Moon's pull."));
+        assert_eq!(active_secrets(&ctx), 0);
+        // Recorded as evidence the server kept apart.
+        let isolation: String = ctx
+            .store
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT json_extract(detail_json, '$.isolation') FROM events WHERE kind = 'pass'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(isolation, "server_model");
+        assert_eq!(engine.calls(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn server_checks_need_a_route_that_is_not_a_cli() {
+        for config in [empty_config as fn() -> Config, cli_config] {
+            let dir =
+                std::env::temp_dir().join(format!("pf-srvnone-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engine = Arc::new(Scripted::default());
+            let ctx = server_ctx(&dir, config, engine.clone(), SERVER_CHECK_TIMEOUT);
+            mapped(&ctx).await;
+            assert!(!ctx.server_checks_ready());
+            for (name, args) in [
+                ("pathfinder_check_start", json!({"part_id": "tides"})),
+                (
+                    "pathfinder_check_secret_for_judge",
+                    json!({"secret_id": "sec-1"}),
+                ),
+                ("pathfinder_check_judge", json!({"user_judgment": "Wrong."})),
+            ] {
+                let err = on(&ctx, Host::WithoutSubagents, name, args)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.to_string(), NO_CHECKS_HERE, "{name}");
+            }
+            let view = crate::mcp_view::call(&ctx, Host::WithoutSubagents, &json!({}));
+            assert_eq!(view["structuredContent"]["checks_here"], false);
+            assert_eq!(engine.calls(), 0);
+            assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_view_offers_checks_where_the_server_writes_them() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvview-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = server_ctx(
+            &dir,
+            api_config,
+            Arc::new(Scripted::default()),
+            SERVER_CHECK_TIMEOUT,
+        );
+        mapped(&ctx).await;
+        let view = crate::mcp_view::call(&ctx, Host::WithoutSubagents, &json!({}));
+        assert_eq!(view["structuredContent"]["checks_here"], true);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn server_check_failures_are_plain_and_keep_nothing() {
+        use crate::llm::LlmError;
+        let short = std::time::Duration::from_millis(50);
+        /// What fails, the model's answer, and how the error starts.
+        type Case = (&'static str, fn() -> Reply, &'static str);
+        let cases: Vec<Case> = vec![
+            (
+                "auth",
+                || Reply::Fail(anyhow!(LlmError::Auth(format!("{KEY_MARK} bad key")))),
+                "The model provider refused Pathfinder's server",
+            ),
+            (
+                "signed out",
+                || Reply::Fail(crate::auth::chatgpt::ChatGptError::NotSignedIn.into()),
+                "The model provider refused Pathfinder's server",
+            ),
+            (
+                "network",
+                || Reply::Fail(anyhow!(LlmError::Network("connection reset".into()))),
+                "Pathfinder's server couldn't reach its model provider.",
+            ),
+            (
+                "timeout",
+                || Reply::Hang,
+                "Pathfinder's server model didn't answer within 0 seconds.",
+            ),
+        ];
+        for (what, reply, says) in cases {
+            let dir =
+                std::env::temp_dir().join(format!("pf-srvfail-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engine = Arc::new(Scripted::default());
+            let ctx = server_ctx(&dir, api_config, engine.clone(), short);
+            mapped(&ctx).await;
+
+            // The Examiner fails: no check is opened.
+            engine.push(reply());
+            let err = on(
+                &ctx,
+                Host::WithoutSubagents,
+                "pathfinder_check_start",
+                json!({"part_id": "tides"}),
+            )
+            .await
+            .unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.starts_with(says), "{what}: {text}");
+            assert!(text.contains("No check was opened"), "{what}: {text}");
+            assert!(!text.contains(KEY_MARK), "{what}: {text}");
+            assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0, "{what}");
+            let session = ctx.load_session(&dir, &json!({})).unwrap();
+            assert!(session.pending_candidate.is_none(), "{what}");
+
+            // The Judge fails: the check keeps waiting, nothing recorded.
+            open_server_check(&ctx, &engine).await;
+            engine.push(reply());
+            let err = on(
+                &ctx,
+                Host::WithoutSubagents,
+                "pathfinder_check_judge",
+                json!({"user_judgment": "Wrong: the Moon."}),
+            )
+            .await
+            .unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.starts_with(says), "{what}: {text}");
+            assert!(
+                text.contains("the check is still waiting"),
+                "{what}: {text}"
+            );
+            assert!(!text.contains(KEY_MARK), "{what}: {text}");
+            assert_eq!(active_secrets(&ctx), 1, "{what}");
+            assert_eq!(verdicts(&ctx), 0, "{what}");
+            let session = ctx.load_session(&dir, &json!({})).unwrap();
+            assert!(session.pending_candidate.is_some(), "{what}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// A failed shape check's error quotes the model's output; the host's
+    /// model gets a fixed sentence instead.
+    #[tokio::test]
+    async fn server_check_errors_never_carry_model_output() {
+        let dir = std::env::temp_dir().join(format!("pf-srvbad-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let bad = json!({"candidate": "Tides come from wind.", "key_reason": ""});
+        // Every attempt and every repair gives the same unusable answer.
+        for _ in 0..4 {
+            engine.text(bad.clone());
+        }
+        let err = on(
+            &ctx,
+            Host::WithoutSubagents,
+            "pathfinder_check_start",
+            json!({"part_id": "tides"}),
+        )
+        .await
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.starts_with("Pathfinder's server model didn't write a usable check."),
+            "{text}"
+        );
+        assert!(!text.contains("key_reason"), "{text}");
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
+
+        // Output that isn't JSON at all, and holds what looks like a key.
+        engine.replies.lock().unwrap().clear();
+        for _ in 0..4 {
+            engine.push(Reply::Text(format!("The flaw is {KEY_MARK}, no JSON here")));
+        }
+        let err = on(
+            &ctx,
+            Host::WithoutSubagents,
+            "pathfinder_check_start",
+            json!({"part_id": "tides"}),
+        )
+        .await
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(!text.contains(KEY_MARK), "{text}");
+        assert!(text.starts_with("Pathfinder's server model didn't write a usable check."));
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_server_check_is_judged_once() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvonce-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+        let judge = json!({"user_judgment": "Wrong: the Moon."});
+
+        open_server_check(&ctx, &engine).await;
+        engine.text(json!({"is_judgment": true, "pass": true, "feedback": "Right."}));
+        on(&ctx, host, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap();
+        let again = on(&ctx, host, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            again.to_string().contains("no pending candidate"),
+            "{again}"
+        );
+        assert_eq!(verdicts(&ctx), 1);
+
+        // Another process judges the same check while this Judge runs.
+        let secret_id = open_server_check(&ctx, &engine).await;
+        let (store, id) = (ctx.store.clone(), secret_id.clone());
+        *engine.during.lock().unwrap() = Some(Box::new(move || {
+            assert!(store.claim_secret(&id).unwrap());
+        }));
+        engine.text(json!({"is_judgment": true, "pass": true, "feedback": "Right."}));
+        let raced = on(&ctx, host, "pathfinder_check_judge", judge)
+            .await
+            .unwrap_err();
+        assert!(raced.to_string().contains("already judged"), "{raced}");
+        assert_eq!(verdicts(&ctx), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_check_is_judged_where_it_was_opened() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvwhere-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+
+        // A server check: no other host reads its key or grades it.
+        let secret_id = open_server_check(&ctx, &engine).await;
+        for host in [Host::WithSubagents, Host::CommandLine] {
+            let err = on(
+                &ctx,
+                host,
+                "pathfinder_check_secret_for_judge",
+                json!({"secret_id": secret_id}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.to_string(), KEY_STAYS_ON_SERVER, "{host:?}");
+            for args in [
+                json!({"user_judgment": "Wrong."}),
+                json!({"subagent": true, "user_judgment": "Wrong.", "pass": true, "feedback": "Right."}),
+            ] {
+                let err = on(&ctx, host, "pathfinder_check_judge", args)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.to_string(), KEY_STAYS_ON_SERVER, "{host:?}");
+            }
+        }
+        assert_eq!(verdicts(&ctx), 0);
+        assert_eq!(active_secrets(&ctx), 1);
+
+        // A check a host's subagents opened: the server's Judge leaves it.
+        on(
+            &ctx,
+            Host::WithSubagents,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "tides",
+                "subagent": true,
+                "candidate": "Tides come from wind pushing the sea.",
+                "flawed": true,
+                "key_reason": "The Moon's pull, not wind."
+            }),
+        )
+        .await
+        .unwrap();
+        let err = on(
+            &ctx,
+            Host::WithoutSubagents,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "Wrong: the Moon."}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), CHECK_OPENED_ELSEWHERE);
+        assert_eq!(verdicts(&ctx), 0);
+        assert_eq!(engine.calls(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_chat_app_cannot_write_or_grade_a_server_check() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvself-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+        for args in [
+            json!({"part_id": "tides", "subagent": true, "candidate": "Wind.", "flawed": true, "key_reason": "Moon."}),
+            json!({"part_id": "tides", "candidate": "Wind.", "key_reason": "Moon."}),
+            json!({"part_id": "tides", "flawed": false}),
+        ] {
+            let err = on(&ctx, host, "pathfinder_check_start", args)
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), SERVER_WRITES_CHECKS);
+        }
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
+
+        let secret_id = open_server_check(&ctx, &engine).await;
+        let err = on(
+            &ctx,
+            host,
+            "pathfinder_check_secret_for_judge",
+            json!({"secret_id": secret_id}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), KEY_STAYS_ON_SERVER);
+        for args in [
+            json!({"user_judgment": "Wrong.", "pass": true, "feedback": "Right."}),
+            json!({"user_judgment": "Wrong.", "subagent": true}),
+            json!({"user_judgment": "Wrong.", "is_judgment": false}),
+        ] {
+            let err = on(&ctx, host, "pathfinder_check_judge", args)
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), SERVER_WRITES_CHECKS);
+        }
+        assert_eq!(verdicts(&ctx), 0);
+        assert_eq!(active_secrets(&ctx), 1);
+        assert_eq!(engine.calls(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A user of a harness with subagents who connected a model account for
+    /// the terminal app doesn't start paying for checks the harness runs.
+    #[tokio::test]
+    async fn subagent_hosts_never_spend_on_server_checks() {
+        let dir = std::env::temp_dir().join(format!("pf-srvsub-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        assert!(ctx.server_checks_ready());
+        for host in [Host::WithSubagents, Host::CommandLine] {
+            let prep = on(
+                &ctx,
+                host,
+                "pathfinder_check_start",
+                json!({"part_id": "tides"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(prep["mode"], "host_subagent_required", "{host:?}");
+            on(
+                &ctx,
+                host,
+                "pathfinder_check_start",
+                json!({"part_id": "tides", "subagent": true, "candidate": "Wind.", "flawed": true, "key_reason": "Moon."}),
+            )
+            .await
+            .unwrap();
+            let judged = on(
+                &ctx,
+                host,
+                "pathfinder_check_judge",
+                json!({"subagent": true, "user_judgment": "Wrong.", "pass": true, "feedback": "Right."}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(judged["judged_by"], "host_subagent", "{host:?}");
+        }
+        assert_eq!(engine.calls(), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
