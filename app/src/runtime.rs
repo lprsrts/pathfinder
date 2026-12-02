@@ -819,8 +819,9 @@ impl Runtime {
         pending: &PendingCandidate,
         pass: bool,
         misconception: Option<&str>,
+        isolation: crate::understanding::Isolation,
     ) {
-        self.record_verdict(session, pending, pass, misconception)
+        self.record_verdict(session, pending, pass, misconception, isolation)
     }
 
     pub(crate) fn api_handle_revisit(&self, session: &mut Session, query: &str) -> TurnOutput {

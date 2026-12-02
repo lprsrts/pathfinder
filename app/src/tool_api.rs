@@ -392,9 +392,35 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
+/// Whether the host can run the Examiner and Judge as subagents, apart from
+/// the model that talks to the learner (§11). Without them that one model
+/// would write the key, read it and grade the learner itself, and the record
+/// would call it isolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    WithSubagents,
+    WithoutSubagents,
+}
+
+/// What every check tool answers on a host without subagents, for the model
+/// to pass on to the learner.
+pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. This app has no subagents, so the same model would write the answer key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in Claude Code, Codex, OpenCode and the Pathfinder terminal app. Tell the user this, and don't quiz or grade them yourself.";
+
+/// The tools that open, read or grade a check.
+const CHECK_TOOLS: &[&str] = &[
+    "pathfinder_check_start",
+    "pathfinder_check_secret_for_judge",
+    "pathfinder_check_judge",
+];
+
 /// Dispatches one tool call by name and returns its JSON result. The 20 tool
 /// names from 0.5 stay accepted so older skills and scripts keep working.
-pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
+/// On a host without subagents the check tools refuse before touching the
+/// store: no secret is made, so nothing can count for a handoff (G6).
+pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
+    if host == Host::WithoutSubagents && CHECK_TOOLS.contains(&name) {
+        bail!(NO_CHECKS_HERE);
+    }
     match name {
         "pathfinder_session" => session_tool(ctx, args).await,
         "pathfinder_map" => map_tool(ctx, args).await,
@@ -2332,7 +2358,6 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
             pass,
             feedback,
             misconception,
-            "host_subagent",
         );
     }
 
@@ -2357,12 +2382,13 @@ fn finalize_judgment(
     pass: bool,
     feedback: String,
     misconception: Option<String>,
-    judged_by: &str,
 ) -> Result<Value> {
+    // Only a host with subagents gets here (`call_tool_on`).
+    let judged_by = understanding::Isolation::HostSubagent;
     let part_id = pending.part_id.clone();
     session.push_turn("user", user_judgment);
     ctx.runtime
-        .api_record_verdict(session, &pending, pass, misconception.as_deref());
+        .api_record_verdict(session, &pending, pass, misconception.as_deref(), judged_by);
     // The same usage event a check in the terminal app sends.
     crate::telemetry::emit(pathfinder_schema::Event::Check {
         outcome: if pass {
@@ -2401,7 +2427,7 @@ fn finalize_judgment(
         .unwrap_or("unknown");
 
     Ok(json!({
-        "judged_by": judged_by,
+        "judged_by": judged_by.as_str(),
         "is_judgment": true,
         "pass": pass,
         "feedback": feedback,
@@ -3055,6 +3081,11 @@ mod tests {
 
     use super::*;
     use crate::engine::{Engine, EngineRequest, StreamSink};
+
+    /// A call from a host with subagents, as these tests' checks need.
+    async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
+        call_tool_on(ctx, Host::WithSubagents, name, args).await
+    }
 
     /// Tool definitions ride along with every model request, so the schema
     /// advertises one canonical name per parameter (handlers still take aliases).

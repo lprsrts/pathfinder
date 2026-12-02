@@ -598,8 +598,11 @@ pub async fn tool(args: &[String]) -> Result<()> {
         &crate::config::Config::load().db_path,
         crate::telemetry::QUICK_WAIT,
     );
+    // `pathfinder tool` is how Pi's extension calls Pathfinder; it runs the
+    // Examiner and Judge as separate `pi -p` processes.
     let result = crate::telemetry::plugin::call_tool(
         &ctx,
+        crate::tool_api::Host::WithSubagents,
         &name,
         parsed,
         crate::telemetry::plugin::harness_from_env(),

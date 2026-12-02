@@ -178,11 +178,17 @@ pub fn plugin_session(
         let events = stmt
             .query_map(params![session_id], |r| {
                 let detail: String = r.get(3)?;
+                let mut detail = serde_json::from_str::<Value>(&detail).unwrap_or(Value::Null);
+                // Kept on this machine only: sending it would change what
+                // histories hold, which needs a new privacy notice.
+                if let Some(d) = detail.as_object_mut() {
+                    d.remove("isolation");
+                }
                 Ok(json!({
                     "concept": r.get::<_, String>(0)?,
                     "kind": r.get::<_, String>(1)?,
                     "ref": r.get::<_, Option<String>>(2)?,
-                    "detail": serde_json::from_str::<Value>(&detail).unwrap_or(Value::Null),
+                    "detail": detail,
                     "at": r.get::<_, i64>(4)?,
                 }))
             })?

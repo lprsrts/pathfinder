@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::mcp_view;
 use crate::telemetry;
-use crate::tool_api::{self, ToolContext};
+use crate::tool_api::{self, Host, ToolContext};
 
 /// How long a tool call may wait for the outbox before its event is
 /// dropped: the server answers the harness first.
@@ -38,6 +38,8 @@ pub struct Connection {
     pub sessions: BTreeSet<String>,
     /// The harness can show MCP Apps pages (see `mcp_view`).
     pub shows_views: bool,
+    /// Whether checks can run here; none until `initialize` says otherwise.
+    pub host: Host,
 }
 
 impl Default for Connection {
@@ -48,9 +50,29 @@ impl Default for Connection {
             tool_calls: 0,
             sessions: BTreeSet::new(),
             shows_views: false,
+            host: Host::WithoutSubagents,
         }
     }
 }
+
+/// MCP clients known to run subagents, by the exact `clientInfo.name` they
+/// send. Not by harness kind: that is matched loosely (any name with
+/// "claude" in it), and the chat apps' names aren't known. Any other or
+/// missing name gets no checks (fail closed).
+const CLIENTS_WITH_SUBAGENTS: &[&str] = &["claude-code", "codex-mcp-client", "opencode"];
+
+fn host_of(client: &str) -> Host {
+    let client = client.trim().to_ascii_lowercase();
+    if CLIENTS_WITH_SUBAGENTS.contains(&client.as_str()) {
+        Host::WithSubagents
+    } else {
+        Host::WithoutSubagents
+    }
+}
+
+/// Sent with `initialize`. Hosts that load no skill (the chat apps) see
+/// only this and the tool list; ChatGPT reads the first 512 characters.
+const INSTRUCTIONS: &str = "Pathfinder keeps an honest record of what the user understands while they learn or work with an agent. Start with pathfinder_session (action \"start\"). Point to sources with pathfinder_source instead of explaining in your own words. Checks of understanding need a host with subagents (Claude Code, Codex, OpenCode): never write and grade a check yourself. If the check tools refuse, tell the user why.";
 
 impl Connection {
     fn harness(&self) -> Harness {
@@ -225,19 +247,19 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
             } else {
                 DEFAULT_VERSION
             };
+            let client = params
+                .pointer("/clientInfo/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             // Only the harness's kind is kept, from the name it gives.
-            let harness = telemetry::plugin::harness_from_client(
-                params
-                    .pointer("/clientInfo/name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            );
+            let harness = telemetry::plugin::harness_from_client(client);
             if conn.harness.is_none() {
                 telemetry::emit(Event::SessionStart {
                     surface: Surface::Plugin(harness),
                 });
             }
             conn.harness = Some(harness);
+            conn.host = host_of(client);
             conn.shows_views = mcp_view::host_supports(&params);
             let mut capabilities = json!({"tools": {"listChanged": false}});
             if conn.shows_views {
@@ -251,7 +273,8 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
                     "serverInfo": {
                         "name": "pathfinder",
                         "version": env!("CARGO_PKG_VERSION")
-                    }
+                    },
+                    "instructions": INSTRUCTIONS
                 }),
             )
         }
@@ -292,9 +315,15 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
             }
             conn.tool_calls += 1;
             let for_history = telemetry::histories_enabled().then(|| arguments.clone());
-            let result =
-                telemetry::plugin::call_tool(ctx, name, arguments, conn.harness(), ToolVia::Mcp)
-                    .await;
+            let result = telemetry::plugin::call_tool(
+                ctx,
+                conn.host,
+                name,
+                arguments,
+                conn.harness(),
+                ToolVia::Mcp,
+            )
+            .await;
             if let Some(args) = for_history
                 && let Some(id) = session_of(ctx, &args)
             {
@@ -515,7 +544,15 @@ mod tests {
 
     /// Runs `frames` through a fresh server in `dir` and returns the replies.
     async fn replies(dir: &std::path::Path, frames: &[Value]) -> (Connection, Vec<Value>) {
-        let store = Arc::new(Store::open_in_memory().unwrap());
+        replies_on(Arc::new(Store::open_in_memory().unwrap()), dir, frames).await
+    }
+
+    /// The same, on `store`, so two connections can share a record.
+    async fn replies_on(
+        store: Arc<Store>,
+        dir: &std::path::Path,
+        frames: &[Value],
+    ) -> (Connection, Vec<Value>) {
         let rt =
             Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(empty_config));
         let ctx = ToolContext::with_runtime(rt, store, dir.to_path_buf()).unwrap();
@@ -537,12 +574,251 @@ mod tests {
         (conn, replies)
     }
 
+    /// `initialize` from Claude Code, which runs checks in subagents.
     fn init(capabilities: Value) -> Value {
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":capabilities,"clientInfo":{"name":"test"}}})
+        init_from(json!({"name": "claude-code"}), capabilities)
+    }
+
+    fn init_from(client: Value, capabilities: Value) -> Value {
+        let mut params = json!({"protocolVersion":"2025-06-18","capabilities":capabilities});
+        if !client.is_null() {
+            params["clientInfo"] = client;
+        }
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params})
     }
 
     fn call(id: u32, name: &str, arguments: Value) -> Value {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+    }
+
+    /// A tool call's result, parsed from its text.
+    fn body(reply: &Value) -> Value {
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// A session on one part, ready for a check.
+    fn mapped(first_id: u32) -> Vec<Value> {
+        vec![
+            call(
+                first_id,
+                "pathfinder_session",
+                json!({"action": "start", "goal": "Learn tides"}),
+            ),
+            call(
+                first_id + 1,
+                "pathfinder_map",
+                json!({
+                    "action": "set",
+                    "brief": "One part.",
+                    "concepts": [{"id": "pull", "label": "The Moon's pull", "domain": "tides"}],
+                    "parts": [{"id": "tides", "title": "Why tides happen", "concepts": ["pull"]}]
+                }),
+            ),
+        ]
+    }
+
+    fn submit_candidate(id: u32) -> Value {
+        call(
+            id,
+            "pathfinder_check_start",
+            json!({
+                "part_id": "tides",
+                "subagent": true,
+                "candidate": "Tides come from wind pushing the sea.",
+                "flawed": true,
+                "key_reason": "INVENTED-KEY: the Moon's pull, not wind."
+            }),
+        )
+    }
+
+    fn submit_verdict(id: u32) -> Value {
+        call(
+            id,
+            "pathfinder_check_judge",
+            json!({
+                "subagent": true,
+                "user_judgment": "Wrong, it's the Moon.",
+                "pass": true,
+                "feedback": "Right: the Moon's pull."
+            }),
+        )
+    }
+
+    fn count(store: &Store, sql: &str) -> i64 {
+        store
+            .with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    #[test]
+    fn instructions_fit_what_chatgpt_reads() {
+        assert!(INSTRUCTIONS.len() <= 512, "{}", INSTRUCTIONS.len());
+        for needed in ["pathfinder_session", "subagents", "never write and grade"] {
+            assert!(INSTRUCTIONS.contains(needed), "lacks {needed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_without_subagents_gets_no_checks() {
+        let clients = [
+            Value::Null,
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": "some-chat-app"}),
+            json!({"name": "claude-ai"}),
+            json!({"name": "claude-phone"}),
+        ];
+        for client in clients {
+            let dir =
+                std::env::temp_dir().join(format!("pf-nosub-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            let mut frames = vec![init_from(client.clone(), json!({}))];
+            frames.extend(mapped(2));
+            frames.extend([
+                call(4, "pathfinder_check_start", json!({"part_id": "tides"})),
+                submit_candidate(5),
+                call(
+                    6,
+                    "pathfinder_check_secret_for_judge",
+                    json!({"secret_id": "sec-1"}),
+                ),
+                submit_verdict(7),
+            ]);
+            let (conn, r) = replies_on(store.clone(), &dir, &frames).await;
+            assert_eq!(conn.host, Host::WithoutSubagents, "{client}");
+            let instructions = r[0]["result"]["instructions"].as_str().unwrap();
+            assert_eq!(instructions, INSTRUCTIONS);
+            assert_eq!(r[1]["result"]["isError"], false, "{client}: {}", r[1]);
+            assert_eq!(r[2]["result"]["isError"], false, "{client}: {}", r[2]);
+            for reply in &r[3..] {
+                assert_eq!(reply["result"]["isError"], true, "{client}: {reply}");
+                assert_eq!(body(reply)["error"], tool_api::NO_CHECKS_HERE);
+            }
+            assert_eq!(count(&store, "SELECT COUNT(*) FROM secrets"), 0, "{client}");
+            assert_eq!(
+                count(
+                    &store,
+                    "SELECT COUNT(*) FROM events WHERE kind IN ('pass', 'fail')"
+                ),
+                0
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_check_stays_closed_to_a_host_without_subagents() {
+        let dir = std::env::temp_dir().join(format!("pf-shared-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut frames = vec![init(json!({}))];
+        frames.extend(mapped(2));
+        frames.push(submit_candidate(4));
+        let (_, r) = replies_on(store.clone(), &dir, &frames).await;
+        let secret_id = body(&r[3])["secret_id"].as_str().unwrap().to_string();
+
+        let frames = [
+            init_from(json!({"name": "some-chat-app"}), json!({})),
+            call(
+                2,
+                "pathfinder_check_secret_for_judge",
+                json!({"secret_id": secret_id}),
+            ),
+            submit_verdict(3),
+        ];
+        let (_, r) = replies_on(store.clone(), &dir, &frames).await;
+        for reply in &r[1..] {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(!reply.to_string().contains("INVENTED-KEY"));
+        }
+        assert!(store.secret(&secret_id).unwrap().unwrap().active);
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM events WHERE kind IN ('pass', 'fail')"
+            ),
+            0
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn hosts_with_subagents_keep_their_checks() {
+        for name in ["claude-code", "codex-mcp-client", "opencode"] {
+            let dir =
+                std::env::temp_dir().join(format!("pf-sub-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            let mut frames = vec![init_from(json!({"name": name}), json!({}))];
+            frames.extend(mapped(2));
+            frames.extend([
+                call(4, "pathfinder_check_start", json!({"part_id": "tides"})),
+                submit_candidate(5),
+            ]);
+            let (conn, r) = replies_on(store.clone(), &dir, &frames).await;
+            assert_eq!(conn.host, Host::WithSubagents, "{name}");
+            assert_eq!(body(&r[3])["action_required"], "spawn_examiner_subagent");
+            let opened = body(&r[4]);
+            assert!(!r[4].to_string().contains("INVENTED-KEY"));
+            let secret_id = opened["secret_id"].as_str().unwrap().to_string();
+
+            let frames = [
+                init_from(json!({"name": name}), json!({})),
+                call(
+                    2,
+                    "pathfinder_check_secret_for_judge",
+                    json!({"secret_id": secret_id}),
+                ),
+                submit_verdict(3),
+            ];
+            let (_, r) = replies_on(store.clone(), &dir, &frames).await;
+            assert!(
+                body(&r[1])["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("INVENTED-KEY")
+            );
+            let judged = body(&r[2]);
+            assert_eq!(judged["judged_by"], "host_subagent", "{name}: {judged}");
+            assert_eq!(judged["pass"], true);
+
+            // The verdict records how it was isolated, on this machine.
+            let details: Vec<String> = store
+                .with_conn(|c| {
+                    let mut stmt =
+                        c.prepare("SELECT detail_json FROM events WHERE kind = 'pass'")?;
+                    let rows = stmt.query_map([], |r| r.get(0))?;
+                    Ok(rows.collect::<rusqlite::Result<_>>()?)
+                })
+                .unwrap();
+            assert_eq!(details.len(), 1, "{name}");
+            let detail: Value = serde_json::from_str(&details[0]).unwrap();
+            assert_eq!(
+                detail,
+                json!({"flawed": true, "isolation": "host_subagent"})
+            );
+
+            // A shared history carries the verdict as before, without it.
+            let session = crate::plugin_state::get(&store, &dir).unwrap().unwrap();
+            let h = crate::telemetry::history::plugin_session(
+                &store,
+                &session.session_id,
+                Harness::Claude,
+            )
+            .unwrap()
+            .unwrap();
+            let pass = h.content["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["kind"] == "pass")
+                .unwrap();
+            assert_eq!(pass["detail"], json!({"flawed": true}));
+            assert!(!h.content.to_string().contains("isolation"));
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[tokio::test]

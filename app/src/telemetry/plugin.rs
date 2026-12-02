@@ -9,7 +9,7 @@ use anyhow::Result;
 use pathfinder_schema::{Event, Harness, PluginAction, PluginTool, ToolError, ToolVia};
 use serde_json::Value;
 
-use crate::tool_api::{self, ToolContext};
+use crate::tool_api::{self, Host, ToolContext};
 
 /// The harness behind an MCP client, from the `clientInfo.name` it sends
 /// with `initialize` (e.g. `claude-code`, `claude-ai`, `codex-mcp-client`).
@@ -182,6 +182,7 @@ pub fn error_of(err: &anyhow::Error) -> ToolError {
 /// on, the call (arguments and result) also joins the session's history.
 pub async fn call_tool(
     ctx: &ToolContext,
+    host: Host,
     name: &str,
     args: Value,
     harness: Harness,
@@ -190,7 +191,7 @@ pub async fn call_tool(
     let (tool, action) = tool_of(name, &args);
     let for_history = super::histories_enabled().then(|| args.clone());
     let started = Instant::now();
-    let result = tool_api::call_tool(ctx, name, args).await;
+    let result = tool_api::call_tool_on(ctx, host, name, args).await;
     super::emit(Event::ToolCall {
         harness,
         via,

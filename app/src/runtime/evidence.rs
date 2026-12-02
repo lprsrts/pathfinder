@@ -1034,6 +1034,7 @@ impl Runtime {
             &pending,
             verdict.pass,
             verdict.misconception.as_deref(),
+            crate::understanding::Isolation::ServerModel,
         );
 
         // §10: the part is understood once every core concept has evidence;
