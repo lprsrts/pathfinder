@@ -128,6 +128,19 @@ fn free_bytes(_dir: &Path) -> Option<u64> {
 /// written down, by copy path, with when.
 static FAILED_COPIES: Mutex<Vec<(std::path::PathBuf, i64)>> = Mutex::new(Vec::new());
 
+/// Tests that write whole stores to disk hold this shared, and the hook
+/// timing test holds it alone: on a Windows runner each of their commits
+/// flushes the disk and stalls every other write, so that test would time
+/// them instead of the hook.
+#[cfg(test)]
+pub(crate) static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+pub(crate) fn writing_stores() -> std::sync::RwLockReadGuard<'static, ()> {
+    DISK.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn remember_failure(backup: &Path, now: i64) {
     let mut failed = FAILED_COPIES.lock().unwrap();
     failed.retain(|(p, _)| p != backup);
@@ -1571,6 +1584,7 @@ mod tests {
 
     #[test]
     fn a_temp_removed_while_the_copy_is_written_never_becomes_the_copy() {
+        let _disk = writing_stores();
         let dir = std::env::temp_dir().join(format!("pf-copy-gone-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1624,6 +1638,7 @@ mod tests {
 
     #[test]
     fn the_copy_is_reopened_without_making_a_new_file() {
+        let _disk = writing_stores();
         let dir = std::env::temp_dir().join(format!("pf-copy-reopen-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

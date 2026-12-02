@@ -872,6 +872,7 @@ mod tests {
 
     #[test]
     fn key_for_trims_trailing_slashes_and_finds_the_repo() {
+        let _disk = crate::store::writing_stores();
         let a = key_for(Path::new("/nonexistent/pf-trail///"));
         let b = key_for(Path::new("/nonexistent/pf-trail"));
         assert_eq!(a, b);
@@ -893,6 +894,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn variants_of_one_repo_become_one_project_and_fold_together() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("mixed");
         let root = repo(&dir.join("real").join("repo"));
         fs::create_dir_all(root.join("src")).unwrap();
@@ -949,6 +951,7 @@ mod tests {
 
     #[test]
     fn a_deleted_folder_keeps_its_own_project_and_names_stay_unique() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("gone");
         let live = repo(&dir.join("a").join("notes"));
         let gone = dir.join("b").join("notes");
@@ -978,6 +981,7 @@ mod tests {
 
     #[test]
     fn an_empty_store_gets_no_projects_and_no_copy() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("empty");
         let db = dir.join("harness.sqlite");
         let store = Store::open(&db).unwrap();
@@ -990,6 +994,7 @@ mod tests {
 
     #[test]
     fn setting_up_projects_changes_no_older_row_and_runs_once() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("once");
         let w1 = repo(&dir.join("one"));
         let db = dir.join("harness.sqlite");
@@ -1091,6 +1096,7 @@ mod tests {
 
     #[test]
     fn every_concept_state_is_the_same_after_as_before() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("fold");
         let a = repo(&dir.join("a"));
         let b = dir.join("b");
@@ -1214,6 +1220,7 @@ mod tests {
 
     #[test]
     fn resolve_tries_name_then_session_then_folder_then_default() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("resolve");
         let a = repo(&dir.join("alpha"));
         let b = repo(&dir.join("beta"));
@@ -1294,6 +1301,7 @@ mod tests {
 
     #[test]
     fn the_active_session_is_kept_in_both_tables() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("dual");
         let root = repo(&dir.join("r"));
         let db = dir.join("harness.sqlite");
@@ -1352,6 +1360,7 @@ mod tests {
 
     #[test]
     fn the_copy_is_whole_and_leaves_out_what_was_waiting_to_be_sent() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("copy");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1392,6 +1401,7 @@ mod tests {
 
     #[test]
     fn a_store_holding_only_an_active_session_is_copied_too() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("only-active");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1405,6 +1415,7 @@ mod tests {
 
     #[test]
     fn without_the_copy_no_project_is_written_and_it_is_retried_later() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("no-copy");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1465,6 +1476,7 @@ mod tests {
 
     #[test]
     fn looking_at_a_new_folder_writes_nothing() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("read");
         let w = repo(&dir.join("w"));
         let plain = dir.join("downloads");
@@ -1527,6 +1539,7 @@ mod tests {
 
     #[test]
     fn a_result_is_written_while_another_process_holds_the_write_lock() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("busy");
         let db = dir.join("harness.sqlite");
         let store = Store::open(&db).unwrap();
@@ -1571,6 +1584,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_store_that_cannot_be_written_still_opens_and_reads() {
+        let _disk = crate::store::writing_stores();
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("read-only");
         let w = repo(&dir.join("w"));
@@ -1614,6 +1628,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn evidence_under_a_subfolder_or_a_link_now_counts_for_the_repo() {
+        let _disk = crate::store::writing_stores();
         // Older versions kept each of these strings apart: a pass written
         // from a subfolder or through a link didn't count at the repo root.
         // Projects fold them together, a change the changelog states.
@@ -1644,6 +1659,7 @@ mod tests {
 
     #[test]
     fn a_home_folder_kept_in_git_is_not_a_repo_root() {
+        let _disk = crate::store::writing_stores();
         // Dotfiles kept in a repo put a `.git` in the home folder.
         let home = repo(&temp_dir("home"));
         let notes = home.join("notes");
@@ -1673,6 +1689,7 @@ mod tests {
 
     #[test]
     fn a_stale_copy_in_progress_is_removed_and_a_live_one_left_alone() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("stale");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1723,6 +1740,7 @@ mod tests {
 
     #[test]
     fn a_file_already_at_the_copy_name_is_checked_not_trusted() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("planted");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1739,6 +1757,7 @@ mod tests {
 
     #[test]
     fn what_was_waiting_to_be_sent_is_not_left_in_the_copy_file() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("scrub");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1759,6 +1778,7 @@ mod tests {
 
     #[test]
     fn the_sync_mark_moves_past_what_an_older_version_wrote() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("mark");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1792,6 +1812,7 @@ mod tests {
 
     #[test]
     fn two_rows_of_one_project_that_disagree_are_synced_once() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("tie");
         let root = repo(&dir.join("r"));
         fs::create_dir_all(root.join("sub")).unwrap();
@@ -1815,6 +1836,7 @@ mod tests {
 
     #[test]
     fn a_session_in_a_parent_folder_is_not_the_repos_session() {
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("parentrow");
         let root = repo(&dir.join("r"));
         let store = Store::open(&dir.join("harness.sqlite")).unwrap();
@@ -1864,6 +1886,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_copy_that_cannot_be_recorded_is_not_retried_by_the_same_process() {
+        let _disk = crate::store::writing_stores();
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("unrecorded");
         let w = repo(&dir.join("w"));
