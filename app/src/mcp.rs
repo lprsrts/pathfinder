@@ -823,15 +823,36 @@ mod tests {
             ),
             0
         );
-        // A shared history has the check, not its key or how it was kept apart.
+        // A shared history has the check, not its key or how it was kept
+        // apart. Each call joins the log as it does with histories on.
         let session = crate::plugin_state::get(&store, &dir).unwrap().unwrap();
+        let mut logged = 0;
+        for f in frames.iter().filter(|f| f["method"] == "tools/call") {
+            let reply = r.iter().find(|x| x["id"] == f["id"]).unwrap();
+            crate::telemetry::history::log_tool_call(
+                &store,
+                &session.session_id,
+                f["params"]["name"].as_str().unwrap(),
+                &f["params"]["arguments"],
+                &Ok(body(reply)),
+            )
+            .unwrap();
+            logged += 1;
+        }
+        assert_eq!(logged, 4);
+        assert!(
+            body(&r[1]).to_string().contains("server_model"),
+            "the session says it"
+        );
         let h =
             crate::telemetry::history::plugin_session(&store, &session.session_id, Harness::Other)
                 .unwrap()
                 .unwrap();
         let shared = h.content.to_string();
         assert!(!shared.contains("INVENTED-KEY"), "{shared}");
-        assert!(!shared.contains("server_model\"}"), "{shared}");
+        assert!(shared.contains("Tides come from wind"), "{shared}");
+        assert!(!shared.contains("\"server_model\""), "{shared}");
+        assert!(!shared.contains("holds the answer key"), "{shared}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

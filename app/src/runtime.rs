@@ -198,6 +198,13 @@ impl Runtime {
         self
     }
 
+    /// Pins whether the next candidates are flawed (tests).
+    #[cfg(test)]
+    pub(crate) fn with_flaw_coin(mut self, coin: fn() -> bool) -> Self {
+        self.flaw_coin = coin;
+        self
+    }
+
     pub fn with_decider(mut self, decider: Arc<dyn Decide>) -> Self {
         self.decider = decider;
         self

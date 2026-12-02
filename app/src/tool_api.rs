@@ -64,12 +64,17 @@ pub struct ToolContext {
     server_checks: Option<Arc<dyn Engine>>,
     /// How long one of those model calls may take.
     check_timeout: std::time::Duration,
+    /// The last verdict the server's Judge recorded in each session, with
+    /// the words it graded: a host that gave up waiting and asks again
+    /// gets that verdict back instead of an error.
+    server_verdicts: std::sync::Mutex<HashMap<String, (String, Value)>>,
 }
 
 /// How long the server's Examiner or Judge may take before the tool call
 /// gives up. A provider alone may wait minutes (first event, retries); the
-/// host is waiting on the tool call meanwhile.
-pub const SERVER_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+/// host is waiting on the tool call meanwhile, and MCP clients commonly
+/// give up on a request after 60 s, so this stays well under that.
+pub const SERVER_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
 impl ToolContext {
     /// Opens the system Pathfinder SQLite store and runtime using optional
@@ -89,6 +94,7 @@ impl ToolContext {
             default_workspace,
             server_checks: Some(Arc::new(crate::agent::ApiEngine::with_credentials(creds))),
             check_timeout: SERVER_CHECK_TIMEOUT,
+            server_verdicts: Default::default(),
         })
     }
 
@@ -104,6 +110,7 @@ impl ToolContext {
             default_workspace,
             server_checks: None,
             check_timeout: SERVER_CHECK_TIMEOUT,
+            server_verdicts: Default::default(),
         })
     }
 
@@ -478,6 +485,86 @@ pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value
             bail!(KEY_STAYS_ON_SERVER);
         }
     }
+    let mut out = dispatch(ctx, host, name, args).await?;
+    if host == Host::WithoutSubagents && ctx.server_checks_ready() {
+        // Session results name how checks are kept apart: here, on the server.
+        fn server_mode(v: Option<&mut Value>) {
+            if let Some(mode) = v.and_then(|v| v.get_mut("mode"))
+                && mode == "host_subagent"
+            {
+                *mode = json!(understanding::Isolation::ServerModel.as_str());
+            }
+        }
+        server_mode(out.get_mut("capabilities"));
+        server_mode(Some(&mut out));
+        let waiting = ctx.store.server_check_sessions()?;
+        if !waiting.is_empty() {
+            hide_misconceptions(ctx, &waiting, &mut out);
+        }
+    }
+    Ok(out)
+}
+
+/// Leaves open misconceptions out of a result while a check the server
+/// wrote waits: one on a target makes the candidate flawed on purpose and
+/// is what the flaw embodies, so naming it would give the key away (§11).
+/// Their ids go, and every line of text that states one or the one a
+/// waiting check in `sessions` was aimed at.
+fn hide_misconceptions(ctx: &ToolContext, sessions: &[String], out: &mut Value) {
+    fn ids(v: &Value, found: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => {
+                for (k, v) in o {
+                    if k == "open_misconceptions" {
+                        let open = v.as_array().into_iter().flatten().filter_map(Value::as_str);
+                        found.extend(open.map(str::to_string));
+                    } else {
+                        ids(v, found);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| ids(v, found)),
+            _ => {}
+        }
+    }
+    fn strip(v: &mut Value, statements: &[String]) {
+        match v {
+            Value::Object(o) => {
+                for (k, v) in o.iter_mut() {
+                    if k == "open_misconceptions" {
+                        *v = json!([]);
+                    } else {
+                        strip(v, statements);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|v| strip(v, statements)),
+            Value::String(s) if statements.iter().any(|m| s.contains(m.as_str())) => {
+                *s = s
+                    .lines()
+                    .filter(|l| !statements.iter().any(|m| l.contains(m.as_str())))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            _ => {}
+        }
+    }
+    let mut found: Vec<String> = sessions
+        .iter()
+        .filter_map(|id| ctx.store.load_session(id).ok().flatten())
+        .filter_map(|s| s.pending_candidate.and_then(|p| p.misconception))
+        .collect();
+    ids(out, &mut found);
+    let statements: Vec<String> = found
+        .iter()
+        .filter_map(|id| ctx.store.misconception(id).ok().flatten())
+        .map(|m| m.statement)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    strip(out, &statements);
+}
+
+async fn dispatch(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
     match name {
         "pathfinder_session" => session_tool(ctx, args).await,
         "pathfinder_map" => map_tool(ctx, args).await,
@@ -503,7 +590,7 @@ pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value
         "pathfinder_check_start" => check_start(ctx, args).await,
         "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
         "pathfinder_check_judge" => check_judge(ctx, host, args).await,
-        "pathfinder_gate_check" => gate_check(ctx, args).await,
+        "pathfinder_gate_check" => gate_check(ctx, host, args).await,
         "pathfinder_work_finish" => work_finish(ctx, args).await,
         // Tool names from 0.5.
         "pathfinder_session_start" => session_start(ctx, args),
@@ -2401,7 +2488,7 @@ async fn server_check_judge(
     }
     pending.key_correct = secret.correct();
     pending.key_reason = secret.reason().to_string();
-    finalize_judgment(
+    let out = finalize_judgment(
         ctx,
         understanding::Isolation::ServerModel,
         session,
@@ -2411,7 +2498,12 @@ async fn server_check_judge(
         verdict.pass,
         verdict.feedback,
         verdict.misconception,
-    )
+    )?;
+    ctx.server_verdicts
+        .lock()
+        .unwrap()
+        .insert(session.id.clone(), (user_judgment.to_string(), out.clone()));
+    Ok(out)
 }
 
 async fn check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
@@ -2607,6 +2699,15 @@ async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    // A host that gave up waiting on the server's Judge and asks again with
+    // the same words gets the verdict that was recorded meanwhile.
+    if session.pending_candidate.is_none()
+        && host == Host::WithoutSubagents
+        && let Some((said, verdict)) = ctx.server_verdicts.lock().unwrap().get(&session.id)
+        && *said == user_judgment
+    {
+        return Ok(verdict.clone());
+    }
     let mut pending = session
         .pending_candidate
         .clone()
@@ -2632,7 +2733,14 @@ async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value
         .secret(&expected_secret_id)?
         .ok_or_else(|| anyhow!("secret `{expected_secret_id}` not found"))?;
     if !secret.active {
-        bail!("secret `{expected_secret_id}` is already retired");
+        // Closed without this session hearing the verdict (a judge that
+        // failed halfway, or another process): clear it so a new check can
+        // start instead of every judge failing on it.
+        session.pending_candidate = None;
+        ctx.store.save_session(&session)?;
+        bail!(
+            "This check is already closed (secret `{expected_secret_id}` is retired), so nothing more can be recorded for it. Start a new check with pathfinder_check_start."
+        );
     }
     // A check is graded where it was written: the server's Judge grades
     // only the server's checks, and only for a host without subagents.
@@ -2793,11 +2901,11 @@ fn finalize_judgment(
 
 /// The gate, counted with the same usage event as in the terminal app
 /// when a secret was waiting (with none, there was nothing to check).
-async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
+async fn gate_check(ctx: &ToolContext, host: Host, args: Value) -> Result<Value> {
     use pathfinder_schema::{ErrorCode, Event, GateOutcome};
     let started = std::time::Instant::now();
-    let out = gate_check_inner(ctx, args).await?;
-    if out["active_secrets"].as_u64().unwrap_or(0) > 0 {
+    let out = gate_check_inner(ctx, host, args).await?;
+    if out["active_secrets"].as_u64().unwrap_or(0) > 0 && out["gate_mode"] != KEY_NOT_SEEN {
         let (outcome, cause) = match out["gate_mode"].as_str() {
             Some("decision_service_error") => (GateOutcome::Failed, Some(ErrorCode::Gate)),
             _ if out["blocked"] == true => (GateOutcome::Fixed, None),
@@ -2818,7 +2926,32 @@ async fn gate_check(ctx: &ToolContext, args: Value) -> Result<Value> {
     Ok(out)
 }
 
-async fn gate_check_inner(ctx: &ToolContext, args: Value) -> Result<Value> {
+/// The gate's answer when the host's model never saw the key it guards.
+const KEY_NOT_SEEN: &str = "key_not_seen";
+const KEY_NOT_SEEN_NOTE: &str = "Pathfinder's server holds this check's answer key, so the gate doesn't test drafts against it. Don't hint at, confirm or grade the answer.";
+
+/// Takes out of a tool result what says the server kept a check apart, for
+/// a shared history: how a check was kept apart stays on this machine.
+pub(crate) fn strip_isolation(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|k, v| match (k.as_str(), v.as_str()) {
+                ("mode" | "judged_by", Some(m)) => {
+                    m != understanding::Isolation::ServerModel.as_str()
+                }
+                ("next", Some(t)) => t != SERVER_CHECK_NEXT,
+                ("note", Some(t)) => t != KEY_NOT_SEEN_NOTE,
+                ("gate_mode", Some(t)) => t != KEY_NOT_SEEN,
+                _ => true,
+            });
+            o.values_mut().for_each(strip_isolation);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_isolation),
+        _ => {}
+    }
+}
+
+async fn gate_check_inner(ctx: &ToolContext, host: Host, args: Value) -> Result<Value> {
     let cwd = ctx.resolve_workspace(&args);
     let session = ctx.load_session(&cwd, &args)?;
     let draft = args
@@ -2835,6 +2968,20 @@ async fn gate_check_inner(ctx: &ToolContext, args: Value) -> Result<Value> {
             "allowed": true,
             "blocked": false,
             "active_secrets": 0,
+            "reply": draft,
+        }));
+    }
+
+    // The server wrote this check and keeps its key, so the model asking
+    // never saw it: there is nothing to catch, and probing drafts against
+    // the key would let it read the key back from the answers (§11).
+    if host == Host::WithoutSubagents && secrets.iter().any(Secret::is_by_server) {
+        return Ok(json!({
+            "gate_mode": KEY_NOT_SEEN,
+            "allowed": true,
+            "blocked": false,
+            "active_secrets": secrets.len(),
+            "note": KEY_NOT_SEEN_NOTE,
             "reply": draft,
         }));
     }
@@ -4840,6 +4987,19 @@ mod tests {
             .with_server_checks(engine, timeout)
     }
 
+    /// `server_ctx` whose next candidates are flawed when `flawed`.
+    fn server_ctx_flawed(dir: &Path, engine: Arc<Scripted>, flawed: bool) -> ToolContext {
+        let coin: fn() -> bool = if flawed { || true } else { || false };
+        let ctx = server_ctx(dir, api_config, engine, SERVER_CHECK_TIMEOUT);
+        let runtime = Runtime::new(ctx.store.clone(), Arc::new(NoEngine))
+            .with_config(api_config)
+            .with_flaw_coin(coin);
+        ToolContext {
+            runtime: Arc::new(runtime),
+            ..ctx
+        }
+    }
+
     async fn on(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
         call_tool_on(ctx, host, name, args).await
     }
@@ -4929,12 +5089,29 @@ mod tests {
 
     #[tokio::test]
     async fn server_check_round_trip_keeps_the_key_on_the_server() {
+        for flawed in [true, false] {
+            server_check_round_trip(flawed).await;
+        }
+    }
+
+    async fn server_check_round_trip(flawed: bool) {
         let dir = std::env::temp_dir().join(format!("pf-srv-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let engine = Arc::new(Scripted::default());
-        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        let ctx = server_ctx_flawed(&dir, engine.clone(), flawed);
         mapped(&ctx).await;
         let host = Host::WithoutSubagents;
+        // A chat app's session results say where its checks are kept apart.
+        let status = on(
+            &ctx,
+            host,
+            "pathfinder_session",
+            json!({"action": "status"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["mode"], "server_model", "{status}");
+        assert_eq!(status["capabilities"]["mode"], "server_model", "{status}");
 
         engine.text(candidate_reply());
         let started = on(
@@ -4959,7 +5136,17 @@ mod tests {
         assert!(secret.is_by_server());
         assert!(secret.reason().contains(KEY_MARK));
         let asked_flawed = examiner.prompt.contains("Make this candidate FLAWED");
-        assert_eq!(secret.correct(), !asked_flawed, "{}", examiner.prompt);
+        assert_eq!(asked_flawed, flawed, "{}", examiner.prompt);
+        assert_eq!(secret.correct(), !flawed);
+        let status = on(
+            &ctx,
+            host,
+            "pathfinder_session",
+            json!({"action": "status"}),
+        )
+        .await
+        .unwrap();
+        assert!(!status.to_string().contains(KEY_MARK), "{status}");
         // The session (shared in histories) holds no key either.
         let session = ctx
             .store
@@ -5211,13 +5398,10 @@ mod tests {
         on(&ctx, host, "pathfinder_check_judge", judge.clone())
             .await
             .unwrap();
-        let again = on(&ctx, host, "pathfinder_check_judge", judge.clone())
+        // Asking again replays the recorded verdict; nothing new is recorded.
+        on(&ctx, host, "pathfinder_check_judge", judge.clone())
             .await
-            .unwrap_err();
-        assert!(
-            again.to_string().contains("no pending candidate"),
-            "{again}"
-        );
+            .unwrap();
         assert_eq!(verdicts(&ctx), 1);
 
         // Another process judges the same check while this Judge runs.
@@ -5232,6 +5416,194 @@ mod tests {
             .unwrap_err();
         assert!(raced.to_string().contains("already judged"), "{raced}");
         assert_eq!(verdicts(&ctx), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The host gave up waiting while the Judge ran, and asks again: it gets
+    /// the verdict that was recorded, once.
+    #[tokio::test]
+    async fn a_retried_server_judge_gets_the_recorded_verdict() {
+        // Each model call gives up well before a client's usual 60 s, so the
+        // host rarely has to ask again.
+        assert!(SERVER_CHECK_TIMEOUT <= std::time::Duration::from_secs(45));
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvretry-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+        let judge = json!({"user_judgment": "Wrong: the Moon."});
+        open_server_check(&ctx, &engine).await;
+        engine.text(json!({"is_judgment": true, "pass": true, "feedback": "Right."}));
+        let first = on(&ctx, host, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap();
+        let again = on(&ctx, host, "pathfinder_check_judge", judge)
+            .await
+            .unwrap();
+        assert_eq!(again, first);
+        assert_eq!(engine.calls(), 2, "the Judge ran once");
+        assert_eq!(verdicts(&ctx), 1);
+        // Other words aren't a retry.
+        let other = on(
+            &ctx,
+            host,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "Something else."}),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            other.to_string().contains("no pending candidate"),
+            "{other}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A judge that failed after the check was claimed doesn't leave every
+    /// later judge failing: the check is cleared and a new one can start.
+    #[tokio::test]
+    async fn a_check_closed_halfway_is_cleared() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvhalf-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+        let secret_id = open_server_check(&ctx, &engine).await;
+        // Claimed, then the process died before the verdict was saved.
+        assert!(ctx.store.claim_secret(&secret_id).unwrap());
+        let err = on(
+            &ctx,
+            host,
+            "pathfinder_check_judge",
+            json!({"user_judgment": "Wrong: the Moon."}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Start a new check"), "{err}");
+        let session = ctx.load_session(&dir, &json!({})).unwrap();
+        assert!(session.pending_candidate.is_none());
+        let status = on(
+            &ctx,
+            host,
+            "pathfinder_session",
+            json!({"action": "status"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["pending_candidate_id"], Value::Null, "{status}");
+        open_server_check(&ctx, &engine).await;
+        assert_eq!(active_secrets(&ctx), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// While the server holds a key, the gate can't be used to read it back:
+    /// every draft gets the same answer, with no scores, bits or reason.
+    #[tokio::test]
+    async fn the_gate_tells_a_chat_app_nothing_about_a_server_key() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvgate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let secret_id = open_server_check(&ctx, &engine).await;
+        let key = ctx.store.secret(&secret_id).unwrap().unwrap();
+        let mut answers = Vec::new();
+        for draft in [
+            key.reason().to_string(),
+            "The candidate is flawed.".to_string(),
+            "The candidate is right.".to_string(),
+        ] {
+            let mut out = on(
+                &ctx,
+                Host::WithoutSubagents,
+                "pathfinder_gate_check",
+                json!({"draft": draft}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out["reply"], json!(draft));
+            out.as_object_mut().unwrap().remove("reply");
+            for field in ["scores", "bits", "reason"] {
+                assert!(out.get(field).is_none(), "{field} in {out}");
+            }
+            assert_eq!(out["blocked"], false, "{out}");
+            answers.push(out);
+        }
+        assert!(answers.windows(2).all(|w| w[0] == w[1]), "{answers:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An open misconception on the target makes the server's candidate
+    /// flawed on purpose; no result a chat app reads may name it while
+    /// that check waits.
+    #[tokio::test]
+    async fn open_misconceptions_stay_hidden_while_a_server_check_waits() {
+        let dir = std::env::temp_dir().join(format!("pf-srvmis-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let host = Host::WithoutSubagents;
+        let session = ctx.load_session(&dir, &json!({})).unwrap();
+        let ws = crate::project::key_for(&session.cwd);
+        ctx.store
+            .add_misconception(
+                &ws,
+                &understanding::Misconception {
+                    id: "m-wind".into(),
+                    concept: "pull".into(),
+                    statement: "MISBELIEF: the wind makes the tides.".into(),
+                    source: "judge".into(),
+                },
+            )
+            .unwrap();
+        ctx.store
+            .append_events(
+                &ws,
+                &session.id,
+                &[NewEvent::new("pull", EventKind::MisconceptionShown).reference("m-wind")],
+                1,
+            )
+            .unwrap();
+        let reads = [
+            ("pathfinder_session", json!({"action": "status"})),
+            ("pathfinder_report", json!({"view": "why"})),
+            ("pathfinder_report", json!({"view": "why", "all": true})),
+            ("pathfinder_session", json!({"action": "end"})),
+            // Not `map focus`: focusing a part retires the waiting check
+            // first, so no verdict can follow what it shows.
+        ];
+        // Before the check, a chat app sees it.
+        let status = on(
+            &ctx,
+            host,
+            "pathfinder_session",
+            json!({"action": "status"}),
+        )
+        .await
+        .unwrap();
+        assert!(status.to_string().contains("m-wind"), "{status}");
+        let why = on(&ctx, host, "pathfinder_report", json!({"view": "why"}))
+            .await
+            .unwrap();
+        assert!(why.to_string().contains("MISBELIEF"), "{why}");
+
+        let secret_id = open_server_check(&ctx, &engine).await;
+        // The forced-flaw path ran: the Examiner was told to embody it.
+        let examiner = engine.seen.lock().unwrap()[0].prompt.clone();
+        assert!(examiner.contains("MISBELIEF"), "{examiner}");
+        assert!(!ctx.store.secret(&secret_id).unwrap().unwrap().correct());
+        for (name, args) in reads {
+            let out = on(&ctx, host, name, args.clone()).await.unwrap();
+            let text = out.to_string();
+            assert!(!text.contains("MISBELIEF"), "{name} {args}: {text}");
+            assert!(!text.contains("m-wind"), "{name} {args}: {text}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

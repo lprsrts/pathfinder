@@ -1526,6 +1526,16 @@ impl Store {
         self.secrets_where("session_id = ?1 AND status = 'active'", session_id)
     }
 
+    /// The sessions where a check the server wrote waits for a verdict.
+    pub fn server_check_sessions(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT session_id FROM secrets WHERE status = 'active' AND json_extract(payload_json, '$.by') = 'server_model'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Retires an active secret; false if it was already retired (another
     /// process judged it first), so a verdict is recorded once.
     pub fn claim_secret(&self, id: &str) -> Result<bool> {
