@@ -1459,6 +1459,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_store_that_cannot_be_written_still_opens_and_reads() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("read-only");
+        let w = repo(&dir.join("w"));
+        let db = dir.join("harness.sqlite");
+        // As 0.8.0 left it after its own first open.
+        drop(Store::open(&db).unwrap());
+        let conn = Connection::open(&db).unwrap();
+        for t in PROJECT_TABLES.iter().chain(&["settings"]) {
+            conn.execute(&format!("DROP TABLE {t}"), []).unwrap();
+        }
+        add_event(&conn, &s(&w), "s1", "x", "pass", 1);
+        drop(conn);
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.events(&s(&w), &["x".into()]).unwrap().len(), 1);
+        assert!(store.project_session_ids(&w).unwrap().is_empty());
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn evidence_under_a_subfolder_or_a_link_now_counts_for_the_repo() {
         // Older versions kept each of these strings apart: a pass written
         // from a subfolder or through a link didn't count at the repo root.
