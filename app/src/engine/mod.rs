@@ -65,6 +65,22 @@ pub struct RunContext {
     /// The client, for permission prompts and terminals. None in tests and
     /// where no client is attached.
     pub host: Option<Arc<dyn Host>>,
+    /// When the caller stops waiting (server checks only). The engine
+    /// starts no fix round or backoff wait that can't finish before it and
+    /// fails with [`OutOfTime`] instead. None: no limit, as everywhere else.
+    pub deadline: Option<std::time::Instant>,
+}
+
+impl RunContext {
+    /// Fails with [`OutOfTime`] if `needed` doesn't fit before the deadline.
+    pub fn fits(&self, needed: std::time::Duration) -> Result<()> {
+        match self.deadline {
+            Some(d) if needed >= d.saturating_duration_since(std::time::Instant::now()) => {
+                Err(anyhow::Error::new(OutOfTime))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 impl std::fmt::Debug for RunContext {
@@ -72,6 +88,7 @@ impl std::fmt::Debug for RunContext {
         f.debug_struct("RunContext")
             .field("cancelled", &self.cancel.is_cancelled())
             .field("host", &self.host.is_some())
+            .field("deadline", &self.deadline)
             .finish()
     }
 }
@@ -249,7 +266,8 @@ where
         .map(|(value, _)| value)
 }
 
-/// What `run_gated_by` fails with when the time left can't fit another try.
+/// What `run_gated_by` and an engine with a [`RunContext::deadline`] fail
+/// with when the time left can't fit another try or wait.
 #[derive(Debug)]
 pub struct OutOfTime;
 

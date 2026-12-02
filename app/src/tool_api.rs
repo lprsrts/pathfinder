@@ -2279,12 +2279,12 @@ impl ServerFailure {
     /// A fixed sentence for the host's model to pass on. Never built from
     /// the error: a failed shape check quotes the model's output, which can
     /// hold the key.
-    fn message(self, role: ServerRole, timeout: std::time::Duration) -> String {
+    fn message(self, role: ServerRole) -> String {
         let cause = match (self, role) {
-            (Self::TimedOut, _) => format!(
-                "Pathfinder's server model didn't answer within {} seconds.",
-                timeout.as_secs()
-            ),
+            // True both when no answer came in time and when an unusable
+            // one left no time to fix it.
+            (Self::TimedOut, ServerRole::Examiner) => "Pathfinder's server model ran out of time before it wrote a usable check.".to_string(),
+            (Self::TimedOut, ServerRole::Judge) => "Pathfinder's server model ran out of time before it returned a usable grade.".to_string(),
             (Self::Account, _) => "The model provider refused Pathfinder's server (sign-in, key, usage limit or model); whoever runs the server can check it with `pathfinder auth status` there.".to_string(),
             (Self::Unreachable, _) => "Pathfinder's server couldn't reach its model provider.".to_string(),
             (Self::Unusable, ServerRole::Examiner) => "Pathfinder's server model didn't write a usable check.".to_string(),
@@ -2319,7 +2319,7 @@ async fn bounded<T>(
         }
     };
     tracing::warn!(?failure, "a server check's model call failed");
-    bail!(failure.message(role, ctx.check_timeout))
+    bail!(failure.message(role))
 }
 
 /// `check_start` for a host without subagents (S2): Pathfinder's own
@@ -2337,8 +2337,11 @@ async fn server_check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
     let part = check_part(&mut session, &args)?;
     let exam = args.get("exam").and_then(Value::as_bool).unwrap_or(false);
     session.exam = exam;
-    let run = crate::engine::RunContext::default();
     let deadline = std::time::Instant::now() + ctx.check_timeout;
+    let run = crate::engine::RunContext {
+        deadline: Some(deadline),
+        ..Default::default()
+    };
     let (proposal, aim) = bounded(
         ctx,
         ServerRole::Examiner,
@@ -2415,8 +2418,11 @@ async fn server_check_judge(
         .get(&pending.part_id)
         .map(|p| p.title.clone())
         .ok_or_else(|| anyhow!("that check's part is no longer on the map"))?;
-    let run = crate::engine::RunContext::default();
     let deadline = std::time::Instant::now() + ctx.check_timeout;
+    let run = crate::engine::RunContext {
+        deadline: Some(deadline),
+        ..Default::default()
+    };
     let verdict = bounded(
         ctx,
         ServerRole::Judge,
@@ -5278,7 +5284,7 @@ mod tests {
             (
                 "timeout",
                 || Reply::Hang,
-                "Pathfinder's server model didn't answer within 0 seconds.",
+                "Pathfinder's server model ran out of time before it ",
             ),
         ];
         for (what, reply, says) in cases {
@@ -5665,8 +5671,9 @@ mod tests {
 
     /// What a chat app can read while a server check waits doesn't depend on
     /// whether the candidate is right: with an open misconception on the
-    /// target and the coin pinned each way, every result is the same apart
-    /// from ids.
+    /// target and the coin pinned each way, check start, session status and
+    /// end, the reports, the view, the gate, secret_for_judge, a (refused) handoff and
+    /// map focus come back the same apart from ids.
     #[tokio::test]
     async fn a_chat_app_reads_the_same_whichever_way_the_coin_falls() {
         let dir =
@@ -5733,6 +5740,11 @@ mod tests {
                 "pathfinder_check_secret_for_judge",
                 json!({"secret_id": ids[1].0}),
             ),
+            (
+                "pathfinder_work_begin",
+                json!({"kind": "handoff", "part_id": "tides"}),
+            ),
+            ("pathfinder_session", json!({"action": "end"})),
             // Last: focusing a part retires the waiting check.
             (
                 "pathfinder_map",
@@ -5787,7 +5799,9 @@ mod tests {
         assert_eq!(engine.calls(), 1, "no retry started");
         let text = err.to_string();
         assert!(
-            text.starts_with("Pathfinder's server model didn't answer within 1 seconds."),
+            text.starts_with(
+                "Pathfinder's server model ran out of time before it wrote a usable check."
+            ),
             "{text}"
         );
         assert!(text.contains("No check was opened"), "{text}");

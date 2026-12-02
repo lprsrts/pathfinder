@@ -461,6 +461,8 @@ impl ApiEngine {
                 std::collections::HashMap::new();
             let mut nudged = false;
             let mut fixes = 0;
+            // The slowest model call so far, as the guess for a fix round.
+            let mut slowest = Duration::ZERO;
 
             // Extra rounds beyond the step budget: a nudge and the fixes.
             for step in 0..=steps + 1 + MAX_FIXES {
@@ -476,8 +478,10 @@ impl ApiEngine {
                 }
                 // A fix isn't streamed: the user already saw the answer, and
                 // the gate shows the corrected one if it differs.
+                let started = std::time::Instant::now();
                 let parts =
                     complete_with_retry(llm.as_ref(), &request, req, &sink, fixes == 0).await?;
+                slowest = slowest.max(started.elapsed());
                 request.messages.push(Message::Assistant(parts.clone()));
 
                 let calls: Vec<_> = parts
@@ -506,6 +510,9 @@ impl ApiEngine {
                         && fixes < MAX_FIXES
                         && let Err(report) = check(&text)
                     {
+                        // A fix the caller would cut off halfway still costs
+                        // the account and can't be used.
+                        req.ctx.fits(slowest)?;
                         fixes += 1;
                         tracing::info!(fixes, "final answer failed the check; fixing in place");
                         sink(StreamEvent::Thought(
@@ -1022,6 +1029,8 @@ async fn complete_with_retry(
                     .retry_after()
                     .unwrap_or(base + Duration::from_millis(jitter))
                     .min(Duration::from_secs(60));
+                // No wait that outlasts the caller's deadline.
+                req.ctx.fits(wait)?;
                 tracing::warn!("{err}; retrying in {}s", wait.as_secs());
                 crate::telemetry::count_retry();
                 sink(StreamEvent::Thought(format!(
@@ -1082,6 +1091,8 @@ mod tests {
     struct ScriptedLlm {
         answers: Mutex<VecDeque<Result<Vec<Part>, LlmError>>>,
         seen: Mutex<Vec<LlmRequest>>,
+        /// How long each answer takes.
+        delay: Duration,
     }
 
     impl Llm for ScriptedLlm {
@@ -1093,6 +1104,9 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<Part>, LlmError>> {
             Box::pin(async move {
                 self.seen.lock().unwrap().push(req.clone());
+                if !self.delay.is_zero() {
+                    tokio::time::sleep(self.delay).await;
+                }
                 let answer = self
                     .answers
                     .lock()
@@ -1111,9 +1125,17 @@ mod tests {
     }
 
     fn scripted(answers: Vec<Result<Vec<Part>, LlmError>>) -> (ApiEngine, Arc<ScriptedLlm>) {
+        scripted_slow(answers, Duration::ZERO)
+    }
+
+    fn scripted_slow(
+        answers: Vec<Result<Vec<Part>, LlmError>>,
+        delay: Duration,
+    ) -> (ApiEngine, Arc<ScriptedLlm>) {
         let llm = Arc::new(ScriptedLlm {
             answers: Mutex::new(answers.into()),
             seen: Mutex::new(Vec::new()),
+            delay,
         });
         let shared = llm.clone();
         (
@@ -1710,6 +1732,81 @@ mod tests {
             .filter(|l| l.starts_with("text"))
             .count();
         assert_eq!(texts, 1);
+        fs::remove_dir_all(ws).unwrap();
+    }
+
+    fn json_check(raw: &str) -> std::result::Result<(), String> {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .map(|_| ())
+            .map_err(|e| format!("- invalid_json: {e}"))
+    }
+
+    fn out_of_time(err: &anyhow::Error) -> bool {
+        err.chain().any(|c| c.is::<crate::engine::OutOfTime>())
+    }
+
+    #[tokio::test]
+    async fn no_fix_round_starts_that_the_deadline_would_cut_off() {
+        let ws = workspace();
+        let answers = || {
+            vec![
+                Ok(vec![Part::Text("not json".into())]),
+                Ok(vec![Part::Text(r#"{"reply":"demo"}"#.into())]),
+            ]
+        };
+        // A 300 ms answer that fails the check with 200 ms left: no fix.
+        let (engine, llm) = scripted_slow(answers(), Duration::from_millis(300));
+        let mut req = request(ws.clone(), ToolAccess::None);
+        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_millis(500));
+        let started = std::time::Instant::now();
+        let err = engine
+            .run_checked(&req, recorder().0, &json_check)
+            .await
+            .unwrap_err();
+        assert!(out_of_time(&err), "{err:#}");
+        assert_eq!(llm.seen.lock().unwrap().len(), 1);
+        assert!(started.elapsed() < Duration::from_millis(450));
+
+        // With time to spare the fix runs as before.
+        let (engine, llm) = scripted_slow(answers(), Duration::from_millis(300));
+        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_secs(10));
+        let out = engine
+            .run_checked(&req, recorder().0, &json_check)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"reply":"demo"}"#);
+        assert_eq!(llm.seen.lock().unwrap().len(), 2);
+        fs::remove_dir_all(ws).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_backoff_wait_outlasts_the_deadline() {
+        let ws = workspace();
+        let answers = |wait: Duration| {
+            vec![
+                Err(LlmError::RateLimited {
+                    retry_after: Some(wait),
+                    message: "slow down".into(),
+                }),
+                Ok(vec![Part::Text("ok".into())]),
+            ]
+        };
+        // Told to wait 30 s with 2 s left: fail now instead of sleeping.
+        let (engine, llm) = scripted(answers(Duration::from_secs(30)));
+        let mut req = request(ws.clone(), ToolAccess::None);
+        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_secs(2));
+        let err = tokio::time::timeout(Duration::from_secs(1), engine.run_text(&req, recorder().0))
+            .await
+            .expect("slept past the deadline")
+            .unwrap_err();
+        assert!(out_of_time(&err), "{err:#}");
+        assert_eq!(llm.seen.lock().unwrap().len(), 1);
+
+        // A wait that fits still retries.
+        let (engine, llm) = scripted(answers(Duration::from_millis(50)));
+        let out = engine.run_text(&req, recorder().0).await.unwrap();
+        assert_eq!(out, "ok");
+        assert_eq!(llm.seen.lock().unwrap().len(), 2);
         fs::remove_dir_all(ws).unwrap();
     }
 }
