@@ -400,6 +400,9 @@ pub fn tool_definitions() -> Vec<Value> {
 pub enum Host {
     WithSubagents,
     WithoutSubagents,
+    /// `pathfinder tool`: it can't tell which app ran it, so it isn't
+    /// refused, and its verdicts are recorded as unconfirmed.
+    CommandLine,
 }
 
 /// What every check tool answers on a host without subagents, for the model
@@ -443,7 +446,7 @@ pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value
         "pathfinder_record_event" => record_event(ctx, args),
         "pathfinder_check_start" => check_start(ctx, args).await,
         "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
-        "pathfinder_check_judge" => check_judge(ctx, args).await,
+        "pathfinder_check_judge" => check_judge(ctx, host, args).await,
         "pathfinder_gate_check" => gate_check(ctx, args).await,
         "pathfinder_work_finish" => work_finish(ctx, args).await,
         // Tool names from 0.5.
@@ -2267,7 +2270,7 @@ fn check_secret_for_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
-async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
+async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value> {
     let cwd = ctx.resolve_workspace(&args);
     let mut session = ctx.load_session(&cwd, &args)?;
     let user_judgment = args
@@ -2352,6 +2355,7 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
 
         return finalize_judgment(
             ctx,
+            host,
             &mut session,
             pending,
             &expected_secret_id,
@@ -2376,6 +2380,7 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
 #[allow(clippy::too_many_arguments)]
 fn finalize_judgment(
     ctx: &ToolContext,
+    host: Host,
     session: &mut Session,
     pending: PendingCandidate,
     secret_id: &str,
@@ -2384,12 +2389,16 @@ fn finalize_judgment(
     feedback: String,
     misconception: Option<String>,
 ) -> Result<Value> {
-    // Only a host with subagents gets here (`call_tool_on`).
-    let judged_by = understanding::Isolation::HostSubagent;
+    // A host without subagents never gets here (`call_tool_on`). The command
+    // line could be any app, so its verdicts say so, on this machine only.
+    let isolation = match host {
+        Host::CommandLine => understanding::Isolation::CommandLine,
+        _ => understanding::Isolation::HostSubagent,
+    };
     let part_id = pending.part_id.clone();
     session.push_turn("user", user_judgment);
     ctx.runtime
-        .api_record_verdict(session, &pending, pass, misconception.as_deref(), judged_by);
+        .api_record_verdict(session, &pending, pass, misconception.as_deref(), isolation);
     // The same usage event a check in the terminal app sends.
     crate::telemetry::emit(pathfinder_schema::Event::Check {
         outcome: if pass {
@@ -2428,7 +2437,8 @@ fn finalize_judgment(
         .unwrap_or("unknown");
 
     Ok(json!({
-        "judged_by": judged_by.as_str(),
+        // The role that judged, as before; how it was kept apart is local.
+        "judged_by": understanding::Isolation::HostSubagent.as_str(),
         "is_judgment": true,
         "pass": pass,
         "feedback": feedback,

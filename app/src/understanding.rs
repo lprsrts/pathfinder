@@ -137,6 +137,8 @@ pub enum Isolation {
     HostSubagent,
     /// Pathfinder's own Examiner and Judge (the terminal app).
     ServerModel,
+    /// Through `pathfinder tool`, which can't tell which app ran it.
+    CommandLine,
 }
 
 impl Isolation {
@@ -144,6 +146,7 @@ impl Isolation {
         match self {
             Self::HostSubagent => "host_subagent",
             Self::ServerModel => "server_model",
+            Self::CommandLine => "cli_unconfirmed",
         }
     }
 }

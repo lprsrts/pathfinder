@@ -58,8 +58,9 @@ impl Default for Connection {
 /// The coding harnesses Pathfinder has a plugin for, by the `clientInfo.name`
 /// they send: they load the skill and run the Examiner and Judge as
 /// subagents. Claude Code is matched exactly, because the Claude apps also
-/// send names with "claude" in them. The chat apps' names aren't known, so
-/// any other or missing name gets no checks (fail closed).
+/// send names with "claude" in them. Some chat apps' names are known (the
+/// Claude apps send `claude-ai`); the rest aren't, so any other or missing
+/// name gets no checks (fail closed).
 const HARNESS_CLIENTS: &[&str] = &["codex", "cursor", "gemini-cli", "antigravity", "opencode"];
 
 fn host_of(client: &str) -> Host {

@@ -101,7 +101,7 @@ pub fn resource_read(uri: &str) -> Option<Value> {
 /// refused.
 pub fn call(ctx: &ToolContext, host: Host, args: &Value) -> Value {
     let mut view = tool_api::session_view(ctx, args);
-    view["checks_here"] = json!(host == Host::WithSubagents);
+    view["checks_here"] = json!(host != Host::WithoutSubagents);
     json!({
         "content": [{"type": "text", "text": view.to_string()}],
         "structuredContent": view,

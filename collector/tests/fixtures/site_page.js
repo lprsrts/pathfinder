@@ -331,6 +331,7 @@ p.radios[2].checked = true;
 p.radios[2].listeners.change();
 check(p.setupCmd.textContent === "pathfinder setup claude-desktop", "the command follows the pick");
 check(/reopen Claude Desktop/.test(p.setupNote.textContent), "the note says what to do after: " + p.setupNote.textContent);
+check(/don’t run there: take them in Claude Code, Codex or the terminal app\./.test(p.setupNote.textContent), "the note says checks run elsewhere: " + p.setupNote.textContent);
 p.radios[0].listeners.change();
 check(p.setupCmd.textContent === "pathfinder setup claude-desktop", "an unchecked radio changes nothing");
 p.radios[2].checked = false;

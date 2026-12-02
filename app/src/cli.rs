@@ -608,7 +608,8 @@ pub async fn tool(args: &[String]) -> Result<()> {
 /// skill sends here when its MCP connection is down. A command line can't
 /// tell which app ran it, so the check tools aren't refused here: an app
 /// refused over MCP that can run shell commands could still open a check
-/// this way (honesty-boundaries.md says so).
+/// this way (honesty-boundaries.md says so), so its verdicts are recorded
+/// locally as unconfirmed rather than as a host's subagent.
 async fn run_tool(
     ctx: &crate::tool_api::ToolContext,
     name: &str,
@@ -616,7 +617,7 @@ async fn run_tool(
 ) -> Result<serde_json::Value> {
     crate::telemetry::plugin::call_tool(
         ctx,
-        crate::tool_api::Host::WithSubagents,
+        crate::tool_api::Host::CommandLine,
         name,
         args,
         crate::telemetry::plugin::harness_from_env(),
@@ -942,6 +943,20 @@ mod tests {
         .unwrap();
         assert_eq!(judged["is_judgment"], true, "{judged}");
         assert_eq!(judged["judged_by"], "host_subagent");
+        // Locally the verdict says the command line can't vouch for the app.
+        let details: Vec<String> = ctx
+            .store
+            .with_conn(|c| {
+                let mut stmt = c.prepare("SELECT detail_json FROM events WHERE kind = 'pass'")?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&details[0]).unwrap();
+        assert_eq!(
+            detail,
+            json!({"flawed": true, "isolation": "cli_unconfirmed"})
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
