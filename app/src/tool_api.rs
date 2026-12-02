@@ -404,7 +404,7 @@ pub enum Host {
 
 /// What every check tool answers on a host without subagents, for the model
 /// to pass on to the learner.
-pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. This app has no subagents, so the same model would write the answer key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in Claude Code, Codex, OpenCode and the Pathfinder terminal app. Tell the user this, and don't quiz or grade them yourself.";
+pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. This app has no subagents, so the same model would write the answer key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in the coding harnesses Pathfinder has a plugin for, such as Claude Code and Codex, and in the Pathfinder terminal app. Tell the user this, and don't quiz or grade them yourself.";
 
 /// The tools that open, read or grade a check.
 const CHECK_TOOLS: &[&str] = &[

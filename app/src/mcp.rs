@@ -55,15 +55,16 @@ impl Default for Connection {
     }
 }
 
-/// MCP clients known to run subagents, by the exact `clientInfo.name` they
-/// send. Not by harness kind: that is matched loosely (any name with
-/// "claude" in it), and the chat apps' names aren't known. Any other or
-/// missing name gets no checks (fail closed).
-const CLIENTS_WITH_SUBAGENTS: &[&str] = &["claude-code", "codex-mcp-client", "opencode"];
+/// The coding harnesses Pathfinder has a plugin for, by the `clientInfo.name`
+/// they send: they load the skill and run the Examiner and Judge as
+/// subagents. Claude Code is matched exactly, because the Claude apps also
+/// send names with "claude" in them. The chat apps' names aren't known, so
+/// any other or missing name gets no checks (fail closed).
+const HARNESS_CLIENTS: &[&str] = &["codex", "cursor", "gemini-cli", "antigravity", "opencode"];
 
 fn host_of(client: &str) -> Host {
     let client = client.trim().to_ascii_lowercase();
-    if CLIENTS_WITH_SUBAGENTS.contains(&client.as_str()) {
+    if client == "claude-code" || HARNESS_CLIENTS.iter().any(|h| client.contains(h)) {
         Host::WithSubagents
     } else {
         Host::WithoutSubagents
@@ -72,7 +73,7 @@ fn host_of(client: &str) -> Host {
 
 /// Sent with `initialize`. Hosts that load no skill (the chat apps) see
 /// only this and the tool list; ChatGPT reads the first 512 characters.
-const INSTRUCTIONS: &str = "Pathfinder keeps an honest record of what the user understands while they learn or work with an agent. Start with pathfinder_session (action \"start\"). Point to sources with pathfinder_source instead of explaining in your own words. Checks of understanding need a host with subagents (Claude Code, Codex, OpenCode): never write and grade a check yourself. If the check tools refuse, tell the user why.";
+const INSTRUCTIONS: &str = "Pathfinder keeps an honest record of what the user understands while they learn or work with an agent. Start with pathfinder_session (action \"start\"). Point to sources with pathfinder_source instead of explaining in your own words. Checks of understanding need a coding harness with subagents, such as Claude Code or Codex: never write and grade a check yourself. If the check tools refuse, tell the user why.";
 
 impl Connection {
     fn harness(&self) -> Harness {
@@ -668,6 +669,7 @@ mod tests {
             json!({"name": "some-chat-app"}),
             json!({"name": "claude-ai"}),
             json!({"name": "claude-phone"}),
+            json!({"name": "gemini"}),
         ];
         for client in clients {
             let dir =
@@ -746,7 +748,15 @@ mod tests {
 
     #[tokio::test]
     async fn hosts_with_subagents_keep_their_checks() {
-        for name in ["claude-code", "codex-mcp-client", "opencode"] {
+        for name in [
+            "claude-code",
+            "codex-mcp-client",
+            "Codex Desktop",
+            "cursor-vscode",
+            "gemini-cli-mcp-client",
+            "antigravity",
+            "opencode",
+        ] {
             let dir =
                 std::env::temp_dir().join(format!("pf-sub-{}", uuid::Uuid::new_v4().simple()));
             std::fs::create_dir_all(&dir).unwrap();
