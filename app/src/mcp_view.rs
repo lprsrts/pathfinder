@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 
-use crate::tool_api::{self, ToolContext};
+use crate::tool_api::{self, Effect, Reach, ToolContext};
 
 /// The MCP Apps extension's identifier and its HTML content type.
 const EXTENSION: &str = "io.modelcontextprotocol/ui";
@@ -58,6 +58,7 @@ pub fn tool_definitions(mut defs: Vec<Value>) -> Vec<Value> {
     }
     defs.push(json!({
         "name": TOOL,
+        "annotations": tool_api::annotations("Session view", Effect::Reads, Reach::Local),
         "description": "The session view's data: the map, concepts, log entries and check history.",
         "inputSchema": {
             "type": "object",
