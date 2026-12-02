@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 
-use crate::tool_api::{self, Effect, Reach, ToolContext};
+use crate::tool_api::{self, Effect, Host, Reach, ToolContext};
 
 /// The MCP Apps extension's identifier and its HTML content type.
 const EXTENSION: &str = "io.modelcontextprotocol/ui";
@@ -96,8 +96,12 @@ pub fn resource_read(uri: &str) -> Option<Value> {
 
 /// The page's tool call: what it shows, as JSON text for hosts that only
 /// pass `content` on, and as `structuredContent` for the page.
-pub fn call(ctx: &ToolContext, args: &Value) -> Value {
-    let view = tool_api::session_view(ctx, args);
+/// `checks_here` tells the page whether this host may run checks at all
+/// (see `tool_api::Host`), so it doesn't send people to one that would be
+/// refused.
+pub fn call(ctx: &ToolContext, host: Host, args: &Value) -> Value {
+    let mut view = tool_api::session_view(ctx, args);
+    view["checks_here"] = json!(host != Host::WithoutSubagents);
     json!({
         "content": [{"type": "text", "text": view.to_string()}],
         "structuredContent": view,

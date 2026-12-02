@@ -129,6 +129,28 @@ impl EventKind {
     }
 }
 
+/// How a check's key was kept from the model that talks to the learner
+/// (§11), recorded with its verdict so checks can be told apart later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    /// The host ran the Examiner and Judge as subagents of its own.
+    HostSubagent,
+    /// Pathfinder's own Examiner and Judge (the terminal app).
+    ServerModel,
+    /// Through `pathfinder tool`, which can't tell which app ran it.
+    CommandLine,
+}
+
+impl Isolation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HostSubagent => "host_subagent",
+            Self::ServerModel => "server_model",
+            Self::CommandLine => "cli_unconfirmed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub id: i64,
@@ -137,7 +159,8 @@ pub struct Event {
     pub kind: EventKind,
     /// A candidate, misconception, ledger entry or message id.
     pub reference: Option<String>,
-    /// `pass`: `{"flawed": bool}`.
+    /// `pass`, `fail`: `{"flawed": bool, "isolation": Isolation}` (older
+    /// verdicts have no `isolation`).
     pub detail: Value,
     /// Unix seconds.
     pub at: i64,

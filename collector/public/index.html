@@ -373,7 +373,7 @@
           </div>
         </li>
       </ol>
-      <p class="note">Checks run on your harness’s model, so you don’t need another API key or an invite. In hosts that show MCP Apps, such as Claude Desktop and VS Code, the session’s map, log and checks appear inline. The <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/plugins.md#per-harness-installation">plugin guide</a> has the details for each harness.</p>
+      <p class="note">Checks run on your harness’s model, so you don’t need another API key or an invite. In hosts that show MCP Apps, such as Claude Desktop and VS Code, the session’s map, log and check results appear inline. The <a href="https://github.com/lprsrts/pathfinder/blob/main/docs/plugins.md#per-harness-installation">plugin guide</a> has the details for each harness.</p>
     </div>
   </div>
 </section>
@@ -881,7 +881,7 @@
   const setupNote = document.getElementById("setup-note");
   if (picker && setupCmd && setupNote) {
     const after = {
-      "claude-desktop": "Then quit and reopen Claude Desktop.",
+      "claude-desktop": "Then quit and reopen Claude Desktop. Checks of understanding don’t run there: take them in Claude Code, Codex or the terminal app.",
       opencode: "Then restart OpenCode.",
       pi: "Then type /reload in Pi.",
     };

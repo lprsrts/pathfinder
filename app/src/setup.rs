@@ -590,6 +590,11 @@ fn claude_desktop_config_path(env: &SetupEnv) -> PathBuf {
     }
 }
 
+/// Said at install, so nobody finds out from a refused check. The app's
+/// connection doesn't say it's Claude Code, so the MCP server refuses it
+/// checks (`mcp::host_of`).
+const DESKTOP_NO_CHECKS: &str = "Checks of understanding don't run through this connection: Pathfinder can't confirm Claude Desktop keeps a check's answer key apart from the model you talk to, so the check tools refuse and record nothing. Run checks in Claude Code (`pathfinder setup claude`), Codex or the Pathfinder terminal app.";
+
 fn setup_claude_desktop(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     if opts.scope == Scope::Project {
         return Ok(TargetReport {
@@ -617,6 +622,7 @@ fn setup_claude_desktop(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetRep
         vec![
             "Quit and reopen Claude Desktop (Cowork / Code) to activate the Pathfinder MCP server."
                 .into(),
+            DESKTOP_NO_CHECKS.into(),
         ]
     };
     Ok(TargetReport {
@@ -2556,7 +2562,16 @@ mod tests {
             dry_run: false,
             ..dry_run
         };
-        execute(&fx.env, &install).unwrap();
+        let installed = execute(&fx.env, &install).unwrap();
+        // It says up front that checks don't run there.
+        assert!(
+            installed[0]
+                .next_steps
+                .iter()
+                .any(|s| s.contains("Checks of understanding don't run")),
+            "{:?}",
+            installed[0].next_steps
+        );
 
         let v: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert_eq!(v["coworkUserFilesPath"], "/Users/test/Documents/Cowork");

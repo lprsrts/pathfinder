@@ -141,6 +141,7 @@
   .stepper .bad { color: var(--warn); }
   .stepper .bad .d { border-color: var(--warn); color: var(--warn); }
   .stepper .skip .d { border-style: dashed; }
+  .stepper .away .d { border-style: dotted; }
   .stepper .skipped { font: italic 11px/1 var(--sans); letter-spacing: 0; text-transform: none; margin-left: -2px; }
 
   /* What you've shown: one segment per concept. */
@@ -447,9 +448,17 @@
     return c ? c.label : id;
   }
 
+  // Hosts that can't keep a check's key from the model talking to you get no
+  // checks (the server refuses them), so the view mustn't send people to one.
+  // A server from before the flag sends none: checks ran everywhere then.
+  var WHERE_SHORT = "Claude Code or Codex";
+  var WHERE = "Claude Code, Codex or the Pathfinder terminal app";
+  var ELSEWHERE = "Checks run in " + WHERE + ", not in this app.";
+
   // The one thing to do now, in plain words: { title, text, part }.
   function nextAction(view) {
     var parts = view.parts || [];
+    var here = view.checks_here !== false;
     if (view.ended) {
       // The line under the map already sums up parts and concepts. The
       // history is the folder's: only this session's checks count here.
@@ -463,6 +472,7 @@
     var part = byId(parts)[view.active_part];
     if (view.check_waiting) {
       var on = byId(parts)[view.check_waiting_part] || part;
+      if (!here) return { part: on, kind: "check", title: "A check is waiting", text: "This app can't judge it; give your verdict where it was asked." };
       return { part: on, kind: "check", title: "A check is waiting for your verdict", text: "Say in the chat whether it's right, and why." };
     }
     var next = ready(parts)[0] || parts.filter(function (p) { return p.status === "open"; })[0];
@@ -479,15 +489,17 @@
     var st = stages(view, part);
     if (st.check === "failed") {
       var shaky = (part.concepts || []).filter(function (id) { return conceptState(byId(view.concepts)[id]) === "shaky"; });
-      return { part: part, concept: shaky[0] || null, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "You got the last check here wrong. Tell the agent what you see differently now; another check follows." };
+      return { part: part, concept: shaky[0] || null, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: here ? "You got the last check here wrong. Tell the agent what you see differently now; another check follows."
+        : "You missed the last check on this part. Tell the agent what you see differently, then take the next one in " + WHERE_SHORT + "." };
     }
     // A passed check can leave a part open: it didn't cover every concept.
     var left = unchecked(view, part);
     if (st.check === "passed" && left.length) {
-      return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." };
+      return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." + (here ? "" : " " + ELSEWHERE) };
     }
     if (!st.logged) return { part: part, title: "Work through it and log your thinking", text: "Tell the agent what you notice and why, as you go." };
-    if (!st.summary) return { part: part, title: "Put the part in your own words", text: "Then ask for a check: you'll judge a worked answer." };
+    if (!st.summary) return { part: part, title: "Put the part in your own words", text: here ? "Then ask for a check: you'll judge a worked answer." : "A check comes after that. " + ELSEWHERE };
+    if (!here) return { part: part, title: "Take this part's check in " + WHERE_SHORT, text: "Pathfinder can't be sure this app keeps the answer key from the model you're talking to. The Pathfinder terminal app runs checks too. Until you pass one, this part stays open." };
     return { part: part, title: "Ask for a check", text: "You'll judge a worked answer and say why it's right or wrong." };
   }
 
@@ -1012,10 +1024,15 @@
     var s = stepState(st, n, shownN);
     var checkWord = st.check === "waiting" ? "Check · waiting"
       : st.check === "passed" && shownN < n ? "Check · " + shownN + " of " + n : "Check";
+    // Where checks can't run, the check is never this app's next step.
+    if (view.checks_here === false && s[2] === "here") {
+      s[2] = "away";
+      if (checkWord === "Check") checkWord = "Check · elsewhere";
+    }
     var words = [st.logs ? "Log · " + st.logs : "Log", "Summary", checkWord];
     return h("ol", { class: "stepper", "aria-label": "Steps for this part" }, s.map(function (cls, i) {
       var mark = cls === "done" ? "✓" : cls === "bad" ? "✗" : cls === "skip" ? "–" : cls === "here" ? "" : String(i + 1);
-      var sr = cls === "done" ? ", done" : cls === "bad" ? ", missed" : cls === "here" ? ", next" : "";
+      var sr = cls === "done" ? ", done" : cls === "bad" ? ", missed" : cls === "here" ? ", next" : cls === "away" ? ", not in this app" : "";
       return h("li", { class: cls }, [h("span", { class: "d", "aria-hidden": "true" }, mark), h("span", { class: "w" }, words[i]),
         cls === "skip" ? h("span", { class: "skipped" }, "skipped") : null, h("span", { class: "sr" }, sr)]);
     }));
@@ -1375,6 +1392,11 @@
   function checksPanel(view) {
     var checks = view.checks || [];
     if (!checks.length) {
+      if (view.checks_here === false) {
+        return empty("No checks yet", view.check_waiting
+          ? "Your first check is waiting where it was asked. Its result shows up here after your verdict."
+          : "Checks run in " + WHERE + ". Their results show up here.");
+      }
       return empty("No checks yet", view.check_waiting
         ? "Your first check is waiting in the chat. Its result shows up here after your verdict."
         : "Once you've put a part in your own words, a check asks you to judge a worked answer and say why. Each one shows up here.");

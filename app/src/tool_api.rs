@@ -392,9 +392,39 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
+/// Whether the host can run the Examiner and Judge as subagents, apart from
+/// the model that talks to the learner (§11). Without them that one model
+/// would write the key, read it and grade the learner itself, and the record
+/// would call it isolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    WithSubagents,
+    WithoutSubagents,
+    /// `pathfinder tool`: it can't tell which app ran it, so it isn't
+    /// refused, and its verdicts are recorded as unconfirmed.
+    CommandLine,
+}
+
+/// What every check tool answers on a host without subagents, for the model
+/// to pass on to the learner. It says "can't confirm", not "has no
+/// subagents": the host is known only by the name it sends.
+pub const NO_CHECKS_HERE: &str = "Checks of understanding can't run here. Pathfinder can't confirm this app keeps the answer key apart from the model talking to the user, so that one model could write the key, see it and grade the user, and that isn't evidence. Pathfinder records no check from this app. Checks work in the coding harnesses Pathfinder has a plugin for, such as Claude Code and Codex, and in the Pathfinder terminal app. Tell the user this, and don't quiz or grade them yourself.";
+
+/// The tools that open, read or grade a check.
+const CHECK_TOOLS: &[&str] = &[
+    "pathfinder_check_start",
+    "pathfinder_check_secret_for_judge",
+    "pathfinder_check_judge",
+];
+
 /// Dispatches one tool call by name and returns its JSON result. The 20 tool
 /// names from 0.5 stay accepted so older skills and scripts keep working.
-pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
+/// On a host without subagents the check tools refuse before touching the
+/// store: no secret is made, so nothing can count for a handoff (G6).
+pub async fn call_tool_on(ctx: &ToolContext, host: Host, name: &str, args: Value) -> Result<Value> {
+    if host == Host::WithoutSubagents && CHECK_TOOLS.contains(&name) {
+        bail!(NO_CHECKS_HERE);
+    }
     match name {
         "pathfinder_session" => session_tool(ctx, args).await,
         "pathfinder_map" => map_tool(ctx, args).await,
@@ -416,7 +446,7 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
         "pathfinder_record_event" => record_event(ctx, args),
         "pathfinder_check_start" => check_start(ctx, args).await,
         "pathfinder_check_secret_for_judge" => check_secret_for_judge(ctx, args),
-        "pathfinder_check_judge" => check_judge(ctx, args).await,
+        "pathfinder_check_judge" => check_judge(ctx, host, args).await,
         "pathfinder_gate_check" => gate_check(ctx, args).await,
         "pathfinder_work_finish" => work_finish(ctx, args).await,
         // Tool names from 0.5.
@@ -2240,7 +2270,7 @@ fn check_secret_for_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
     }))
 }
 
-async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
+async fn check_judge(ctx: &ToolContext, host: Host, args: Value) -> Result<Value> {
     let cwd = ctx.resolve_workspace(&args);
     let mut session = ctx.load_session(&cwd, &args)?;
     let user_judgment = args
@@ -2325,6 +2355,7 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
 
         return finalize_judgment(
             ctx,
+            host,
             &mut session,
             pending,
             &expected_secret_id,
@@ -2332,7 +2363,6 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
             pass,
             feedback,
             misconception,
-            "host_subagent",
         );
     }
 
@@ -2350,6 +2380,7 @@ async fn check_judge(ctx: &ToolContext, args: Value) -> Result<Value> {
 #[allow(clippy::too_many_arguments)]
 fn finalize_judgment(
     ctx: &ToolContext,
+    host: Host,
     session: &mut Session,
     pending: PendingCandidate,
     secret_id: &str,
@@ -2357,12 +2388,17 @@ fn finalize_judgment(
     pass: bool,
     feedback: String,
     misconception: Option<String>,
-    judged_by: &str,
 ) -> Result<Value> {
+    // A host without subagents never gets here (`call_tool_on`). The command
+    // line could be any app, so its verdicts say so, on this machine only.
+    let isolation = match host {
+        Host::CommandLine => understanding::Isolation::CommandLine,
+        _ => understanding::Isolation::HostSubagent,
+    };
     let part_id = pending.part_id.clone();
     session.push_turn("user", user_judgment);
     ctx.runtime
-        .api_record_verdict(session, &pending, pass, misconception.as_deref());
+        .api_record_verdict(session, &pending, pass, misconception.as_deref(), isolation);
     // The same usage event a check in the terminal app sends.
     crate::telemetry::emit(pathfinder_schema::Event::Check {
         outcome: if pass {
@@ -2401,7 +2437,8 @@ fn finalize_judgment(
         .unwrap_or("unknown");
 
     Ok(json!({
-        "judged_by": judged_by,
+        // The role that judged, as before; how it was kept apart is local.
+        "judged_by": understanding::Isolation::HostSubagent.as_str(),
         "is_judgment": true,
         "pass": pass,
         "feedback": feedback,
@@ -3055,6 +3092,11 @@ mod tests {
 
     use super::*;
     use crate::engine::{Engine, EngineRequest, StreamSink};
+
+    /// A call from a host with subagents, as these tests' checks need.
+    async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Value> {
+        call_tool_on(ctx, Host::WithSubagents, name, args).await
+    }
 
     /// Tool definitions ride along with every model request, so the schema
     /// advertises one canonical name per parameter (handlers still take aliases).

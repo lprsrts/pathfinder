@@ -10,8 +10,8 @@ use super::{Runtime, TurnOutput, render_change, render_part};
 use crate::decide::Question;
 use crate::domain::{MapChange, PartStatus, ProposedConcept, ProposedPart, Session};
 use crate::understanding::{
-    self, Concept, ConceptState, ConceptView, EventKind, Misconception, NewEvent, PriorState,
-    Targets, exact_match, lexical_candidates, slugify,
+    self, Concept, ConceptState, ConceptView, EventKind, Isolation, Misconception, NewEvent,
+    PriorState, Targets, exact_match, lexical_candidates, slugify,
 };
 
 /// A proposed concept is the same as an existing one at this probability (A5).
@@ -626,9 +626,11 @@ impl Runtime {
         pending: &crate::domain::PendingCandidate,
         pass: bool,
         misconception: Option<&str>,
+        isolation: Isolation,
     ) {
         let mut events = Vec::new();
         let flawed = !pending.key_correct;
+        let detail = json!({"flawed": flawed, "isolation": isolation.as_str()});
         if pass {
             // A misconception closes only by passing a flawed candidate built
             // to embody it (§10, A5): a correct candidate or an exam answer
@@ -646,7 +648,7 @@ impl Runtime {
                 events.push(
                     NewEvent::new(t, EventKind::Pass)
                         .reference(pending.id.clone())
-                        .detail(json!({"flawed": flawed})),
+                        .detail(detail.clone()),
                 );
             }
         } else {
@@ -654,7 +656,7 @@ impl Runtime {
                 events.push(
                     NewEvent::new(t, EventKind::Fail)
                         .reference(pending.id.clone())
-                        .detail(json!({"flawed": flawed})),
+                        .detail(detail.clone()),
                 );
             }
             if let (Some(statement), Some(concept)) = (

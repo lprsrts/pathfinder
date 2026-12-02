@@ -485,12 +485,12 @@ async fn an_exam_asks_grades_and_goes_on_until_stopped() {
         .map(String::from)
         .to_vec();
     let events = rt.store.events(&ws, &ids).unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|e| e.kind == crate::understanding::EventKind::Fail),
-        "a wrong answer is on the record"
-    );
+    let fail = events
+        .iter()
+        .find(|e| e.kind == crate::understanding::EventKind::Fail)
+        .expect("a wrong answer is on the record");
+    // Pathfinder's own Judge graded it, and the record says so.
+    assert_eq!(fail.detail["isolation"], "server_model");
 
     turn(&rt, "genug").await;
     let s = rt.load_session("s").unwrap().unwrap();
@@ -1965,7 +1965,7 @@ async fn thoughts_and_tool_calls_are_kept_with_the_reply_they_came_before() {
 
 use crate::domain::{CommitKind, Staging};
 use crate::engine::StreamEvent;
-use crate::understanding::{ConceptState, Event};
+use crate::understanding::{ConceptState, Event, Isolation};
 
 /// A thread on `MAP_CONCEPTS` with the gap proposal turned down: `route`
 /// (dispatch, handlers, registry) is active and open.
@@ -2044,7 +2044,7 @@ async fn a_correct_answer_passes_but_leaves_the_misconception_open() {
     // pass on the concept, never a resolution (§10, A5).
     let (rt, _) = runtime(FakeEngine::new(vec![]), false);
     let pending = open_misconception(&rt, "registry", "m-1", false);
-    rt.record_verdict(&session(&rt), &pending, true, None);
+    rt.record_verdict(&session(&rt), &pending, true, None, Isolation::ServerModel);
     assert_eq!(open_misconceptions(&rt, "registry"), vec!["m-1"]);
     assert!(
         !events_of(&rt, "registry")
@@ -2063,9 +2063,9 @@ async fn passing_the_flawed_candidate_resolves_the_misconception() {
     let (rt, _) = runtime(FakeEngine::new(vec![]), false);
     let pending = open_misconception(&rt, "registry", "m-1", true);
     // Failing it leaves the belief open.
-    rt.record_verdict(&session(&rt), &pending, false, None);
+    rt.record_verdict(&session(&rt), &pending, false, None, Isolation::ServerModel);
     assert_eq!(open_misconceptions(&rt, "registry"), vec!["m-1"]);
-    rt.record_verdict(&session(&rt), &pending, true, None);
+    rt.record_verdict(&session(&rt), &pending, true, None, Isolation::ServerModel);
     assert!(open_misconceptions(&rt, "registry").is_empty());
 }
 
@@ -2099,7 +2099,7 @@ async fn an_exam_question_never_aims_at_a_misconception() {
     assert!(!prompt.contains("global singleton"), "{prompt}");
     let pending = s.pending_candidate.clone().unwrap();
     assert!(pending.misconception.is_none());
-    rt.record_verdict(&s, &pending, true, None);
+    rt.record_verdict(&s, &pending, true, None, Isolation::ServerModel);
     assert_eq!(open_misconceptions(&rt, "registry"), vec!["m-1"]);
 }
 

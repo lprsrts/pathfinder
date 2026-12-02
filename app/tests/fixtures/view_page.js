@@ -267,6 +267,44 @@ const view = (goal) => ({
   check(pf.nextAction(elsewhere).title === "Put the part in your own words", "another part's miss, got " + pf.nextAction(elsewhere).title);
   check(pf.stages(elsewhere, elsewhere.parts[1]).check === "none", "leaves this part's steps alone");
   check(/with its one check\./.test(pf.nextAction({ ...elsewhere, ended: true }).text), "an ended session counts only its own checks");
+
+  // In an app where checks can't run, nothing sends you to one there.
+  const sends = (a) => /ask for a check|another check follows|say in the chat/i.test(a.title + " " + a.text);
+  const ready = view("x");
+  ready.checks = [];
+  ready.parts[1].summary = "mine";
+  check(pf.nextAction(ready).title === "Ask for a check", "with checks here, ask for one");
+  check(pf.nextAction({ ...ready, checks_here: true }).title === "Ask for a check", "the flag set says the same");
+  const away = { ...ready, checks_here: false };
+  check(pf.nextAction(away).title === "Take this part's check in Claude Code or Codex" && /The Pathfinder terminal app runs checks too\. Until you pass one, this part stays open\.$/.test(pf.nextAction(away).text), "says where checks run, got " + JSON.stringify(pf.nextAction(away)));
+  const noCheckStates = [
+    away,
+    { ...view("x"), checks: [], checks_here: false },
+    { ...v, checks_here: false },
+    { ...failed, checks_here: false },
+    { ...v, check_waiting: true, check_waiting_part: "p2", checks_here: false },
+  ];
+  noCheckStates.forEach((s, i) => check(!sends(pf.nextAction(s)), "state " + i + " sends you to a check, got " + JSON.stringify(pf.nextAction(s))));
+  check(pf.nextAction(noCheckStates[1]).title === "Put the part in your own words" && /not in this app\.$/.test(pf.nextAction(noCheckStates[1]).text), "summary first, then where checks run");
+  check(/still to check/.test(pf.nextAction(noCheckStates[2]).title) && /not in this app\.$/.test(pf.nextAction(noCheckStates[2]).text), "a concept left, and where its check runs");
+  check(pf.nextAction(noCheckStates[3]).title === "Go back over C two" && /then take the next one in Claude Code or Codex\.$/.test(pf.nextAction(noCheckStates[3]).text), "after a miss, where the next check runs");
+  check(pf.nextAction(noCheckStates[4]).title === "A check is waiting" && /give your verdict where it was asked\.$/.test(pf.nextAction(noCheckStates[4]).text), "a waiting check is judged where it was asked");
+  // The same state everywhere else: the flag changes only what to do now.
+  check(pf.stages(away, away.parts[1]).check === "none" && pf.stepState(pf.stages(away, away.parts[1]), 2, 0).join() === pf.stepState(pf.stages(ready, ready.parts[1]), 2, 0).join(), "the steps don't change");
+  pf.render(away);
+  check(shown().includes("Take this part's check in Claude Code or Codex") && !shown().includes("Ask for a check"), "rendered in Now, got " + shown());
+  // The stepper doesn't mark the check as this app's next step.
+  check(shown().includes("Check · elsewhere, not in this app") && !shown().includes(", next"), "the check step is elsewhere, got " + shown());
+  pf.render(ready);
+  check(shown().includes("Check, next") && !shown().includes("elsewhere"), "with checks here the check is next");
+  // The Checks tab, empty: where checks run, or where the waiting one was asked.
+  pf.render(away);
+  click(byKey(ids.main, "tab-checks"));
+  check(shown().includes("Checks run in Claude Code, Codex or the Pathfinder terminal app. Their results show up here.") && !/a check asks you|in the chat/.test(shown()), "empty tab says where checks run, got " + shown());
+  pf.render({ ...away, check_waiting: true, check_waiting_part: "p2" });
+  check(shown().includes("Your first check is waiting where it was asked.") && !shown().includes("in the chat"), "empty tab while one waits elsewhere, got " + shown());
+  pf.render(ready);
+  check(shown().includes("Each one shows up here."), "with checks here the empty tab is as before");
   pf.render(elsewhere);
   click(byKey(ids.main, "tab-checks"));
   check(/Other sessions.*Wrong · C one, C two.*Part <img>.*Wrong · C one/.test(shown()), "checks under their part, older sessions apart, got " + shown());
