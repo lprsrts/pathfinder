@@ -764,7 +764,7 @@ impl Runtime {
             .get(part_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
-        let aim = self.aim_candidate(session, part_id);
+        let aim = self.aim_candidate(session, part_id, false);
         let mut flawed = aim.flawed;
         let (targets, misconception) = (aim.targets.clone(), aim.misconception.clone());
         let exam = session.exam;
@@ -1049,7 +1049,13 @@ pub(crate) struct CandidateAim {
 impl Runtime {
     /// Picks what the next candidate on `part_id` checks and flips the flaw
     /// coin; an open misconception makes it flawed on purpose (§5.3).
-    fn aim_candidate(&self, session: &Session, part_id: &str) -> CandidateAim {
+    ///
+    /// With `coin_decides`, the coin alone says flawed or correct, and the
+    /// flaw embodies the misconception only when it says flawed. The server
+    /// writes checks for a model that has seen the user's misconceptions
+    /// (A5): if one made the candidate flawed for certain, that model would
+    /// know the answer before the user gave it.
+    fn aim_candidate(&self, session: &Session, part_id: &str, coin_decides: bool) -> CandidateAim {
         let mut aim = CandidateAim {
             names: Vec::new(),
             belief: None,
@@ -1065,7 +1071,7 @@ impl Runtime {
                 .collect();
             // An exam question has no flaw to embody a belief, so it never
             // aims at (or closes) a misconception (A5 T1).
-            if let Some(m) = m.filter(|_| !session.exam) {
+            if let Some(m) = m.filter(|_| !session.exam && (aim.flawed || !coin_decides)) {
                 aim.flawed = true;
                 aim.belief = Some(m.statement);
                 aim.misconception = Some(m.id);
@@ -1106,13 +1112,14 @@ impl Runtime {
         ctx: crate::engine::RunContext,
         session: &Session,
         part_id: &str,
+        deadline: std::time::Instant,
     ) -> Result<(CandidateProposal, CandidateAim)> {
         let part = session
             .map
             .get(part_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
-        let aim = self.aim_candidate(session, part_id);
+        let aim = self.aim_candidate(session, part_id, true);
         let (system_prompt, prompt) = examiner_prompts(session, &part, &aim, false);
         let req = EngineRequest {
             tier: EngineTier::System2,
@@ -1125,7 +1132,7 @@ impl Runtime {
             models,
             ctx,
         };
-        let proposal: CandidateProposal = run_gated(
+        let proposal: CandidateProposal = run_gated_by(
             engine,
             self.store.as_ref(),
             &session.id,
@@ -1133,6 +1140,7 @@ impl Runtime {
             &req,
             Arc::new(|_| {}),
             check_candidate,
+            deadline,
         )
         .await?;
         Ok((proposal, aim))
@@ -1150,6 +1158,7 @@ impl Runtime {
         part_title: &str,
         secret: &Secret,
         judgment: &str,
+        deadline: std::time::Instant,
     ) -> Result<JudgmentVerdict> {
         let (system_prompt, prompt) = judge_prompts(
             session,
@@ -1170,7 +1179,7 @@ impl Runtime {
             models,
             ctx,
         };
-        run_gated(
+        run_gated_by(
             engine,
             self.store.as_ref(),
             &session.id,
@@ -1178,6 +1187,7 @@ impl Runtime {
             &req,
             Arc::new(|_| {}),
             check_verdict,
+            deadline,
         )
         .await
     }

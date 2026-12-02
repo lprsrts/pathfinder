@@ -249,6 +249,52 @@ where
         .map(|(value, _)| value)
 }
 
+/// What `run_gated_by` fails with when the time left can't fit another try.
+#[derive(Debug)]
+pub struct OutOfTime;
+
+impl std::fmt::Display for OutOfTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no time left for another try")
+    }
+}
+
+impl std::error::Error for OutOfTime {}
+
+/// Like `run_gated`, but a retry or repair starts only if what's left
+/// until `deadline` covers the slowest call so far: one that would be cut
+/// off halfway costs the account and can't be used. Fails with
+/// [`OutOfTime`] instead.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_gated_by<T, C>(
+    engine: &dyn Engine,
+    store: &Store,
+    session_id: &str,
+    kind: &str,
+    base_req: &EngineRequest,
+    sink: StreamSink,
+    check: C,
+    deadline: std::time::Instant,
+) -> Result<T>
+where
+    T: DeserializeOwned,
+    C: Fn(&T) -> Vec<Violation> + Sync,
+{
+    gated(
+        engine,
+        store,
+        session_id,
+        kind,
+        base_req,
+        sink,
+        check,
+        None,
+        Some(deadline),
+    )
+    .await
+    .map(|(value, _)| value)
+}
+
 /// Like `run_gated`, but streams the JSON string `field` (e.g. `"reply"`) to
 /// the user as it is generated. Returns the value and the text shown for the
 /// accepted attempt, so callers don't send it twice.
@@ -267,6 +313,36 @@ where
     T: DeserializeOwned,
     C: Fn(&T) -> Vec<Violation> + Sync,
 {
+    gated(
+        engine, store, session_id, kind, base_req, sink, check, field, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn gated<T, C>(
+    engine: &dyn Engine,
+    store: &Store,
+    session_id: &str,
+    kind: &str,
+    base_req: &EngineRequest,
+    sink: StreamSink,
+    check: C,
+    field: Option<&str>,
+    deadline: Option<std::time::Instant>,
+) -> Result<(T, String)>
+where
+    T: DeserializeOwned,
+    C: Fn(&T) -> Vec<Violation> + Sync,
+{
+    // The slowest call so far, as the guess for how long the next one takes.
+    let mut slowest = std::time::Duration::ZERO;
+    let fits = |slowest: std::time::Duration| match deadline {
+        Some(d) if slowest > d.saturating_duration_since(std::time::Instant::now()) => {
+            Err(anyhow::Error::new(OutOfTime))
+        }
+        _ => Ok(()),
+    };
     let mut req = base_req.clone();
     req.stream_text = field.is_some();
     // What the user has seen so far from earlier attempts of this call.
@@ -343,7 +419,11 @@ where
                 .map(|_| ())
                 .map_err(|v| format_violations(&v))
         };
-        let raw = engine.run_checked(&req, attempt_sink, &final_check).await?;
+        fits(slowest)?;
+        let started = std::time::Instant::now();
+        let raw = engine.run_checked(&req, attempt_sink, &final_check).await;
+        slowest = slowest.max(started.elapsed());
+        let raw = raw?;
         remember(&mut seen, &shown);
         let mut outcome = evaluate_proposal::<T, _>(&raw, &check);
 
@@ -372,7 +452,11 @@ where
             );
             let (repair_sink, repair_shown) = field_sink(&seen);
             let repair_sink = paragraphs(repair_sink);
-            let repaired = engine.run_text(&repair, repair_sink).await?;
+            fits(slowest)?;
+            let started = std::time::Instant::now();
+            let repaired = engine.run_text(&repair, repair_sink).await;
+            slowest = slowest.max(started.elapsed());
+            let repaired = repaired?;
             remember(&mut seen, &repair_shown);
             shown = repair_shown;
             outcome = evaluate_proposal::<T, _>(&repaired, &check);

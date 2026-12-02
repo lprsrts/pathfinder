@@ -13,7 +13,7 @@ use crate::domain::{
 };
 use crate::engine::{
     Engine, EngineRequest, EngineTier, StreamEvent, StreamSink, TierModels, ToolAccess, run_gated,
-    run_gated_streamed,
+    run_gated_by, run_gated_streamed,
 };
 use crate::i18n;
 use crate::secrets::Secret;
