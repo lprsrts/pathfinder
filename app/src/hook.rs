@@ -2506,6 +2506,15 @@ mod tests {
     fn recording_a_hook_decision_is_quick() {
         let fx = TestFixture::new();
         fx.activate_session("s1", None);
+        // A real store is in WAL mode (Store::migrate sets it and it stays
+        // with the file) and held open by the server, so a hook's write only
+        // appends to the WAL. Without both, every write here creates and
+        // removes journal files, which is slow on Windows runners.
+        let server = Connection::open(&fx.db_path).unwrap();
+        let mode: String = server
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
         let decided = Decided {
             event: HookKind::PostTool,
             decision: HookVerdict::Allow,
