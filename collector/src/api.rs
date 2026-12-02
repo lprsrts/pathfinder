@@ -235,7 +235,7 @@ async fn cache_headers(req: Request, next: Next) -> Response {
 
 /// Counts downloads of the installer and releases by app version (from the
 /// user agent), so adoption shows without any install id. A page on this site
-/// reading latest.json isn't a download, and counting it would blur the
+/// reading latest.json (none does today) isn't a download, and counting it would blur the
 /// installers' fetches, so the browser's own same-origin fetches aren't
 /// counted. curl and PowerShell never send `Sec-Fetch-Site`.
 async fn count_fetches(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
@@ -897,7 +897,8 @@ async fn join_page(
          <tr><td>Your session histories (content)</td><td>{histories}</td></tr></table>\
          <p class=\"meta\">You chose these in Pathfinder, and can change them there any time \
          (<code>pathfinder data</code>). Linking also turns on the shared gate: if you have no decision key of your own, \
-         the terminal app’s gate check goes through my server to TypeSafe. My server passes it on \
+         Pathfinder’s gate check, in the terminal app or your harness, goes through my server \
+         to TypeSafe. My server passes it on \
          without storing or logging it. \
          <a href=\"/privacy/\">Privacy notice</a></p>\
          <form method=\"post\" action=\"/join\"><input type=\"hidden\" name=\"code\" value=\"{code}\">\

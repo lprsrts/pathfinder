@@ -112,6 +112,26 @@ fn the_install_commands_wrap_instead_of_scrolling() {
 }
 
 #[test]
+fn the_home_page_says_where_checks_run_and_who_sends_data() {
+    let html = fs::read_to_string(root().join("public/index.html")).unwrap();
+    // Claude Desktop is refused checks (no subagents to keep the answer key
+    // apart), so the page mustn't let people expect them there.
+    assert!(html.contains("checks of understanding don’t run there"));
+    // The shared gate and sharing apply to the plugin in a harness too, not
+    // only to the terminal app.
+    let start = html.find("<h2>Your data</h2>").expect("data section");
+    let section = &html[start..];
+    let section = &section[..section.find("<p class=\"meta\">Built").unwrap()];
+    let gate = section
+        .split("<p>")
+        .find(|p| p.contains("shared gate"))
+        .expect("a paragraph on the shared gate");
+    for who in ["terminal app", "harness"] {
+        assert!(gate.contains(who), "{who}: {gate}");
+    }
+}
+
+#[test]
 fn every_anchor_on_the_home_page_has_its_target() {
     let html = fs::read_to_string(root().join("public/index.html")).unwrap();
     // Links people already have may point at these.
