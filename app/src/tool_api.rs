@@ -143,11 +143,12 @@ pub(crate) enum Effect {
     Replaces,
 }
 
-/// Whether a tool reaches past the workspace and Pathfinder's record.
+/// Whether a tool sends anything past the workspace and Pathfinder's record
+/// (the web, a model provider).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Reach {
     Local,
-    Web,
+    Outside,
 }
 
 /// A tool's MCP annotations (`ToolAnnotations`, MCP 2025-06-18).
@@ -157,7 +158,7 @@ pub(crate) fn annotations(title: &str, effect: Effect, reach: Reach) -> Value {
         "readOnlyHint": effect == Effect::Reads,
         "destructiveHint": effect == Effect::Replaces,
         "idempotentHint": effect == Effect::Reads,
-        "openWorldHint": reach == Reach::Web,
+        "openWorldHint": reach == Reach::Outside,
     })
 }
 
@@ -241,7 +242,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "pathfinder_source",
             // Records what was read and searched; `web` searches the web.
-            "annotations": annotations("Find and open sources", Effect::Writes, Reach::Web),
+            "annotations": annotations("Find and open sources", Effect::Writes, Reach::Outside),
             "description": "find: search workspace files and PDFs. open: files, line ranges or PDF pages. verify: check quotes word for word. web: search papers and the web. Returns: verbatim text with locations.",
             "inputSchema": {
                 "type": "object",
@@ -344,9 +345,8 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_gate_check",
-            // The draft may go to the configured decision model: a fixed
-            // service, not the open web.
-            "annotations": annotations("Check a draft reply", Effect::Reads, Reach::Local),
+            // The draft goes to the decision model.
+            "annotations": annotations("Check a draft reply", Effect::Reads, Reach::Outside),
             "description": "While a check is waiting, test a draft reply for hints at the answer before sending it. Returns: allowed, or the fixed reply to send instead.",
             "inputSchema": {
                 "type": "object",
@@ -401,7 +401,10 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
         "pathfinder_source" => source_tool(ctx, args).await,
         "pathfinder_report" => match action(&args, "view")?.as_str() {
             "why" => why(ctx, args),
-            // Read-only, as its annotations say: no `export`.
+            // Read-only, as its annotations say.
+            "coverage" if args.get("export").is_some_and(|e| e != false) => {
+                bail!("the report tool doesn't export; run `pathfinder coverage --export`")
+            }
             "coverage" => coverage_value(&ctx.store, &ctx.resolve_workspace(&args), false),
             other => bail!("unknown view `{other}`; use why or coverage"),
         },
@@ -3356,7 +3359,10 @@ mod tests {
             with("destructiveHint"),
             ["pathfinder_session", "pathfinder_map"]
         );
-        assert_eq!(with("openWorldHint"), ["pathfinder_source"]);
+        assert_eq!(
+            with("openWorldHint"),
+            ["pathfinder_source", "pathfinder_gate_check"]
+        );
     }
 
     /// The listed report tool is read-only, so it doesn't take the old
@@ -3372,13 +3378,19 @@ mod tests {
         let ctx = test_ctx(&dir);
         let exported = dir.join(".pathfinder").join("coverage.json");
 
-        let out = call_tool(
+        let refused = call_tool(
             &ctx,
             "pathfinder_report",
             json!({"view": "coverage", "export": true}),
         )
         .await
-        .unwrap();
+        .unwrap_err();
+        assert!(refused.to_string().contains("coverage --export"));
+        assert!(!exported.exists());
+
+        let out = call_tool(&ctx, "pathfinder_report", json!({"view": "coverage"}))
+            .await
+            .unwrap();
         assert_eq!(out["is_git_repo"], true, "{out}");
         assert!(out["exported"].is_null());
         assert!(!exported.exists());
