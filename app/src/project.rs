@@ -1096,7 +1096,10 @@ mod tests {
         let b = dir.join("b");
         fs::create_dir_all(&b).unwrap();
         let gone = s(&dir.join("gone"));
-        let workspaces = [s(&a), s(&b), gone.clone(), "/w-legacy".to_string()];
+        // A folder at the filesystem root, in the platform's own form
+        // (`/w-legacy`, or `D:\w-legacy` on Windows).
+        let legacy = s(&std::path::absolute("/w-legacy").unwrap());
+        let workspaces = [s(&a), s(&b), gone.clone(), legacy];
         let db = dir.join("harness.sqlite");
         let conn = legacy_db(&db);
         // Interleaved evidence on shared and local concepts: passes, fails,

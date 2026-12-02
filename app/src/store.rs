@@ -1784,9 +1784,11 @@ mod understanding_tests {
 
         let global_events = store.events_for_concepts(&["maxwell".into()]).unwrap();
         assert_eq!(global_events.len(), 2);
-        assert_eq!(global_events[0].workspace, "/w1");
+        // Events come back under their folder's key (`D:\w1` on Windows).
+        let key = |w: &str| crate::project::key_for(std::path::Path::new(w));
+        assert_eq!(global_events[0].workspace, key("/w1"));
         assert_eq!(global_events[0].kind, EventKind::Pass);
-        assert_eq!(global_events[1].workspace, "/w2");
+        assert_eq!(global_events[1].workspace, key("/w2"));
         assert_eq!(global_events[1].kind, EventKind::Revisit);
 
         let w2_events = store.events("/w2", &["maxwell".into()]).unwrap();
@@ -1961,7 +1963,10 @@ mod understanding_tests {
         // Global event queries cleanly separate `/w1`'s `kernel` from `/w2`'s `kernel-3`.
         let os_events = store.events_for_concepts(&["kernel".into()]).unwrap();
         assert_eq!(os_events.len(), 1);
-        assert_eq!(os_events[0].workspace, "/w1");
+        assert_eq!(
+            os_events[0].workspace,
+            crate::project::key_for(std::path::Path::new("/w1"))
+        );
         assert_eq!(os_events[0].concept, "kernel");
 
         let lin_events = store.events_for_concepts(&["kernel-3".into()]).unwrap();
