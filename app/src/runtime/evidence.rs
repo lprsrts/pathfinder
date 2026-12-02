@@ -1112,7 +1112,6 @@ impl Runtime {
         ctx: crate::engine::RunContext,
         session: &Session,
         part_id: &str,
-        deadline: std::time::Instant,
     ) -> Result<(CandidateProposal, CandidateAim)> {
         let part = session
             .map
@@ -1132,7 +1131,7 @@ impl Runtime {
             models,
             ctx,
         };
-        let proposal: CandidateProposal = run_gated_by(
+        let proposal: CandidateProposal = run_gated(
             engine,
             self.store.as_ref(),
             &session.id,
@@ -1140,7 +1139,6 @@ impl Runtime {
             &req,
             Arc::new(|_| {}),
             check_candidate,
-            deadline,
         )
         .await?;
         Ok((proposal, aim))
@@ -1158,7 +1156,6 @@ impl Runtime {
         part_title: &str,
         secret: &Secret,
         judgment: &str,
-        deadline: std::time::Instant,
     ) -> Result<JudgmentVerdict> {
         let (system_prompt, prompt) = judge_prompts(
             session,
@@ -1179,7 +1176,7 @@ impl Runtime {
             models,
             ctx,
         };
-        run_gated_by(
+        run_gated(
             engine,
             self.store.as_ref(),
             &session.id,
@@ -1187,7 +1184,6 @@ impl Runtime {
             &req,
             Arc::new(|_| {}),
             check_verdict,
-            deadline,
         )
         .await
     }

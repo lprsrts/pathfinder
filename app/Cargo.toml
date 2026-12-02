@@ -51,3 +51,7 @@ clipboard-win = "5.4.3"
 junction = "1"
 # Stopping an agent command terminates its Job Object (the whole tree).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
+
+[dev-dependencies]
+# Tests that wait on timeouts run on a paused clock.
+tokio = { version = "1", features = ["test-util"] }

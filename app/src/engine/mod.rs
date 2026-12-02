@@ -68,14 +68,14 @@ pub struct RunContext {
     /// When the caller stops waiting (server checks only). The engine
     /// starts no fix round or backoff wait that can't finish before it and
     /// fails with [`OutOfTime`] instead. None: no limit, as everywhere else.
-    pub deadline: Option<std::time::Instant>,
+    pub deadline: Option<tokio::time::Instant>,
 }
 
 impl RunContext {
     /// Fails with [`OutOfTime`] if `needed` doesn't fit before the deadline.
     pub fn fits(&self, needed: std::time::Duration) -> Result<()> {
         match self.deadline {
-            Some(d) if needed >= d.saturating_duration_since(std::time::Instant::now()) => {
+            Some(d) if needed >= d.saturating_duration_since(tokio::time::Instant::now()) => {
                 Err(anyhow::Error::new(OutOfTime))
             }
             _ => Ok(()),
@@ -266,8 +266,8 @@ where
         .map(|(value, _)| value)
 }
 
-/// What `run_gated_by` and an engine with a [`RunContext::deadline`] fail
-/// with when the time left can't fit another try or wait.
+/// What `run_gated` and an engine fail with when the time left before
+/// the [`RunContext::deadline`] can't fit another try or wait.
 #[derive(Debug)]
 pub struct OutOfTime;
 
@@ -278,40 +278,6 @@ impl std::fmt::Display for OutOfTime {
 }
 
 impl std::error::Error for OutOfTime {}
-
-/// Like `run_gated`, but a retry or repair starts only if what's left
-/// until `deadline` covers the slowest call so far: one that would be cut
-/// off halfway costs the account and can't be used. Fails with
-/// [`OutOfTime`] instead.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_gated_by<T, C>(
-    engine: &dyn Engine,
-    store: &Store,
-    session_id: &str,
-    kind: &str,
-    base_req: &EngineRequest,
-    sink: StreamSink,
-    check: C,
-    deadline: std::time::Instant,
-) -> Result<T>
-where
-    T: DeserializeOwned,
-    C: Fn(&T) -> Vec<Violation> + Sync,
-{
-    gated(
-        engine,
-        store,
-        session_id,
-        kind,
-        base_req,
-        sink,
-        check,
-        None,
-        Some(deadline),
-    )
-    .await
-    .map(|(value, _)| value)
-}
 
 /// Like `run_gated`, but streams the JSON string `field` (e.g. `"reply"`) to
 /// the user as it is generated. Returns the value and the text shown for the
@@ -332,7 +298,7 @@ where
     C: Fn(&T) -> Vec<Violation> + Sync,
 {
     gated(
-        engine, store, session_id, kind, base_req, sink, check, field, None,
+        engine, store, session_id, kind, base_req, sink, check, field,
     )
     .await
 }
@@ -347,7 +313,6 @@ async fn gated<T, C>(
     sink: StreamSink,
     check: C,
     field: Option<&str>,
-    deadline: Option<std::time::Instant>,
 ) -> Result<(T, String)>
 where
     T: DeserializeOwned,
@@ -355,12 +320,6 @@ where
 {
     // The slowest call so far, as the guess for how long the next one takes.
     let mut slowest = std::time::Duration::ZERO;
-    let fits = |slowest: std::time::Duration| match deadline {
-        Some(d) if slowest > d.saturating_duration_since(std::time::Instant::now()) => {
-            Err(anyhow::Error::new(OutOfTime))
-        }
-        _ => Ok(()),
-    };
     let mut req = base_req.clone();
     req.stream_text = field.is_some();
     // What the user has seen so far from earlier attempts of this call.
@@ -437,8 +396,8 @@ where
                 .map(|_| ())
                 .map_err(|v| format_violations(&v))
         };
-        fits(slowest)?;
-        let started = std::time::Instant::now();
+        base_req.ctx.fits(slowest)?;
+        let started = tokio::time::Instant::now();
         let raw = engine.run_checked(&req, attempt_sink, &final_check).await;
         slowest = slowest.max(started.elapsed());
         let raw = raw?;
@@ -470,8 +429,8 @@ where
             );
             let (repair_sink, repair_shown) = field_sink(&seen);
             let repair_sink = paragraphs(repair_sink);
-            fits(slowest)?;
-            let started = std::time::Instant::now();
+            base_req.ctx.fits(slowest)?;
+            let started = tokio::time::Instant::now();
             let repaired = engine.run_text(&repair, repair_sink).await;
             slowest = slowest.max(started.elapsed());
             let repaired = repaired?;

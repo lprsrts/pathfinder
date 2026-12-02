@@ -478,9 +478,10 @@ impl ApiEngine {
                 }
                 // A fix isn't streamed: the user already saw the answer, and
                 // the gate shows the corrected one if it differs.
-                let started = std::time::Instant::now();
+                let started = tokio::time::Instant::now();
                 let parts =
-                    complete_with_retry(llm.as_ref(), &request, req, &sink, fixes == 0).await?;
+                    complete_with_retry(llm.as_ref(), &request, req, &sink, fixes == 0, slowest)
+                        .await?;
                 slowest = slowest.max(started.elapsed());
                 request.messages.push(Message::Assistant(parts.clone()));
 
@@ -498,6 +499,8 @@ impl ApiEngine {
                         if nudged || step >= steps {
                             bail!("the model returned no answer");
                         }
+                        // Like a fix: no round the caller would cut off.
+                        req.ctx.fits(slowest)?;
                         nudged = true;
                         request.allow_tools = false;
                         request.messages.push(Message::User(
@@ -988,13 +991,22 @@ async fn run_local(
     })
 }
 
+/// The least a retry is expected to take when no call of the run has
+/// answered yet (a failed call says little about a good one's length). A
+/// model rarely answers a check in less, so a retry with less time left
+/// than this would almost surely be cut off.
+const MIN_CALL: Duration = Duration::from_secs(5);
+
 /// One model call, retried on transient errors while nothing has streamed.
+/// `slowest`: the slowest call of this run so far (zero before the first
+/// answer), the guess for how long the retry after a wait takes.
 async fn complete_with_retry(
     llm: &dyn Llm,
     request: &LlmRequest,
     req: &EngineRequest,
     sink: &StreamSink,
     stream: bool,
+    slowest: Duration,
 ) -> Result<Vec<Part>> {
     let mut attempt = 0;
     loop {
@@ -1029,8 +1041,10 @@ async fn complete_with_retry(
                     .retry_after()
                     .unwrap_or(base + Duration::from_millis(jitter))
                     .min(Duration::from_secs(60));
-                // No wait that outlasts the caller's deadline.
-                req.ctx.fits(wait)?;
+                // No wait whose retry the caller's deadline would cut off:
+                // it costs the account and can't be used.
+                let next = if slowest.is_zero() { MIN_CALL } else { slowest };
+                req.ctx.fits(wait + next)?;
                 tracing::warn!("{err}; retrying in {}s", wait.as_secs());
                 crate::telemetry::count_retry();
                 sink(StreamEvent::Thought(format!(
@@ -1745,7 +1759,12 @@ mod tests {
         err.chain().any(|c| c.is::<crate::engine::OutOfTime>())
     }
 
-    #[tokio::test]
+    /// When the caller stops waiting: `secs` from now on the paused clock.
+    fn deadline_in(secs: u64) -> Option<tokio::time::Instant> {
+        Some(tokio::time::Instant::now() + Duration::from_secs(secs))
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn no_fix_round_starts_that_the_deadline_would_cut_off() {
         let ws = workspace();
         let answers = || {
@@ -1754,22 +1773,22 @@ mod tests {
                 Ok(vec![Part::Text(r#"{"reply":"demo"}"#.into())]),
             ]
         };
-        // A 300 ms answer that fails the check with 200 ms left: no fix.
-        let (engine, llm) = scripted_slow(answers(), Duration::from_millis(300));
+        // A 30 s answer that fails the check with 20 s left: no fix.
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(30));
         let mut req = request(ws.clone(), ToolAccess::None);
-        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_millis(500));
-        let started = std::time::Instant::now();
+        req.ctx.deadline = deadline_in(50);
+        let started = tokio::time::Instant::now();
         let err = engine
             .run_checked(&req, recorder().0, &json_check)
             .await
             .unwrap_err();
         assert!(out_of_time(&err), "{err:#}");
         assert_eq!(llm.seen.lock().unwrap().len(), 1);
-        assert!(started.elapsed() < Duration::from_millis(450));
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
 
         // With time to spare the fix runs as before.
-        let (engine, llm) = scripted_slow(answers(), Duration::from_millis(300));
-        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_secs(10));
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(30));
+        req.ctx.deadline = deadline_in(100);
         let out = engine
             .run_checked(&req, recorder().0, &json_check)
             .await
@@ -1779,34 +1798,95 @@ mod tests {
         fs::remove_dir_all(ws).unwrap();
     }
 
-    #[tokio::test]
-    async fn no_backoff_wait_outlasts_the_deadline() {
+    #[tokio::test(start_paused = true)]
+    async fn no_nudge_round_starts_that_the_deadline_would_cut_off() {
         let ws = workspace();
-        let answers = |wait: Duration| {
+        let answers = || {
             vec![
-                Err(LlmError::RateLimited {
-                    retry_after: Some(wait),
-                    message: "slow down".into(),
-                }),
+                Ok(vec![Part::Text(String::new())]),
                 Ok(vec![Part::Text("ok".into())]),
             ]
         };
-        // Told to wait 30 s with 2 s left: fail now instead of sleeping.
-        let (engine, llm) = scripted(answers(Duration::from_secs(30)));
+        // A 30 s empty answer with 20 s left: no nudge.
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(30));
         let mut req = request(ws.clone(), ToolAccess::None);
-        req.ctx.deadline = Some(std::time::Instant::now() + Duration::from_secs(2));
-        let err = tokio::time::timeout(Duration::from_secs(1), engine.run_text(&req, recorder().0))
-            .await
-            .expect("slept past the deadline")
-            .unwrap_err();
+        req.ctx.deadline = deadline_in(50);
+        let err = engine.run_text(&req, recorder().0).await.unwrap_err();
         assert!(out_of_time(&err), "{err:#}");
         assert_eq!(llm.seen.lock().unwrap().len(), 1);
 
-        // A wait that fits still retries.
-        let (engine, llm) = scripted(answers(Duration::from_millis(50)));
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(30));
+        req.ctx.deadline = deadline_in(100);
+        assert_eq!(engine.run_text(&req, recorder().0).await.unwrap(), "ok");
+        assert_eq!(llm.seen.lock().unwrap().len(), 2);
+        fs::remove_dir_all(ws).unwrap();
+    }
+
+    fn rate_limited(wait: Duration) -> Result<Vec<Part>, LlmError> {
+        Err(LlmError::RateLimited {
+            retry_after: Some(wait),
+            message: "slow down".into(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_backoff_wait_outlasts_the_deadline() {
+        let ws = workspace();
+        let answers = |wait: Duration| vec![rate_limited(wait), Ok(vec![Part::Text("ok".into())])];
+        // Told to wait 30 s with 20 s left: fail now instead of sleeping.
+        let (engine, llm) = scripted(answers(Duration::from_secs(30)));
+        let mut req = request(ws.clone(), ToolAccess::None);
+        req.ctx.deadline = deadline_in(20);
+        let started = tokio::time::Instant::now();
+        let err = engine.run_text(&req, recorder().0).await.unwrap_err();
+        assert!(out_of_time(&err), "{err:#}");
+        assert_eq!(llm.seen.lock().unwrap().len(), 1);
+        assert_eq!(started.elapsed(), Duration::ZERO, "it slept");
+
+        // A wait that leaves room for the retry still retries.
+        let (engine, llm) = scripted(answers(Duration::from_secs(2)));
         let out = engine.run_text(&req, recorder().0).await.unwrap();
         assert_eq!(out, "ok");
         assert_eq!(llm.seen.lock().unwrap().len(), 2);
+        fs::remove_dir_all(ws).unwrap();
+    }
+
+    /// The wait fits, but the call after it wouldn't: no wait either.
+    #[tokio::test(start_paused = true)]
+    async fn no_backoff_wait_whose_retry_the_deadline_would_cut_off() {
+        let ws = workspace();
+        // Before any answer, a retry is taken to need at least MIN_CALL:
+        // a 1 s wait with 4 s left doesn't leave room for one.
+        let (engine, llm) = scripted(vec![
+            rate_limited(Duration::from_secs(1)),
+            Ok(vec![Part::Text("ok".into())]),
+        ]);
+        let mut req = request(ws.clone(), ToolAccess::None);
+        req.ctx.deadline = deadline_in(4);
+        let err = engine.run_text(&req, recorder().0).await.unwrap_err();
+        assert!(out_of_time(&err), "{err:#}");
+        assert_eq!(llm.seen.lock().unwrap().len(), 1);
+
+        // After a 20 s answer, a 1 s wait with 10 s left doesn't either.
+        let answers = || {
+            vec![
+                Ok(vec![call("1", "read", json!({"path": "Cargo.toml"}))]),
+                rate_limited(Duration::from_secs(1)),
+                Ok(vec![Part::Text("ok".into())]),
+            ]
+        };
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(20));
+        let mut req = request(ws.clone(), ToolAccess::ReadOnly);
+        req.ctx.deadline = deadline_in(50);
+        let err = engine.run_text(&req, recorder().0).await.unwrap_err();
+        assert!(out_of_time(&err), "{err:#}");
+        assert_eq!(llm.seen.lock().unwrap().len(), 2);
+
+        // With room for the wait and the call, it retries.
+        let (engine, llm) = scripted_slow(answers(), Duration::from_secs(20));
+        req.ctx.deadline = deadline_in(100);
+        assert_eq!(engine.run_text(&req, recorder().0).await.unwrap(), "ok");
+        assert_eq!(llm.seen.lock().unwrap().len(), 3);
         fs::remove_dir_all(ws).unwrap();
     }
 }

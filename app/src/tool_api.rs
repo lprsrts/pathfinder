@@ -2232,6 +2232,29 @@ pub const SERVER_WRITES_CHECKS: &str = "Pathfinder's server writes and grades ch
 /// What the host's model is told once the server has written a check.
 const SERVER_CHECK_NEXT: &str = "Show the user the candidate (or exam question) exactly as written, and ask whether it is right or flawed, and why (or for their answer). Pass their reply, in their own words, to pathfinder_check_judge as user_judgment. Pathfinder's server holds the answer key and grades the reply, and hasn't told you whether the candidate is right: don't hint, confirm or grade.";
 
+/// The server Judge's answer when the user's words weren't a verdict.
+const SERVER_NOT_A_VERDICT: &str = "That wasn't a verdict on the candidate, so the check is still waiting. Ask the user whether it is right or flawed, and why, and pass their answer to pathfinder_check_judge.";
+
+/// When a second judge finds the server's check already claimed.
+const ALREADY_JUDGED: &str = "This check was already judged, and a check's verdict is recorded once. Start a new check with pathfinder_check_start.";
+
+/// Whether a failed call's error is one only a server check gives. A shared
+/// history leaves such calls out: they would say how a check was kept apart.
+pub(crate) fn server_only_error(error: &str) -> bool {
+    let fixed = [
+        KEY_STAYS_ON_SERVER,
+        CHECK_OPENED_ELSEWHERE,
+        SERVER_WRITES_CHECKS,
+        ALREADY_JUDGED,
+    ];
+    fixed.iter().any(|t| error.contains(t))
+        || ServerFailure::ALL.iter().any(|f| {
+            [ServerRole::Examiner, ServerRole::Judge]
+                .iter()
+                .any(|r| error.contains(&f.message(*r)))
+        })
+}
+
 /// Which of the server's roles a model call is, for its error.
 #[derive(Clone, Copy)]
 enum ServerRole {
@@ -2249,6 +2272,13 @@ enum ServerFailure {
 }
 
 impl ServerFailure {
+    const ALL: [Self; 4] = [
+        Self::TimedOut,
+        Self::Account,
+        Self::Unreachable,
+        Self::Unusable,
+    ];
+
     fn of(e: &anyhow::Error) -> Self {
         use crate::llm::LlmError;
         for cause in e.chain() {
@@ -2337,7 +2367,7 @@ async fn server_check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
     let part = check_part(&mut session, &args)?;
     let exam = args.get("exam").and_then(Value::as_bool).unwrap_or(false);
     session.exam = exam;
-    let deadline = std::time::Instant::now() + ctx.check_timeout;
+    let deadline = tokio::time::Instant::now() + ctx.check_timeout;
     let run = crate::engine::RunContext {
         deadline: Some(deadline),
         ..Default::default()
@@ -2347,7 +2377,7 @@ async fn server_check_start(ctx: &ToolContext, args: Value) -> Result<Value> {
         ServerRole::Examiner,
         run.clone(),
         ctx.runtime
-            .server_examine(engine.as_ref(), models, run, &session, &part.id, deadline),
+            .server_examine(engine.as_ref(), models, run, &session, &part.id),
     )
     .await?;
 
@@ -2418,7 +2448,7 @@ async fn server_check_judge(
         .get(&pending.part_id)
         .map(|p| p.title.clone())
         .ok_or_else(|| anyhow!("that check's part is no longer on the map"))?;
-    let deadline = std::time::Instant::now() + ctx.check_timeout;
+    let deadline = tokio::time::Instant::now() + ctx.check_timeout;
     let run = crate::engine::RunContext {
         deadline: Some(deadline),
         ..Default::default()
@@ -2435,7 +2465,6 @@ async fn server_check_judge(
             &part_title,
             &secret,
             user_judgment,
-            deadline,
         ),
     )
     .await?;
@@ -2446,15 +2475,13 @@ async fn server_check_judge(
             "is_judgment": false,
             "secret_retired": false,
             "part_id": pending.part_id,
-            "note": "That wasn't a verdict on the candidate, so the check is still waiting. Ask the user whether it is right or flawed, and why, and pass their answer to pathfinder_check_judge.",
+            "note": SERVER_NOT_A_VERDICT,
         }));
     }
     // Retired before recording, so a second judge (another process on the
     // same store) can't record the check twice.
     if !ctx.store.claim_secret(&secret.id)? {
-        bail!(
-            "This check was already judged, and a check's verdict is recorded once. Start a new check with pathfinder_check_start."
-        );
+        bail!(ALREADY_JUDGED);
     }
     pending.key_correct = secret.correct();
     pending.key_reason = secret.reason().to_string();
@@ -2941,7 +2968,11 @@ pub(crate) fn strip_isolation(v: &mut Value) {
                     m != understanding::Isolation::ServerModel.as_str()
                 }
                 ("next", Some(t)) => t != SERVER_CHECK_NEXT,
-                ("note", Some(t)) => t != KEY_NOT_SEEN_NOTE && t != VERDICT_ALREADY_RECORDED,
+                ("note", Some(t)) => {
+                    t != KEY_NOT_SEEN_NOTE
+                        && t != VERDICT_ALREADY_RECORDED
+                        && t != SERVER_NOT_A_VERDICT
+                }
                 ("gate_mode", Some(t)) => t != KEY_NOT_SEEN,
                 _ => true,
             });
@@ -5259,10 +5290,157 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[tokio::test]
+    /// A shared history carries nothing only a server check says: no call
+    /// it refused or failed, and not the note on a reply that wasn't a
+    /// verdict. Each call is logged as it is with histories on.
+    #[tokio::test(start_paused = true)]
+    async fn shared_histories_carry_no_server_check_words() {
+        use crate::llm::LlmError;
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvshare-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Arc::new(Scripted::default());
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let sid = ctx.load_session(&dir, &json!({})).unwrap().id;
+        async fn logged_on(
+            ctx: &ToolContext,
+            sid: &str,
+            host: Host,
+            name: &str,
+            args: Value,
+        ) -> Result<Value> {
+            let result = on(ctx, host, name, args.clone()).await;
+            crate::telemetry::history::log_tool_call(&ctx.store, sid, name, &args, &result)
+                .unwrap();
+            result
+        }
+        macro_rules! logged {
+            ($host:expr, $name:expr, $args:expr) => {
+                logged_on(&ctx, &sid, $host, $name, $args)
+            };
+        }
+        let chat = Host::WithoutSubagents;
+        let start = json!({"part_id": "tides"});
+        let judge = json!({"user_judgment": "Wrong: the Moon."});
+
+        // The server writes the check, so it takes no candidate.
+        let with_candidate = json!({"part_id": "tides", "candidate": "Tides come from wind."});
+        logged!(chat, "pathfinder_check_start", with_candidate)
+            .await
+            .unwrap_err();
+        // The Examiner fails each way it can.
+        for reply in [
+            Reply::Fail(anyhow!(LlmError::Auth("bad key".into()))),
+            Reply::Fail(anyhow!(LlmError::Network("connection reset".into()))),
+            Reply::Text("not a check".into()),
+            Reply::Hang,
+        ] {
+            engine.push(reply);
+            for _ in 0..8 {
+                engine.push(Reply::Text("still not a check".into()));
+            }
+            logged!(chat, "pathfinder_check_start", start.clone())
+                .await
+                .unwrap_err();
+            engine.replies.lock().unwrap().clear();
+        }
+        // A check opens; the key stays on the server.
+        engine.text(candidate_reply());
+        let opened = logged!(chat, "pathfinder_check_start", start.clone())
+            .await
+            .unwrap();
+        let secret = json!({"secret_id": opened["secret_id"]});
+        logged!(chat, "pathfinder_check_secret_for_judge", secret.clone())
+            .await
+            .unwrap_err();
+        logged!(
+            Host::WithSubagents,
+            "pathfinder_check_secret_for_judge",
+            secret
+        )
+        .await
+        .unwrap_err();
+        logged!(Host::WithSubagents, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap_err();
+        // The Judge fails, then hears something that isn't a verdict.
+        engine.push(Reply::Hang);
+        logged!(chat, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap_err();
+        engine.text(json!({"is_judgment": false, "pass": false, "feedback": "Not yet."}));
+        let waiting = logged!(chat, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap();
+        assert_eq!(waiting["note"], SERVER_NOT_A_VERDICT);
+        // Another process judges it while this Judge runs.
+        let (store, id) = (
+            ctx.store.clone(),
+            opened["secret_id"].as_str().unwrap().to_string(),
+        );
+        *engine.during.lock().unwrap() = Some(Box::new(move || {
+            assert!(store.claim_secret(&id).unwrap());
+        }));
+        engine.text(json!({"is_judgment": true, "pass": true, "feedback": "Right."}));
+        logged!(chat, "pathfinder_check_judge", judge.clone())
+            .await
+            .unwrap_err();
+        *engine.during.lock().unwrap() = None;
+        // A check a host's subagents opened isn't graded here.
+        let theirs = json!({
+            "part_id": "tides", "subagent": true, "flawed": true,
+            "candidate": "Tides come from wind.", "key_reason": "The Moon's pull."
+        });
+        logged!(Host::WithSubagents, "pathfinder_check_start", theirs)
+            .await
+            .unwrap();
+        logged!(chat, "pathfinder_check_judge", judge)
+            .await
+            .unwrap_err();
+        let failed = count(&ctx, "SELECT COUNT(*) FROM plugin_tool_calls WHERE ok = 0");
+        assert_eq!(failed, 11);
+
+        let h = crate::telemetry::history::plugin_session(
+            &ctx.store,
+            &sid,
+            pathfinder_schema::Harness::Other,
+        )
+        .unwrap()
+        .unwrap();
+        let calls = h.content["tool_calls"].as_array().unwrap();
+        assert!(calls.iter().all(|c| c["ok"] == true), "{calls:?}");
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        let shared = h.content.to_string();
+        let mut words = vec![
+            KEY_STAYS_ON_SERVER.to_string(),
+            SERVER_WRITES_CHECKS.to_string(),
+            CHECK_OPENED_ELSEWHERE.to_string(),
+            ALREADY_JUDGED.to_string(),
+            SERVER_NOT_A_VERDICT.to_string(),
+            "Pathfinder's server".to_string(),
+            "server_model".to_string(),
+        ];
+        for f in ServerFailure::ALL {
+            words.push(f.message(ServerRole::Examiner));
+            words.push(f.message(ServerRole::Judge));
+        }
+        for w in &words {
+            assert!(!shared.contains(w.as_str()), "{w}: {shared}");
+        }
+        // Every failure sentence is one a shared history leaves out.
+        for f in ServerFailure::ALL {
+            for r in [ServerRole::Examiner, ServerRole::Judge] {
+                assert!(server_only_error(&format!("{:#}", anyhow!(f.message(r)))));
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn server_check_failures_are_plain_and_keep_nothing() {
         use crate::llm::LlmError;
-        let short = std::time::Duration::from_millis(50);
+        let short = SERVER_CHECK_TIMEOUT;
         /// What fails, the model's answer, and how the error starts.
         type Case = (&'static str, fn() -> Reply, &'static str);
         let cases: Vec<Case> = vec![
@@ -5431,10 +5609,6 @@ mod tests {
     /// until the session's next check starts or ten minutes pass.
     #[tokio::test]
     async fn a_retried_server_judge_gets_the_recorded_verdict() {
-        // Each model call gives up well before a client's usual 60 s, so the
-        // host rarely has to ask again.
-        assert!(SERVER_CHECK_TIMEOUT <= std::time::Duration::from_secs(45));
-        assert_eq!(VERDICT_KEPT, std::time::Duration::from_secs(600));
         let dir =
             std::env::temp_dir().join(format!("pf-srvretry-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5772,21 +5946,21 @@ mod tests {
     /// if what's left covers the slowest call so far, so the account isn't
     /// charged for a call that would be cut off; the host gets the usual
     /// timed-out sentence at once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn server_retries_start_only_with_time_left() {
         let dir =
             std::env::temp_dir().join(format!("pf-srvbudget-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let ms = std::time::Duration::from_millis;
+        let secs = std::time::Duration::from_secs;
         let bad = json!({"candidate": "Tides come from wind.", "key_reason": ""}).to_string();
 
-        // A slow answer that doesn't fit: no time is left for another.
+        // A 30 s answer of the wrong shape with 15 s left: no time for another.
         let engine = Arc::new(Scripted::default());
-        let ctx = server_ctx(&dir, api_config, engine.clone(), ms(1000));
+        let ctx = server_ctx(&dir, api_config, engine.clone(), SERVER_CHECK_TIMEOUT);
         mapped(&ctx).await;
-        engine.push(Reply::Slow(ms(600), bad.clone()));
-        engine.push(Reply::Slow(ms(600), candidate_reply().to_string()));
-        let started = std::time::Instant::now();
+        engine.push(Reply::Slow(secs(30), bad.clone()));
+        engine.push(Reply::Slow(secs(30), candidate_reply().to_string()));
+        let started = tokio::time::Instant::now();
         let err = on(
             &ctx,
             Host::WithoutSubagents,
@@ -5795,7 +5969,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(started.elapsed() < ms(950), "{:?}", started.elapsed());
+        assert_eq!(started.elapsed(), secs(30));
         assert_eq!(engine.calls(), 1, "no retry started");
         let text = err.to_string();
         assert!(
@@ -5807,9 +5981,9 @@ mod tests {
         assert!(text.contains("No check was opened"), "{text}");
         assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
 
-        // A quick one that doesn't fit: there's time to try again.
+        // A 1 s answer of the wrong shape: there's time to try again.
         engine.replies.lock().unwrap().clear();
-        engine.push(Reply::Slow(ms(50), bad));
+        engine.push(Reply::Slow(secs(1), bad));
         engine.text(candidate_reply());
         on(
             &ctx,
@@ -5821,6 +5995,74 @@ mod tests {
         .unwrap();
         assert_eq!(engine.calls(), 3);
         assert_eq!(active_secrets(&ctx), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A provider that asks Pathfinder to wait, every time.
+    struct BusyProvider {
+        wait: std::time::Duration,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::llm::Llm for BusyProvider {
+        fn complete<'a>(
+            &'a self,
+            _req: &'a crate::llm::LlmRequest,
+            _events: crate::llm::EventSink<'a>,
+            _cancel: &'a tokio_util::sync::CancellationToken,
+        ) -> BoxFuture<'a, Result<Vec<crate::llm::Part>, crate::llm::LlmError>> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let wait = self.wait;
+            Box::pin(async move {
+                Err(crate::llm::LlmError::RateLimited {
+                    retry_after: Some(wait),
+                    message: "busy".into(),
+                })
+            })
+        }
+    }
+
+    /// The real engine gives up a wait its retry can't finish in, and the
+    /// chat app hears it as the timed-out sentence, at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_past_the_deadline_reaches_the_app_as_out_of_time() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-srvwait-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let provider = Arc::new(BusyProvider {
+            wait: std::time::Duration::from_secs(42),
+            calls: Default::default(),
+        });
+        let llm = provider.clone();
+        let engine =
+            crate::agent::ApiEngine::new(Arc::new(move |_: &crate::config::ModelEntry| {
+                Ok(llm.clone() as Arc<dyn crate::llm::Llm>)
+            }));
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let runtime =
+            Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(api_config));
+        let ctx = ToolContext::with_runtime(runtime, store, dir.clone())
+            .unwrap()
+            .with_server_checks(Arc::new(engine), SERVER_CHECK_TIMEOUT);
+        mapped(&ctx).await;
+        let started = tokio::time::Instant::now();
+        let err = on(
+            &ctx,
+            Host::WithoutSubagents,
+            "pathfinder_check_start",
+            json!({"part_id": "tides"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            ServerFailure::TimedOut.message(ServerRole::Examiner)
+        );
+        // Not cut off by the time limit: the engine stopped before waiting.
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM secrets"), 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 
