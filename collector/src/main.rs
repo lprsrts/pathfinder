@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_home_page_reading_the_latest_release_isnt_an_install() {
+    async fn a_page_on_the_site_reading_the_latest_release_isnt_an_install() {
         let dir = std::env::temp_dir().join(format!("collector-latest-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("releases")).unwrap();
         std::fs::write(dir.join("releases/latest.json"), "{}").unwrap();
@@ -859,7 +859,7 @@ mod tests {
                 assert_eq!(res.status(), StatusCode::OK);
             }
         };
-        // The home page's fetch, then an installer's, then a link followed from elsewhere.
+        // A page's own fetch, then an installer's, then a link followed from elsewhere.
         get(Some("same-origin")).await;
         get(None).await;
         get(Some("cross-site")).await;
