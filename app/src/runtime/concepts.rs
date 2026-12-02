@@ -11,7 +11,7 @@ use crate::decide::Question;
 use crate::domain::{MapChange, PartStatus, ProposedConcept, ProposedPart, Session};
 use crate::understanding::{
     self, Concept, ConceptState, ConceptView, EventKind, Misconception, NewEvent, PriorState,
-    Targets, exact_match, lexical_candidates, slugify, workspace_key,
+    Targets, exact_match, lexical_candidates, slugify,
 };
 
 /// A proposed concept is the same as an existing one at this probability (A5).
@@ -31,7 +31,7 @@ const MAX_NOTE_CHARS: usize = 200;
 
 impl Runtime {
     pub(super) fn workspace(session: &Session) -> String {
-        workspace_key(&session.cwd)
+        crate::project::key_for(&session.cwd)
     }
 
     pub(super) fn concept_views(

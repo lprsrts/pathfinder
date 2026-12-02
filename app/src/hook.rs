@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::ledger;
 use crate::paths::{self, Private};
+use crate::project::resolve_through_existing_ancestor;
 
 /// Exact shared DDL for `plugin_sessions` (shared with the MCP/tool server).
 pub const PLUGIN_SESSIONS_DDL: &str = r#"
@@ -578,11 +579,12 @@ fn has_active_secret_in_db(conn: &Connection, session_id: &str) -> Result<bool> 
 }
 
 /// Candidate workspace roots to match against `plugin_sessions.workspace_root`:
-/// shared `plugin_state::normalize_workspace_root`, canonicalized `cwd`, raw
-/// `cwd`, git repo root, and ancestors.
+/// the shared `project::key_for`, canonicalized `cwd`, raw `cwd`, git repo
+/// root, and ancestors. The others stay so rows an older version keyed
+/// differently are still found.
 fn workspace_candidates(cwd: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let canonical_key = crate::plugin_state::normalize_workspace_root(cwd);
+    let canonical_key = crate::project::key_for(cwd);
     if !canonical_key.is_empty() {
         out.push(canonical_key);
     }
@@ -1191,30 +1193,6 @@ fn touches_private_path(raw: &str, cwd: &Path, private: &Private, is_write: bool
     }
 
     false
-}
-
-/// Resolves symlinks through the longest existing ancestor, so a symlinked
-/// directory followed by a not-yet-created child path (e.g. `ws/link/new.json`)
-/// still resolves to its real target directory.
-fn resolve_through_existing_ancestor(path: &Path) -> PathBuf {
-    let mut tail = Vec::new();
-    let mut cur = path.to_path_buf();
-    loop {
-        if let Ok(canon) = dunce::canonicalize(&cur) {
-            let mut out = canon;
-            for part in tail.into_iter().rev() {
-                out.push(part);
-            }
-            return out;
-        }
-        let Some(name) = cur.file_name().map(|n| n.to_os_string()) else {
-            return path.to_path_buf();
-        };
-        tail.push(name);
-        if !cur.pop() {
-            return path.to_path_buf();
-        }
-    }
 }
 
 fn is_pathfinder_db_filename(lower: &str) -> bool {
@@ -2526,8 +2504,21 @@ mod tests {
 
     #[test]
     fn recording_a_hook_decision_is_quick() {
+        // Not alongside the tests that flush stores to disk (see store::DISK).
+        let _alone = crate::store::DISK
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fx = TestFixture::new();
         fx.activate_session("s1", None);
+        // A real store is in WAL mode (Store::migrate sets it and it stays
+        // with the file) and held open by the server, so a hook's write only
+        // appends to the WAL. Without both, every write here creates and
+        // removes journal files, which is slow on Windows runners.
+        let server = Connection::open(&fx.db_path).unwrap();
+        let mode: String = server
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
         let decided = Decided {
             event: HookKind::PostTool,
             decision: HookVerdict::Allow,

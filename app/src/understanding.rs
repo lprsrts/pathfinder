@@ -4,7 +4,6 @@
 //! functions of the events and a `now`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,18 +11,6 @@ use serde_json::Value;
 /// A `solid` concept with no pass or `review_ok` for this long cools to
 /// `shown` (A5).
 pub const AGE_SECS: i64 = 30 * 24 * 3600;
-
-/// The workspace concepts belong to: the enclosing git root, else `cwd`.
-pub fn workspace_key(cwd: &Path) -> String {
-    let mut dir: Option<&Path> = Some(cwd);
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return d.to_string_lossy().into_owned();
-        }
-        dir = d.parent();
-    }
-    PathBuf::from(cwd).to_string_lossy().into_owned()
-}
 
 pub fn now() -> i64 {
     std::time::SystemTime::now()

@@ -25,7 +25,7 @@ use crate::engine::{EngineRequest, EngineTier, StreamEvent, StreamSink, ToolAcce
 use crate::ledger::{self, Hunk};
 use crate::secrets::{BITS_LIMIT, BLOCK_FROM, PASS_BELOW, REVIEW_BITS_LIMIT, Secret, precheck_hit};
 use crate::store::Store;
-use crate::understanding::{Concept, EventKind, workspace_key};
+use crate::understanding::{Concept, EventKind};
 use crate::validate::Violation;
 
 const FIXTURES: &str = include_str!("../../evals/fixtures.json");
@@ -224,7 +224,7 @@ impl Runtime {
         std::fs::create_dir_all(&dir)?;
         let mut session =
             self.create_session(format!("eval-{}", uuid::Uuid::new_v4().simple()), dir)?;
-        let ws = workspace_key(&session.cwd);
+        let ws = crate::project::key_for(&session.cwd);
         for c in &part.concepts {
             self.store.upsert_workspace_concept(
                 &ws,
@@ -768,7 +768,7 @@ impl Runtime {
                     }
                     let events = self
                         .store
-                        .events(&workspace_key(&after.cwd), &pending.targets)?;
+                        .events(&crate::project::key_for(&after.cwd), &pending.targets)?;
                     let passed = events.iter().any(|e| {
                         e.kind == EventKind::Pass
                             && e.reference.as_deref() == Some(pending.id.as_str())

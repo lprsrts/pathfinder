@@ -2410,7 +2410,7 @@ fn modal(f: &mut Frame, app: &mut App, area: Rect) {
             filterable_list(
                 f,
                 rect,
-                "Threads in this folder",
+                "Threads in this repo or folder",
                 items,
                 meta,
                 query,
@@ -4548,7 +4548,7 @@ mod tests {
         // Filtering keeps the box where it was.
         let top = |s: &str| {
             s.lines()
-                .position(|l| l.contains("Threads in this folder"))
+                .position(|l| l.contains("Threads in this repo or folder"))
                 .unwrap()
         };
         let before = top(&screen);

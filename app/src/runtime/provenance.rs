@@ -153,7 +153,7 @@ impl Runtime {
             .unwrap_or_default();
         let labels: std::collections::HashMap<String, String> = self
             .store
-            .concepts(&understanding::workspace_key(&session.cwd))
+            .concepts(&crate::project::key_for(&session.cwd))
             .unwrap_or_default()
             .into_iter()
             .map(|c| (c.id, c.label))

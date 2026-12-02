@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::domain::Session;
+use crate::project;
 use crate::secrets::Secret;
 use crate::understanding::{Concept, Event, EventKind, Misconception, NewEvent};
 use crate::validate::Violation;
@@ -17,6 +18,128 @@ fn normalize_label(label: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// How long after a failed copy of the store (see `migrate_projects`) the
+/// next open tries again.
+const BACKUP_RETRY_SECS: i64 = 3600;
+
+/// How long a copy being written can sit untouched before it is taken to
+/// be left over from a process that was stopped. SQLite writes it as it
+/// goes, so a live one is never this old.
+const STALE_TEMP_SECS: u64 = 600;
+
+/// Deletes a copy cut short by a process that was stopped mid-way. It is
+/// moved to a name of this process's own first, so a temp another process
+/// has just made in its place is never the one deleted.
+fn remove_stale_temp(backup: &Path) {
+    let tmp = crate::paths::pre_projects_temp(backup);
+    let stale = fs::metadata(&tmp)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= STALE_TEMP_SECS);
+    if stale {
+        let mut name = tmp.as_os_str().to_os_string();
+        name.push(format!(
+            ".{}.{}",
+            std::process::id(),
+            crate::understanding::now()
+        ));
+        let doomed = std::path::PathBuf::from(name);
+        if fs::rename(&tmp, &doomed).is_ok() {
+            let _ = fs::remove_file(&doomed);
+        }
+    }
+}
+
+/// Whether the file at `path` is still the one `mine` has open. Another
+/// process may have removed it (and made a new one) while it was written.
+fn still_mine(mine: &fs::File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (mine.metadata(), fs::metadata(path)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    // Windows frees a deleted file's name while handles to it are still
+    // open, so a file at the path may be a new one: compare file ids.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        fn id(file: &fs::File) -> Option<(u32, u32, u32)> {
+            // SAFETY: the handle stays open for the call, and `info` is a
+            // zeroed struct the call only writes into.
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+                return None;
+            }
+            Some((
+                info.dwVolumeSerialNumber,
+                info.nFileIndexHigh,
+                info.nFileIndexLow,
+            ))
+        }
+        let theirs = fs::File::open(path).ok();
+        match (id(mine), theirs.as_ref().and_then(id)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = mine;
+        path.is_file()
+    }
+}
+
+/// A copy needs about the store's size; twice that leaves room for the
+/// store to go on growing meanwhile.
+pub(crate) fn enough_space(store_bytes: u64, free_bytes: u64) -> bool {
+    free_bytes >= store_bytes.saturating_mul(2)
+}
+
+#[cfg(unix)]
+// The field types differ by platform (32-bit block counts on macOS).
+#[allow(clippy::useless_conversion)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` is a valid C string and `stat` a zeroed struct that
+    // statvfs only writes into.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// Copies that failed in this process when the failure couldn't be
+/// written down, by copy path, with when.
+static FAILED_COPIES: Mutex<Vec<(std::path::PathBuf, i64)>> = Mutex::new(Vec::new());
+
+fn remember_failure(backup: &Path, now: i64) {
+    let mut failed = FAILED_COPIES.lock().unwrap();
+    failed.retain(|(p, _)| p != backup);
+    failed.push((backup.to_path_buf(), now));
+}
+
+fn failed_lately(backup: &Path, now: i64) -> bool {
+    FAILED_COPIES
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(p, t)| p == backup && now - t < BACKUP_RETRY_SECS)
 }
 
 pub struct Store {
@@ -31,10 +154,26 @@ impl Store {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("open sqlite database {}", path.display()))?;
+        // Several servers often start at once (right after an update, say):
+        // one waits for another's write instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let store = Self {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
+        // Projects only add to what older versions wrote, and every read
+        // works without them (by each folder's own string), so a store they
+        // can't be set up in this time still opens.
+        if let Err(err) = store.migrate_projects(Some(&crate::paths::pre_projects_backup(path))) {
+            tracing::warn!("projects not set up: {err:#}");
+            let conn = store.conn.lock().unwrap();
+            if !Self::has_table(&conn, "project_keys")? {
+                // A store that can't be written to (a read-only folder):
+                // empty project tables for this connection only, so the
+                // reads that join them still work.
+                conn.execute_batch(&project::SCHEMA.replace("CREATE TABLE", "CREATE TEMP TABLE"))?;
+            }
+        }
         Ok(store)
     }
 
@@ -44,7 +183,247 @@ impl Store {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
+        store.migrate_projects(None)?;
         Ok(store)
+    }
+
+    /// Sets up projects (see `project`). The first time, a store that holds
+    /// anything is copied to `backup` before any project row is written, so
+    /// the file as it was can be put back by hand. Until that copy exists
+    /// no project row is written: reads then go by the exact string this
+    /// version works out for a folder (`project::key_for`), so what an older
+    /// version wrote under another string for the same folder isn't seen
+    /// yet. A copy that failed is tried again an hour later, not on every
+    /// open, since a full copy of a large store isn't free.
+    fn migrate_projects(&self, backup: Option<&Path>) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        if let Some(backup) = backup {
+            let migrated = project::migrated(&conn)?;
+            if migrated {
+                remove_stale_temp(backup);
+            } else if Self::holds_anything(&conn)? && !Self::is_whole_copy(backup) {
+                let now = crate::understanding::now();
+                let failed_at = if Self::has_table(&conn, "settings")? {
+                    project::setting(&conn, project::BACKUP_FAILED_AT)?
+                        .and_then(|v| v.parse::<i64>().ok())
+                } else {
+                    None
+                };
+                let due = failed_at.is_none_or(|t| now - t >= BACKUP_RETRY_SECS)
+                    && !failed_lately(backup, now);
+                // Copied before any project row is written, so the copy is
+                // the store exactly as the older version left it.
+                let copied = if due {
+                    Self::write_backup(&conn, backup)
+                } else {
+                    Ok(false)
+                };
+                match copied {
+                    Ok(true) => {}
+                    // Not due yet, or another process is making the copy.
+                    Ok(false) => {
+                        conn.execute_batch(project::SCHEMA)?;
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        let recorded = conn
+                            .execute_batch(project::SCHEMA)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|()| {
+                                project::set_setting(
+                                    &conn,
+                                    project::BACKUP_FAILED_AT,
+                                    &now.to_string(),
+                                )
+                            });
+                        if recorded.is_err() {
+                            // A full disk or a read-only store can't keep
+                            // the time either: this process remembers it,
+                            // so a server doesn't copy again on each open.
+                            remember_failure(backup, now);
+                        }
+                        recorded?;
+                        return Err(err.context("copy the store before setting up projects"));
+                    }
+                }
+            }
+        }
+        project::sync(&mut conn)
+    }
+
+    fn holds_anything(conn: &Connection) -> Result<bool> {
+        let mut tables = vec!["sessions", "events", "ledger"];
+        // Made on first use, so an older store may not have them.
+        for t in ["secrets", "plugin_sessions"] {
+            if Self::has_table(conn, t)? {
+                tables.push(t);
+            }
+        }
+        let sql = tables
+            .iter()
+            .map(|t| format!("EXISTS (SELECT 1 FROM {t})"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        Ok(conn.query_row(&format!("SELECT {sql}"), [], |r| r.get(0))?)
+    }
+
+    fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+        Ok(conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+            .exists(params![name])?)
+    }
+
+    /// Whether `backup` is a whole copy of a store from before projects. A
+    /// file at that name may be anything (a copy someone cut short, one
+    /// put back from elsewhere), so it is checked, not trusted. Only
+    /// happens while projects aren't set up, so the check's full read of
+    /// the copy is paid about once. The project tables may be there, empty:
+    /// an open whose copy failed or was left to another process makes them.
+    fn is_whole_copy(backup: &Path) -> bool {
+        if !backup.is_file() {
+            return false;
+        }
+        let check = || -> Result<bool> {
+            let copy =
+                Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let ok: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if ok != "ok" || !Self::has_table(&copy, "sessions")? {
+                return Ok(false);
+            }
+            Ok(!Self::has_table(&copy, "projects")?
+                || !copy.prepare("SELECT 1 FROM projects LIMIT 1")?.exists([])?)
+        };
+        check().unwrap_or(false)
+    }
+
+    /// Writes the copy under a name of its own and renames it into place,
+    /// so only a whole copy ever has the final name. That name is fixed and
+    /// made with `create_new`, so it is private from the start and only one
+    /// process copies at a time; `false` when another one is copying now.
+    pub(crate) fn write_backup(conn: &Connection, backup: &Path) -> Result<bool> {
+        remove_stale_temp(backup);
+        let size: i64 = conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |r| r.get(0),
+        )?;
+        let dir = backup.parent().unwrap_or(Path::new("."));
+        if let Some(free) = free_bytes(dir)
+            && !enough_space(size.max(0).unsigned_abs(), free)
+        {
+            anyhow::bail!(
+                "not enough free space next to the store for a copy ({free} bytes free, the store is {size})"
+            );
+        }
+        let tmp = crate::paths::pre_projects_temp(backup);
+        let mut open = fs::OpenOptions::new();
+        // Read too, so Windows can tell which file the handle is (`still_mine`).
+        open.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        let mine = match open.open(&tmp) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) => {
+                return Err(err).with_context(|| format!("make {}", tmp.display()));
+            }
+        };
+        let result = Self::write_copy(conn, &tmp)
+            .and_then(|()| Self::put_copy_in_place(&mine, &tmp, backup));
+        if result.is_err() && still_mine(&mine, &tmp) {
+            let _ = fs::remove_file(&tmp);
+        }
+        result.map(|()| true)
+    }
+
+    /// Renames the finished temp `tmp` to `backup`, but only if it is still
+    /// the file this process made and a whole copy: one removed mid-way
+    /// (and maybe made again, empty or by another process) never becomes
+    /// the copy.
+    fn put_copy_in_place(mine: &fs::File, tmp: &Path, backup: &Path) -> Result<()> {
+        if !still_mine(mine, tmp) {
+            anyhow::bail!("{} was removed while the copy was written", tmp.display());
+        }
+        if !Self::is_whole_copy(tmp) {
+            anyhow::bail!("{} is not a whole copy of the store", tmp.display());
+        }
+        fs::rename(tmp, backup).with_context(|| format!("move the copy to {}", backup.display()))
+    }
+
+    /// Fills the empty, private file `to` with a copy of the store.
+    fn write_copy(conn: &Connection, to: &Path) -> Result<()> {
+        // VACUUM INTO fills an empty file, so the copy holding answer keys is
+        // never readable by others, even cut short.
+        conn.execute("VACUUM INTO ?1", params![to.to_string_lossy().as_ref()])
+            .with_context(|| format!("copy the store to {}", to.display()))?;
+        Self::strip_outboxes(to)
+    }
+
+    fn strip_outboxes(to: &Path) -> Result<()> {
+        // The copy is for putting the store back by hand. What was waiting
+        // to be sent is left out, so `pathfinder data delete` can't leave it
+        // behind in here. Deleted pages are zeroed in place, and the journal
+        // kept in memory, rather than writing the whole copy a second time.
+        // Opened without CREATE: if the temp is gone, this fails rather than
+        // making an empty database at its name.
+        let copy = Connection::open_with_flags(
+            to,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        copy.query_row("PRAGMA journal_mode = MEMORY", [], |_| Ok(()))?;
+        copy.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+        for t in ["telemetry_outbox", "history_outbox"] {
+            if Self::has_table(&copy, t)? {
+                copy.execute(&format!("DELETE FROM {t}"), [])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The key of the project a scope string belongs to, or the string itself
+    /// when it isn't listed yet.
+    fn scope_of(conn: &Connection, workspace: &str) -> Result<String> {
+        Ok(conn
+            .query_row(
+                "SELECT p.key FROM project_keys k JOIN projects p ON p.id = k.project_id \
+                 WHERE k.key = ?1",
+                params![workspace],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| workspace.to_string()))
+    }
+
+    /// Whether any session was moved to another project by hand.
+    fn any_moved(conn: &Connection) -> Result<bool> {
+        Ok(conn
+            .prepare("SELECT 1 FROM session_projects WHERE moved_at IS NOT NULL LIMIT 1")?
+            .exists([])?)
+    }
+
+    /// The project a call works in (see [`project::resolve`]).
+    pub fn resolve_project(&self, hint: &project::Hint<'_>) -> Result<Option<project::Project>> {
+        let conn = self.conn.lock().unwrap();
+        project::resolve(&conn, hint)
+    }
+
+    /// The ids of the sessions in the project `cwd` belongs to, or of those
+    /// started in exactly `cwd` when no project has it yet.
+    pub fn project_session_ids(&self, cwd: &Path) -> Result<HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let hint = project::Hint {
+            path: Some(cwd),
+            ..Default::default()
+        };
+        if let Some(p) = project::resolve(&conn, &hint)? {
+            return project::session_ids(&conn, &p.id);
+        }
+        let mut stmt = conn.prepare("SELECT id FROM sessions WHERE cwd = ?1")?;
+        let rows = stmt.query_map(params![cwd.to_string_lossy()], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Runs `f` with exclusive access to the underlying SQLite connection.
@@ -444,8 +823,18 @@ impl Store {
 
     pub fn save_session(&self, session: &Session) -> Result<()> {
         let json = serde_json::to_string(session)?;
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        // The folder is looked up before the write lock, and only for a
+        // session not placed yet (once per session).
+        let folder = if project::needs_placing(&conn, &session.id)? {
+            Some(project::locate(&session.cwd))
+        } else {
+            None
+        };
+        // Immediate: placing the session may make its project, which
+        // another process may be making too.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             r#"
             INSERT INTO sessions (id, cwd, goal, state_json, updated_at)
             VALUES (?1, ?2, ?3, ?4, datetime('now'))
@@ -462,6 +851,13 @@ impl Store {
                 json,
             ],
         )?;
+        project::place_session(
+            &tx,
+            &session.id,
+            &session.cwd.to_string_lossy(),
+            folder.as_ref(),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -577,19 +973,55 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Global concepts associated with `workspace` (linked directly or
-    /// referenced by events in `workspace`, honoring `concept_id_map`).
+    /// Global concepts used in the project `workspace` belongs to (linked
+    /// under any of its keys or referenced by its events, honoring
+    /// `concept_id_map`).
     pub fn workspace_concepts(&self, workspace: &str) -> Result<Vec<Concept>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT c.id, c.label, c.aliases_json, c.domain, c.created_by \
+        let scope = Self::scope_of(&conn, workspace)?;
+        let sql = Self::workspace_concepts_sql(Self::any_moved(&conn)?);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![scope], |row| {
+            let aliases: String = row.get(2)?;
+            Ok(Concept {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                aliases: serde_json::from_str(&aliases).unwrap_or_default(),
+                domain: row.get(3)?,
+                created_by: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The query behind [`Self::workspace_concepts`]. As in `events`, the
+    /// per-row project test is used only when some session was moved;
+    /// otherwise an event is in the project exactly when its string is
+    /// listed under it, which the (workspace, concept) index answers.
+    pub(crate) fn workspace_concepts_sql(moved: bool) -> String {
+        let in_scope = if moved {
+            format!(
+                "(e.workspace IN (SELECT key FROM keys) OR e.session_id IN ( \
+                 SELECT session_id FROM session_projects WHERE moved_at IS NOT NULL)) \
+                 AND {} = ?1",
+                project::EVENT_SCOPE_SQL
+            )
+        } else {
+            "e.workspace IN (SELECT key FROM keys)".to_string()
+        };
+        format!(
+            "WITH keys(key) AS ( \
+                 SELECT ?1 UNION SELECT k.key FROM project_keys k \
+                 JOIN projects p ON p.id = k.project_id WHERE p.key = ?1 \
+             ) \
+             SELECT DISTINCT c.id, c.label, c.aliases_json, c.domain, c.created_by \
              FROM concepts c \
              WHERE EXISTS ( \
                  SELECT 1 FROM workspace_concepts wc \
-                 WHERE wc.workspace = ?1 AND wc.concept_id = c.id \
+                 WHERE wc.workspace IN (SELECT key FROM keys) AND wc.concept_id = c.id \
              ) OR EXISTS ( \
                  SELECT 1 FROM events e \
-                 WHERE e.workspace = ?1 \
+                 WHERE {in_scope} \
                    AND ( \
                        (e.concept = c.id AND NOT EXISTS ( \
                            SELECT 1 FROM concept_id_map m \
@@ -607,19 +1039,8 @@ impl Store {
                        ) \
                    ) \
              ) \
-             ORDER BY c.id",
-        )?;
-        let rows = stmt.query_map(params![workspace], |row| {
-            let aliases: String = row.get(2)?;
-            Ok(Concept {
-                id: row.get(0)?,
-                label: row.get(1)?,
-                aliases: serde_json::from_str(&aliases).unwrap_or_default(),
-                domain: row.get(3)?,
-                created_by: row.get(4)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+             ORDER BY c.id"
+        )
     }
 
     /// Alias for [`Self::workspace_concepts`].
@@ -739,8 +1160,23 @@ impl Store {
         events: &[NewEvent],
         at: i64,
     ) -> Result<Vec<i64>> {
+        // Worked out before the lock: it walks the file system.
+        let folder = project::locate(Path::new(workspace));
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        // Immediate, so the write lock is taken up front: a deferred
+        // transaction that read first could fail with SQLITE_BUSY when it
+        // came to write, and the judged result would be lost.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let migrated = project::migrated(&tx)?;
+        let before: i64 =
+            tx.query_row("SELECT IFNULL(MAX(id), 0) FROM events", [], |r| r.get(0))?;
+        if migrated {
+            let project = project::project_for(&tx, workspace, &folder)?;
+            tx.execute(
+                "UPDATE projects SET last_active = ?2 WHERE id = ?1",
+                params![project.id, at],
+            )?;
+        }
         let mut ids = Vec::new();
         for e in events {
             tx.execute(
@@ -761,17 +1197,25 @@ impl Store {
                 params![workspace, e.concept],
             )?;
         }
+        if migrated && let Some(&last) = ids.last() {
+            project::advance_events_mark(&tx, before, last)?;
+        }
         tx.commit()?;
         Ok(ids)
     }
 
-    /// Every event for `concepts` across ALL workspaces, oldest first.
+    /// Every event for `concepts` in every project, oldest first, each with
+    /// its project's key as `workspace`.
     /// Legacy concept ids disambiguated during migration are resolved to their
     /// canonical `concept` id transparently without mutating `events`.
     pub fn events_for_concepts(&self, concepts: &[String]) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT e.id, e.workspace, e.kind, e.ref, e.detail_json, e.at \
+        Self::events_for_concepts_conn(&conn, concepts)
+    }
+
+    fn events_for_concepts_conn(conn: &Connection, concepts: &[String]) -> Result<Vec<Event>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT e.id, {}, e.kind, e.ref, e.detail_json, e.at \
              FROM events e \
              WHERE ( \
                  e.concept = ?1 \
@@ -790,7 +1234,8 @@ impl Store {
                    AND m.concept_id = ?1 \
              ) \
              ORDER BY e.id",
-        )?;
+            project::EVENT_SCOPE_SQL
+        ))?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for c in concepts {
@@ -827,14 +1272,28 @@ impl Store {
         Ok(out)
     }
 
-    /// Every event for `concepts` in `workspace`, oldest first.
-    /// Honors `concept_id_map` for legacy disambiguated ids.
+    /// Every event for `concepts` in the project `workspace` belongs to,
+    /// oldest first. Honors `concept_id_map` for legacy disambiguated ids.
     pub fn events(&self, workspace: &str, concepts: &[String]) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
+        let scope = Self::scope_of(&conn, workspace)?;
+        if Self::any_moved(&conn)? {
+            // A moved session's events belong where it went, whatever their
+            // key, so only the per-row project test is right here.
+            let mut out = Self::events_for_concepts_conn(&conn, concepts)?;
+            out.retain(|e| e.workspace == scope);
+            return Ok(out);
+        }
+        // Otherwise an event is in the project exactly when its key is
+        // listed under it, which the (workspace, concept) index answers.
         let mut stmt = conn.prepare(
-            "SELECT e.id, e.workspace, e.kind, e.ref, e.detail_json, e.at \
+            "WITH keys(key) AS ( \
+                 SELECT ?1 UNION SELECT k.key FROM project_keys k \
+                 JOIN projects p ON p.id = k.project_id WHERE p.key = ?1 \
+             ) \
+             SELECT e.id, e.kind, e.ref, e.detail_json, e.at \
              FROM events e \
-             WHERE e.workspace = ?1 \
+             WHERE e.workspace IN (SELECT key FROM keys) \
                AND ( \
                    (e.concept = ?2 AND NOT EXISTS ( \
                        SELECT 1 FROM concept_id_map m \
@@ -859,24 +1318,23 @@ impl Store {
             if !seen.insert(c.as_str()) {
                 continue;
             }
-            let rows = stmt.query_map(params![workspace, c], |row| {
+            let rows = stmt.query_map(params![scope, c], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, kind, reference, detail, at) = row?;
+                let (id, kind, reference, detail, at) = row?;
                 let Some(kind) = EventKind::parse(&kind) else {
                     continue;
                 };
                 out.push(Event {
                     id,
-                    workspace: ws,
+                    workspace: scope.clone(),
                     concept: c.clone(),
                     kind,
                     reference,
@@ -1105,11 +1563,90 @@ impl Store {
     }
 }
 
+/// The project and copy tests, which commit to stores on disk, hold this
+/// shared; the hook timing test holds it alone. On Windows runners each of
+/// those commits waits for a full disk flush and slows other writes, so the
+/// timing test would measure them rather than the hook.
+#[cfg(test)]
+pub(crate) static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+pub(crate) fn writing_stores() -> std::sync::RwLockReadGuard<'static, ()> {
+    DISK.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_temp_removed_while_the_copy_is_written_never_becomes_the_copy() {
+        let _disk = writing_stores();
+        let dir = std::env::temp_dir().join(format!("pf-copy-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let backup = dir.join("harness.sqlite-pre-projects");
+        let tmp = crate::paths::pre_projects_temp(&backup);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sessions (id TEXT); INSERT INTO sessions VALUES ('a');")
+            .unwrap();
+        let make = || fs::File::create_new(&tmp).unwrap();
+
+        // Removed mid-copy, then written again by this copy.
+        let mine = make();
+        fs::remove_file(&tmp).unwrap();
+        let _ = Store::write_copy(&conn, &tmp);
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).ok();
+
+        // Removed mid-copy, and an empty file made at its name.
+        let mine = make();
+        fs::remove_file(&tmp).unwrap();
+        fs::write(&tmp, b"").unwrap();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).unwrap();
+
+        // Still ours but not a whole copy.
+        let mine = make();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).unwrap();
+
+        // A whole copy goes in place, also with the project tables made
+        // empty by an earlier open whose copy failed.
+        conn.execute_batch("CREATE TABLE projects (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        let mine = make();
+        Store::write_copy(&conn, &tmp).unwrap();
+        Store::put_copy_in_place(&mine, &tmp, &backup).unwrap();
+        assert!(Store::is_whole_copy(&backup) && !tmp.exists());
+        // A store that already has projects isn't one from before them.
+        conn.execute_batch("INSERT INTO projects VALUES (1);")
+            .unwrap();
+        fs::remove_file(&backup).unwrap();
+        let mine = make();
+        Store::write_copy(&conn, &tmp).unwrap();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_copy_is_reopened_without_making_a_new_file() {
+        let _disk = writing_stores();
+        let dir = std::env::temp_dir().join(format!("pf-copy-reopen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("gone.tmp");
+        assert!(Store::strip_outboxes(&gone).is_err());
+        assert!(!gone.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn round_trips_session_outcomes_and_critic_events() {
@@ -1148,6 +1685,11 @@ mod tests {
 #[cfg(test)]
 mod understanding_tests {
     use super::*;
+
+    /// Events come back under their folder's key (`D:\w1` on Windows).
+    fn key(w: &str) -> String {
+        crate::project::key_for(std::path::Path::new(w))
+    }
 
     #[test]
     fn events_are_append_only() {
@@ -1262,14 +1804,14 @@ mod understanding_tests {
 
         let global_events = store.events_for_concepts(&["maxwell".into()]).unwrap();
         assert_eq!(global_events.len(), 2);
-        assert_eq!(global_events[0].workspace, "/w1");
+        assert_eq!(global_events[0].workspace, key("/w1"));
         assert_eq!(global_events[0].kind, EventKind::Pass);
-        assert_eq!(global_events[1].workspace, "/w2");
+        assert_eq!(global_events[1].workspace, key("/w2"));
         assert_eq!(global_events[1].kind, EventKind::Revisit);
 
         let w2_events = store.events("/w2", &["maxwell".into()]).unwrap();
         assert_eq!(w2_events.len(), 1);
-        assert_eq!(w2_events[0].workspace, "/w2");
+        assert_eq!(w2_events[0].workspace, key("/w2"));
         assert_eq!(w2_events[0].kind, EventKind::Revisit);
     }
 
@@ -1439,12 +1981,12 @@ mod understanding_tests {
         // Global event queries cleanly separate `/w1`'s `kernel` from `/w2`'s `kernel-3`.
         let os_events = store.events_for_concepts(&["kernel".into()]).unwrap();
         assert_eq!(os_events.len(), 1);
-        assert_eq!(os_events[0].workspace, "/w1");
+        assert_eq!(os_events[0].workspace, key("/w1"));
         assert_eq!(os_events[0].concept, "kernel");
 
         let lin_events = store.events_for_concepts(&["kernel-3".into()]).unwrap();
         assert_eq!(lin_events.len(), 1);
-        assert_eq!(lin_events[0].workspace, "/w2");
+        assert_eq!(lin_events[0].workspace, key("/w2"));
         assert_eq!(lin_events[0].concept, "kernel-3");
 
         // Appending a new event under canonical `kernel-3` in `/w2` joins cleanly
@@ -1474,9 +2016,9 @@ mod understanding_tests {
             .unwrap();
         let os_after = store.events_for_concepts(&["kernel".into()]).unwrap();
         assert_eq!(os_after.len(), 2);
-        assert_eq!(os_after[0].workspace, "/w1");
+        assert_eq!(os_after[0].workspace, key("/w1"));
         assert_eq!(os_after[0].kind, EventKind::Pass);
-        assert_eq!(os_after[1].workspace, "/w2");
+        assert_eq!(os_after[1].workspace, key("/w2"));
         assert_eq!(os_after[1].concept, "kernel");
         assert_eq!(os_after[1].kind, EventKind::Claim);
         let os_w2 = store.events("/w2", &["kernel".into()]).unwrap();

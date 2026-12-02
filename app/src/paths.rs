@@ -255,6 +255,39 @@ pub fn latest_version_stamp(db: &Path) -> PathBuf {
     db.with_file_name("latest-version")
 }
 
+/// The copy of the database taken before projects were set up in it, next
+/// to it. Named like the database's own journal files, so every guard that
+/// keeps those private keeps this one too.
+pub fn pre_projects_backup(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_os_string();
+    name.push("-pre-projects");
+    PathBuf::from(name)
+}
+
+/// Where that copy is written before it is renamed into place: one fixed
+/// name, so the guards can list it and only one process writes it at once.
+pub fn pre_projects_temp(backup: &Path) -> PathBuf {
+    let mut name = backup.as_os_str().to_os_string();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Deletes that copy, and one cut short. It holds what the store held on
+/// the day it was made (deleted threads, answer keys). Returns the files
+/// that were there and are now gone.
+pub fn remove_pre_projects_backup(db: &Path) -> Vec<PathBuf> {
+    let backup = pre_projects_backup(db);
+    let mut removed = Vec::new();
+    for file in [backup.clone(), pre_projects_temp(&backup)] {
+        match std::fs::remove_file(&file) {
+            Ok(()) => removed.push(file),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!("could not delete {}: {err}", file.display()),
+        }
+    }
+    removed
+}
+
 /// Where staged handoffs keep their copies: `staging/` next to the
 /// database. Each copy may hold a planted flaw, so another run must not see
 /// it.
@@ -399,6 +432,8 @@ pub fn private_paths_for(db: &Path) -> Private {
             name.push(suffix);
             files.push(PathBuf::from(name));
         }
+        files.push(pre_projects_backup(db));
+        files.push(pre_projects_temp(&pre_projects_backup(db)));
     }
     files.push(tui_log(&db));
     files.push(tui_log_old(&db));
@@ -536,6 +571,8 @@ mod tests {
             "harness.sqlite-wal",
             "harness.sqlite-shm",
             "harness.sqlite-journal",
+            "harness.sqlite-pre-projects",
+            "harness.sqlite-pre-projects.tmp",
             "tui.log",
             "tui.log.1",
             "latest-version",

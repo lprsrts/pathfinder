@@ -816,12 +816,22 @@ pub async fn data(args: &[String]) -> Result<()> {
         Some("delete") => {
             telemetry::delete_remote(&consent).await?;
             Outbox::open(&cfg.db_path)?.clear()?;
+            let removed = crate::paths::remove_pre_projects_backup(&cfg.db_path);
             consent.forget()?;
             consent.stamp();
             consent.save()?;
             println!(
                 "Erased: the collector deleted everything from this install, and this install forgot its token."
             );
+            let copy = crate::paths::pre_projects_backup(&cfg.db_path);
+            for file in removed {
+                let what = if file == copy {
+                    "the copy of your database from before the update"
+                } else {
+                    "an unfinished copy of your database from before the update"
+                };
+                println!("Also deleted {}, {what}.", file.display());
+            }
             Ok(())
         }
         Some(other) => {

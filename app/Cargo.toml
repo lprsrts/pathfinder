@@ -50,4 +50,4 @@ clipboard-win = "5.4.3"
 # Staging copies: links to ignored folders (node_modules, target) as junctions.
 junction = "1"
 # Stopping an agent command terminates its Job Object (the whole tree).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
