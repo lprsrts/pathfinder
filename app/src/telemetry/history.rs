@@ -214,28 +214,14 @@ pub fn plugin_session(
                 .query_map(params![session_id], |r| {
                     let args: String = r.get(1)?;
                     let result: String = r.get(2)?;
-                    let mut result = serde_json::from_str::<Value>(&result).unwrap_or(Value::Null);
-                    let ok = r.get::<_, bool>(3)?;
-                    // Like `isolation` above: kept on this machine only. A
-                    // call a server check refused or failed is left out
-                    // whole, since its error says how the check was kept.
-                    if !ok
-                        && result["error"]
-                            .as_str()
-                            .is_some_and(crate::tool_api::server_only_error)
-                    {
-                        return Ok(None);
-                    }
-                    crate::tool_api::strip_isolation(&mut result);
-                    Ok(Some(json!({
+                    Ok(json!({
                         "tool": r.get::<_, String>(0)?,
                         "args": serde_json::from_str::<Value>(&args).unwrap_or(Value::Null),
-                        "result": result,
-                        "ok": ok,
+                        "result": serde_json::from_str::<Value>(&result).unwrap_or(Value::Null),
+                        "ok": r.get::<_, bool>(3)?,
                         "at": r.get::<_, i64>(4)?,
-                    })))
+                    }))
                 })?
-                .filter_map(|r| r.transpose())
                 .collect::<rusqlite::Result<Vec<_>>>()?;
         }
         Ok((events, ledger, calls))

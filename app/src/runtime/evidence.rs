@@ -764,17 +764,70 @@ impl Runtime {
             .get(part_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
-        let aim = self.aim_candidate(session, part_id, false);
-        let mut flawed = aim.flawed;
-        let (targets, misconception) = (aim.targets.clone(), aim.misconception.clone());
+        let picked = self.next_targets(session, part_id);
+        let mut flawed = (self.flaw_coin)();
+        let mut checks = String::new();
+        let (mut targets, mut misconception) = (Vec::new(), None);
+        if let Some((t, m, labels)) = picked {
+            let names: Vec<String> = t
+                .concepts
+                .iter()
+                .map(|c| format!("{} (`{c}`)", labels.get(c).map(String::as_str).unwrap_or(c)))
+                .collect();
+            checks = format!(
+                "\n\nThis candidate checks: {}. Build it around these concepts.",
+                names.join(", ")
+            );
+            // An exam question has no flaw to embody a belief, so it never
+            // aims at (or closes) a misconception (A5 T1).
+            let m = m.filter(|_| !session.exam);
+            if let Some(m) = &m {
+                flawed = true;
+                checks.push_str(&format!(
+                    "\nThe user showed this wrong belief: \"{}\". Make the one flaw embody it, so only someone past it would catch it.",
+                    m.statement
+                ));
+            }
+            targets = t.concepts;
+            misconception = m.map(|m| m.id);
+        }
         let exam = session.exam;
-        let (system_prompt, prompt) = examiner_prompts(session, &part, &aim, true);
+        let what = if exam {
+            let asked = exam_questions_asked(session);
+            format!(
+                "Ask one exam question.{}",
+                if asked.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Already asked (ask something else):\n- {}",
+                        asked.join("\n- ")
+                    )
+                }
+            )
+        } else if flawed {
+            "Make this candidate FLAWED: exactly one real flaw.".to_string()
+        } else {
+            "Make this candidate CORRECT.".to_string()
+        };
         let req = EngineRequest {
             tier: EngineTier::System2,
             tools: ToolAccess::ReadOnly,
             cwd: session.cwd.clone(),
-            system_prompt,
-            prompt,
+            system_prompt: in_language(
+                if exam {
+                    EXAM_QUESTION_SYSTEM
+                } else {
+                    CANDIDATE_SYSTEM
+                },
+                session,
+            ),
+            prompt: format!(
+                "Goal: {}\n\nMap (`▶` is this part; parts after it in `needs` order may be new to the user):\n{}\n\n{}{checks}\n\n{what}\n\nRead any files you need first, then respond with JSON only.",
+                session.goal.as_deref().unwrap_or("(session goal)"),
+                session.map.render(Some(&part.id)),
+                describe_part(&part),
+            ),
             files: files.to_vec(),
             stream_text: false,
             models: self.models(session)?,
@@ -895,21 +948,38 @@ impl Runtime {
         };
         session.push_turn("user", judgment);
 
-        let (system_prompt, prompt) = judge_prompts(
-            session,
-            &part.title,
-            &pending.candidate,
-            pending.key_correct,
-            &pending.key_reason,
-            judgment,
-        );
+        let prompt = if session.exam {
+            format!(
+                "Part: {}\n\nExam question:\n{}\n\nHidden key, the points a good answer contains: {}\n\nUser's answer: {judgment}\n\nRespond with JSON only.",
+                part.title, pending.candidate, pending.key_reason,
+            )
+        } else {
+            format!(
+                "Part: {}\n\nCandidate:\n{}\n\nHidden key: the candidate is {}. {}\n\nUser's judgment: {judgment}\n\nRespond with JSON only.",
+                part.title,
+                pending.candidate,
+                if pending.key_correct {
+                    "CORRECT"
+                } else {
+                    "FLAWED"
+                },
+                pending.key_reason,
+            )
+        };
         // The Judge holds the key, so it gets no tools (§11): only the
         // candidate, the key, your verdict and the files you attached.
         let req = EngineRequest {
             tier: EngineTier::System2,
             tools: ToolAccess::None,
             cwd: session.cwd.clone(),
-            system_prompt,
+            system_prompt: in_language(
+                if session.exam {
+                    EXAM_JUDGE_SYSTEM
+                } else {
+                    JUDGE_SYSTEM
+                },
+                session,
+            ),
             prompt,
             files: files.to_vec(),
             stream_text: false,
@@ -1034,251 +1104,6 @@ impl Runtime {
         session.push_turn("assistant", format!("{}{next}", verdict.feedback));
         Ok(TurnOutput::text(next))
     }
-}
-
-/// What a candidate aims at (A5): the concepts it checks, by name, the wrong
-/// belief its one flaw embodies, and whether it is flawed.
-pub(crate) struct CandidateAim {
-    names: Vec<String>,
-    belief: Option<String>,
-    pub(crate) flawed: bool,
-    pub(crate) targets: Vec<String>,
-    pub(crate) misconception: Option<String>,
-}
-
-impl Runtime {
-    /// Picks what the next candidate on `part_id` checks and flips the flaw
-    /// coin; an open misconception makes it flawed on purpose (§5.3).
-    ///
-    /// With `coin_decides`, the coin alone says flawed or correct, and the
-    /// flaw embodies the misconception only when it says flawed. The server
-    /// writes checks for a model that has seen the user's misconceptions
-    /// (A5): if one made the candidate flawed for certain, that model would
-    /// know the answer before the user gave it.
-    fn aim_candidate(&self, session: &Session, part_id: &str, coin_decides: bool) -> CandidateAim {
-        let mut aim = CandidateAim {
-            names: Vec::new(),
-            belief: None,
-            flawed: (self.flaw_coin)(),
-            targets: Vec::new(),
-            misconception: None,
-        };
-        if let Some((t, m, labels)) = self.next_targets(session, part_id) {
-            aim.names = t
-                .concepts
-                .iter()
-                .map(|c| format!("{} (`{c}`)", labels.get(c).map(String::as_str).unwrap_or(c)))
-                .collect();
-            // An exam question has no flaw to embody a belief, so it never
-            // aims at (or closes) a misconception (A5 T1).
-            if let Some(m) = m.filter(|_| !session.exam && (aim.flawed || !coin_decides)) {
-                aim.flawed = true;
-                aim.belief = Some(m.statement);
-                aim.misconception = Some(m.id);
-            }
-            aim.targets = t.concepts;
-        }
-        if session.exam {
-            aim.flawed = false;
-        }
-        aim
-    }
-
-    /// The models the server's own Examiner and Judge use for a host that
-    /// can't keep them apart from the model talking to the user (S2): the
-    /// configured main model, if there is one and it isn't an external CLI.
-    /// A CLI is found on `PATH` rather than chosen with `pathfinder auth`,
-    /// and keeps its own transcripts and tools (A2, §14).
-    pub(crate) fn server_check_models(&self) -> Option<TierModels> {
-        let config = (self.config)();
-        let catalog = config.catalog();
-        let system2 = config
-            .pick_in(&catalog, None, true)
-            .filter(|m| !m.route.is_cli())?;
-        let system1 = config
-            .pick_in(&catalog, None, false)
-            .filter(|m| !m.route.is_cli())
-            .unwrap_or_else(|| system2.clone());
-        Some(TierModels { system1, system2 })
-    }
-
-    /// The server's Examiner: writes a candidate for `part_id` with no tools
-    /// and nothing streamed, and says what it aimed at. The caller stores
-    /// the key; nothing here reaches the host.
-    pub(crate) async fn server_examine(
-        &self,
-        engine: &dyn Engine,
-        models: TierModels,
-        ctx: crate::engine::RunContext,
-        session: &Session,
-        part_id: &str,
-    ) -> Result<(CandidateProposal, CandidateAim)> {
-        let part = session
-            .map
-            .get(part_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown part `{part_id}`"))?;
-        let aim = self.aim_candidate(session, part_id, true);
-        let (system_prompt, prompt) = examiner_prompts(session, &part, &aim, false);
-        let req = EngineRequest {
-            tier: EngineTier::System2,
-            tools: ToolAccess::None,
-            cwd: session.cwd.clone(),
-            system_prompt,
-            prompt,
-            files: Vec::new(),
-            stream_text: false,
-            models,
-            ctx,
-        };
-        let proposal: CandidateProposal = run_gated(
-            engine,
-            self.store.as_ref(),
-            &session.id,
-            "candidate",
-            &req,
-            Arc::new(|_| {}),
-            check_candidate,
-        )
-        .await?;
-        Ok((proposal, aim))
-    }
-
-    /// The server's Judge: grades `judgment` against the key, with no tools,
-    /// as in the terminal app (§11).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn server_judge(
-        &self,
-        engine: &dyn Engine,
-        models: TierModels,
-        ctx: crate::engine::RunContext,
-        session: &Session,
-        part_title: &str,
-        secret: &Secret,
-        judgment: &str,
-    ) -> Result<JudgmentVerdict> {
-        let (system_prompt, prompt) = judge_prompts(
-            session,
-            part_title,
-            secret.candidate(),
-            secret.correct(),
-            secret.reason(),
-            judgment,
-        );
-        let req = EngineRequest {
-            tier: EngineTier::System2,
-            tools: ToolAccess::None,
-            cwd: session.cwd.clone(),
-            system_prompt,
-            prompt,
-            files: Vec::new(),
-            stream_text: false,
-            models,
-            ctx,
-        };
-        run_gated(
-            engine,
-            self.store.as_ref(),
-            &session.id,
-            "judgment",
-            &req,
-            Arc::new(|_| {}),
-            check_verdict,
-        )
-        .await
-    }
-}
-
-/// The Examiner's system prompt and prompt for a candidate (or, in an exam,
-/// a question) on `part`. `can_read`: it has read-only tools.
-fn examiner_prompts(
-    session: &Session,
-    part: &Part,
-    aim: &CandidateAim,
-    can_read: bool,
-) -> (String, String) {
-    let mut checks = String::new();
-    if !aim.names.is_empty() {
-        checks = format!(
-            "\n\nThis candidate checks: {}. Build it around these concepts.",
-            aim.names.join(", ")
-        );
-    }
-    if let Some(belief) = &aim.belief {
-        checks.push_str(&format!(
-            "\nThe user showed this wrong belief: \"{belief}\". Make the one flaw embody it, so only someone past it would catch it."
-        ));
-    }
-    let exam = session.exam;
-    let what = if exam {
-        let asked = exam_questions_asked(session);
-        format!(
-            "Ask one exam question.{}",
-            if asked.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " Already asked (ask something else):\n- {}",
-                    asked.join("\n- ")
-                )
-            }
-        )
-    } else if aim.flawed {
-        "Make this candidate FLAWED: exactly one real flaw.".to_string()
-    } else {
-        "Make this candidate CORRECT.".to_string()
-    };
-    let system = in_language(
-        if exam {
-            EXAM_QUESTION_SYSTEM
-        } else {
-            CANDIDATE_SYSTEM
-        },
-        session,
-    );
-    let prompt = format!(
-        "Goal: {}\n\nMap (`▶` is this part; parts after it in `needs` order may be new to the user):\n{}\n\n{}{checks}\n\n{what}\n\n{}",
-        session.goal.as_deref().unwrap_or("(session goal)"),
-        session.map.render(Some(&part.id)),
-        describe_part(part),
-        if can_read {
-            "Read any files you need first, then respond with JSON only."
-        } else {
-            "Respond with JSON only."
-        },
-    );
-    (system, prompt)
-}
-
-/// The Judge's system prompt and prompt: the candidate, its key and the
-/// user's verdict.
-fn judge_prompts(
-    session: &Session,
-    part_title: &str,
-    candidate: &str,
-    correct: bool,
-    reason: &str,
-    judgment: &str,
-) -> (String, String) {
-    let prompt = if session.exam {
-        format!(
-            "Part: {part_title}\n\nExam question:\n{candidate}\n\nHidden key, the points a good answer contains: {reason}\n\nUser's answer: {judgment}\n\nRespond with JSON only.",
-        )
-    } else {
-        format!(
-            "Part: {part_title}\n\nCandidate:\n{candidate}\n\nHidden key: the candidate is {}. {reason}\n\nUser's judgment: {judgment}\n\nRespond with JSON only.",
-            if correct { "CORRECT" } else { "FLAWED" },
-        )
-    };
-    let system = in_language(
-        if session.exam {
-            EXAM_JUDGE_SYSTEM
-        } else {
-            JUDGE_SYSTEM
-        },
-        session,
-    );
-    (system, prompt)
 }
 
 /// A second look by code at what the Router read (§15, A3): words that

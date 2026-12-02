@@ -65,22 +65,6 @@ pub struct RunContext {
     /// The client, for permission prompts and terminals. None in tests and
     /// where no client is attached.
     pub host: Option<Arc<dyn Host>>,
-    /// When the caller stops waiting (server checks only). The engine
-    /// starts no fix round or backoff wait that can't finish before it and
-    /// fails with [`OutOfTime`] instead. None: no limit, as everywhere else.
-    pub deadline: Option<tokio::time::Instant>,
-}
-
-impl RunContext {
-    /// Fails with [`OutOfTime`] if `needed` doesn't fit before the deadline.
-    pub fn fits(&self, needed: std::time::Duration) -> Result<()> {
-        match self.deadline {
-            Some(d) if needed >= d.saturating_duration_since(tokio::time::Instant::now()) => {
-                Err(anyhow::Error::new(OutOfTime))
-            }
-            _ => Ok(()),
-        }
-    }
 }
 
 impl std::fmt::Debug for RunContext {
@@ -88,7 +72,6 @@ impl std::fmt::Debug for RunContext {
         f.debug_struct("RunContext")
             .field("cancelled", &self.cancel.is_cancelled())
             .field("host", &self.host.is_some())
-            .field("deadline", &self.deadline)
             .finish()
     }
 }
@@ -266,19 +249,6 @@ where
         .map(|(value, _)| value)
 }
 
-/// What `run_gated` and an engine fail with when the time left before
-/// the [`RunContext::deadline`] can't fit another try or wait.
-#[derive(Debug)]
-pub struct OutOfTime;
-
-impl std::fmt::Display for OutOfTime {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("no time left for another try")
-    }
-}
-
-impl std::error::Error for OutOfTime {}
-
 /// Like `run_gated`, but streams the JSON string `field` (e.g. `"reply"`) to
 /// the user as it is generated. Returns the value and the text shown for the
 /// accepted attempt, so callers don't send it twice.
@@ -297,29 +267,6 @@ where
     T: DeserializeOwned,
     C: Fn(&T) -> Vec<Violation> + Sync,
 {
-    gated(
-        engine, store, session_id, kind, base_req, sink, check, field,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn gated<T, C>(
-    engine: &dyn Engine,
-    store: &Store,
-    session_id: &str,
-    kind: &str,
-    base_req: &EngineRequest,
-    sink: StreamSink,
-    check: C,
-    field: Option<&str>,
-) -> Result<(T, String)>
-where
-    T: DeserializeOwned,
-    C: Fn(&T) -> Vec<Violation> + Sync,
-{
-    // The slowest call so far, as the guess for how long the next one takes.
-    let mut slowest = std::time::Duration::ZERO;
     let mut req = base_req.clone();
     req.stream_text = field.is_some();
     // What the user has seen so far from earlier attempts of this call.
@@ -396,11 +343,7 @@ where
                 .map(|_| ())
                 .map_err(|v| format_violations(&v))
         };
-        base_req.ctx.fits(slowest)?;
-        let started = tokio::time::Instant::now();
-        let raw = engine.run_checked(&req, attempt_sink, &final_check).await;
-        slowest = slowest.max(started.elapsed());
-        let raw = raw?;
+        let raw = engine.run_checked(&req, attempt_sink, &final_check).await?;
         remember(&mut seen, &shown);
         let mut outcome = evaluate_proposal::<T, _>(&raw, &check);
 
@@ -429,11 +372,7 @@ where
             );
             let (repair_sink, repair_shown) = field_sink(&seen);
             let repair_sink = paragraphs(repair_sink);
-            base_req.ctx.fits(slowest)?;
-            let started = tokio::time::Instant::now();
-            let repaired = engine.run_text(&repair, repair_sink).await;
-            slowest = slowest.max(started.elapsed());
-            let repaired = repaired?;
+            let repaired = engine.run_text(&repair, repair_sink).await?;
             remember(&mut seen, &repair_shown);
             shown = repair_shown;
             outcome = evaluate_proposal::<T, _>(&repaired, &check);

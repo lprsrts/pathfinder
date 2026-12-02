@@ -114,21 +114,7 @@ impl Secret {
     pub fn reason(&self) -> &str {
         self.payload["reason"].as_str().unwrap_or_default()
     }
-
-    /// Marks a key written by Pathfinder's own Examiner for a host that
-    /// can't keep one apart (S2): only Pathfinder's Judge may read it.
-    pub fn written_by_server(mut self) -> Self {
-        self.payload["by"] = json!(BY_SERVER);
-        self
-    }
-
-    pub fn is_by_server(&self) -> bool {
-        self.payload["by"].as_str() == Some(BY_SERVER)
-    }
 }
-
-/// The `by` of a key Pathfinder's own Examiner wrote.
-const BY_SERVER: &str = "server_model";
 
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())

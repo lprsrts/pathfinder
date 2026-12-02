@@ -74,7 +74,7 @@ fn host_of(client: &str) -> Host {
 
 /// Sent with `initialize`. Hosts that load no skill (the chat apps) see
 /// only this and the tool list; ChatGPT reads the first 512 characters.
-const INSTRUCTIONS: &str = "Pathfinder keeps an honest record of what the user understands while they learn or work with an agent. Start with pathfinder_session (action \"start\"). Point to sources with pathfinder_source instead of explaining in your own words. Checks run in a harness's subagents (Claude Code, Codex) or on this server if it has a model: never write and grade a check yourself. Show a server's candidate as written; pass the user's verdict to pathfinder_check_judge. If the check tools refuse, tell the user why.";
+const INSTRUCTIONS: &str = "Pathfinder keeps an honest record of what the user understands while they learn or work with an agent. Start with pathfinder_session (action \"start\"). Point to sources with pathfinder_source instead of explaining in your own words. Checks of understanding need a coding harness with subagents, such as Claude Code or Codex: never write and grade a check yourself. If the check tools refuse, tell the user why.";
 
 impl Connection {
     fn harness(&self) -> Harness {
@@ -731,128 +731,6 @@ mod tests {
             assert_eq!(body(reply)["error"], tool_api::NO_CHECKS_HERE);
         }
         assert_eq!(count(&store, "SELECT COUNT(*) FROM secrets"), 0);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Answers model calls in order.
-    struct ModelReplies(std::sync::Mutex<Vec<String>>);
-    impl Engine for ModelReplies {
-        fn run_text<'a>(
-            &'a self,
-            _req: &'a EngineRequest,
-            _sink: StreamSink,
-        ) -> BoxFuture<'a, Result<String>> {
-            let next = self.0.lock().unwrap().remove(0);
-            Box::pin(async move { Ok(next) })
-        }
-    }
-
-    fn one_model() -> Config {
-        Config {
-            models: vec![crate::config::ModelEntry {
-                id: "anthropic:test".into(),
-                label: "test".into(),
-                route: crate::config::Route::Anthropic,
-                model: "test-model".into(),
-                effort: None,
-                endpoint: None,
-            }],
-            discover: false,
-            ..Config::default()
-        }
-    }
-
-    /// A chat app on a server with a model: the server writes and grades
-    /// the check, and no reply the app's model reads holds the key.
-    #[tokio::test]
-    async fn a_chat_app_takes_checks_the_server_writes() {
-        let dir = std::env::temp_dir().join(format!("pf-srvmcp-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Arc::new(Store::open_in_memory().unwrap());
-        let engine = Arc::new(ModelReplies(std::sync::Mutex::new(vec![
-            json!({"candidate": "Tides come from wind pushing the sea.", "key_reason": "INVENTED-KEY: the Moon's pull."}).to_string(),
-            json!({"is_judgment": true, "pass": true, "feedback": "Right: the Moon's pull."}).to_string(),
-        ])));
-        let rt = Arc::new(Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(one_model));
-        let ctx = ToolContext::with_runtime(rt, store.clone(), dir.clone())
-            .unwrap()
-            .with_server_checks(engine, tool_api::SERVER_CHECK_TIMEOUT);
-        let mut frames = vec![init_from(json!({"name": "claude-ai"}), json!({}))];
-        frames.extend(mapped(2));
-        frames.extend([
-            call(4, "pathfinder_check_start", json!({"part_id": "tides"})),
-            call(
-                5,
-                "pathfinder_check_judge",
-                json!({"user_judgment": "Wrong: it's the Moon's pull."}),
-            ),
-        ]);
-        let input: String = frames.iter().map(|f| f.to_string() + "\n").collect();
-        let mut out = Vec::new();
-        let conn = run_io(
-            &ctx,
-            Cursor::new(input.into_bytes()),
-            &mut out,
-            std::future::pending(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(conn.host, Host::WithoutSubagents);
-        let r: Vec<Value> = String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        for reply in &r[3..] {
-            assert_eq!(reply["result"]["isError"], false, "{reply}");
-            assert!(!reply.to_string().contains("INVENTED-KEY"), "{reply}");
-            assert!(!reply.to_string().contains("should_be_flawed"), "{reply}");
-        }
-        assert_eq!(body(&r[3])["mode"], "server_model");
-        assert_eq!(
-            body(&r[3])["candidate_text"],
-            "Tides come from wind pushing the sea."
-        );
-        let judged = body(&r[4]);
-        assert_eq!(judged["judged_by"], "server_model");
-        assert_eq!(judged["pass"], true);
-        assert_eq!(
-            count(
-                &store,
-                "SELECT COUNT(*) FROM secrets WHERE status = 'active'"
-            ),
-            0
-        );
-        // A shared history has the check, not its key or how it was kept
-        // apart. Each call joins the log as it does with histories on.
-        let session = crate::plugin_state::get(&store, &dir).unwrap().unwrap();
-        let mut logged = 0;
-        for f in frames.iter().filter(|f| f["method"] == "tools/call") {
-            let reply = r.iter().find(|x| x["id"] == f["id"]).unwrap();
-            crate::telemetry::history::log_tool_call(
-                &store,
-                &session.session_id,
-                f["params"]["name"].as_str().unwrap(),
-                &f["params"]["arguments"],
-                &Ok(body(reply)),
-            )
-            .unwrap();
-            logged += 1;
-        }
-        assert_eq!(logged, 4);
-        assert!(
-            body(&r[1]).to_string().contains("server_model"),
-            "the session says it"
-        );
-        let h =
-            crate::telemetry::history::plugin_session(&store, &session.session_id, Harness::Other)
-                .unwrap()
-                .unwrap();
-        let shared = h.content.to_string();
-        assert!(!shared.contains("INVENTED-KEY"), "{shared}");
-        assert!(shared.contains("Tides come from wind"), "{shared}");
-        assert!(!shared.contains("\"server_model\""), "{shared}");
-        assert!(!shared.contains("holds the answer key"), "{shared}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
