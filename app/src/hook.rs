@@ -2504,6 +2504,7 @@ mod tests {
 
     #[test]
     fn recording_a_hook_decision_is_quick() {
+        // Not alongside the tests that flush stores to disk (see store::DISK).
         let _alone = crate::store::DISK
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

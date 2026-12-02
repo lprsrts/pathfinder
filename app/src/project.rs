@@ -872,7 +872,6 @@ mod tests {
 
     #[test]
     fn key_for_trims_trailing_slashes_and_finds_the_repo() {
-        let _disk = crate::store::writing_stores();
         let a = key_for(Path::new("/nonexistent/pf-trail///"));
         let b = key_for(Path::new("/nonexistent/pf-trail"));
         assert_eq!(a, b);
@@ -1584,8 +1583,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_store_that_cannot_be_written_still_opens_and_reads() {
-        let _disk = crate::store::writing_stores();
         use std::os::unix::fs::PermissionsExt;
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("read-only");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");
@@ -1628,10 +1627,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn evidence_under_a_subfolder_or_a_link_now_counts_for_the_repo() {
-        let _disk = crate::store::writing_stores();
         // Older versions kept each of these strings apart: a pass written
         // from a subfolder or through a link didn't count at the repo root.
         // Projects fold them together, a change the changelog states.
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("strings");
         let root = repo(&dir.join("real"));
         fs::create_dir_all(root.join("src")).unwrap();
@@ -1659,7 +1658,6 @@ mod tests {
 
     #[test]
     fn a_home_folder_kept_in_git_is_not_a_repo_root() {
-        let _disk = crate::store::writing_stores();
         // Dotfiles kept in a repo put a `.git` in the home folder.
         let home = repo(&temp_dir("home"));
         let notes = home.join("notes");
@@ -1886,8 +1884,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_copy_that_cannot_be_recorded_is_not_retried_by_the_same_process() {
-        let _disk = crate::store::writing_stores();
         use std::os::unix::fs::PermissionsExt;
+        let _disk = crate::store::writing_stores();
         let dir = temp_dir("unrecorded");
         let w = repo(&dir.join("w"));
         let db = dir.join("harness.sqlite");

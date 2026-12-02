@@ -128,19 +128,6 @@ fn free_bytes(_dir: &Path) -> Option<u64> {
 /// written down, by copy path, with when.
 static FAILED_COPIES: Mutex<Vec<(std::path::PathBuf, i64)>> = Mutex::new(Vec::new());
 
-/// Tests that write whole stores to disk hold this shared, and the hook
-/// timing test holds it alone: on a Windows runner each of their commits
-/// flushes the disk and stalls every other write, so that test would time
-/// them instead of the hook.
-#[cfg(test)]
-pub(crate) static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-#[cfg(test)]
-pub(crate) fn writing_stores() -> std::sync::RwLockReadGuard<'static, ()> {
-    DISK.read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn remember_failure(backup: &Path, now: i64) {
     let mut failed = FAILED_COPIES.lock().unwrap();
     failed.retain(|(p, _)| p != backup);
@@ -1574,6 +1561,19 @@ impl Store {
             )
             .optional()?)
     }
+}
+
+/// The project and copy tests, which commit to stores on disk, hold this
+/// shared; the hook timing test holds it alone. On Windows runners each of
+/// those commits waits for a full disk flush and slows other writes, so the
+/// timing test would measure them rather than the hook.
+#[cfg(test)]
+pub(crate) static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+pub(crate) fn writing_stores() -> std::sync::RwLockReadGuard<'static, ()> {
+    DISK.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
