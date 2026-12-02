@@ -129,6 +129,39 @@ impl ToolContext {
     }
 }
 
+/// What a tool may do to the record and the workspace. Hosts read it from
+/// the tool's annotations to decide which calls to confirm first, and
+/// treat a tool without them as a write.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Effect {
+    /// Only reads.
+    Reads,
+    /// Records events, opens checks or grants, or moves the session on,
+    /// without losing what is already recorded.
+    Writes,
+    /// Can also replace or remove what the session holds.
+    Replaces,
+}
+
+/// Whether a tool sends anything past the workspace and Pathfinder's record
+/// (the web, a model provider).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Reach {
+    Local,
+    Outside,
+}
+
+/// A tool's MCP annotations (`ToolAnnotations`, MCP 2025-06-18).
+pub(crate) fn annotations(title: &str, effect: Effect, reach: Reach) -> Value {
+    json!({
+        "title": title,
+        "readOnlyHint": effect == Effect::Reads,
+        "destructiveHint": effect == Effect::Replaces,
+        "idempotentHint": effect == Effect::Reads,
+        "openWorldHint": reach == Reach::Outside,
+    })
+}
+
 /// JSON Schema definitions for the 11 Pathfinder tools (shared by MCP `tools/list`
 /// and `pathfinder tool --list`).
 ///
@@ -169,6 +202,8 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "pathfinder_session",
+            // `start` with a map replaces the session's map, as `pathfinder_map set` does.
+            "annotations": annotations("Pathfinder session", Effect::Replaces, Reach::Local),
             "description": "start: open or resume a session (turns on the edit guard); pass `map` to set the map in the same call. status: current state. end: close it. Returns: session state and workspace files (start), the first part's focus (start with map), or /why and coverage (end).",
             "inputSchema": {
                 "type": "object",
@@ -186,6 +221,8 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_map",
+            // `set` replaces the map and its parts' logs; `change` can remove parts.
+            "annotations": annotations("Task map", Effect::Replaces, Reach::Local),
             "description": "set: the task map, parts in dependency order on 1-4 core concepts each. change: apply a change the user accepted. focus: switch part. Returns: the map and the active part's focus, or validation errors.",
             "inputSchema": {
                 "type": "object",
@@ -204,6 +241,8 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_source",
+            // Records what was read and searched; `web` searches the web.
+            "annotations": annotations("Find and open sources", Effect::Writes, Reach::Outside),
             "description": "find: search workspace files and PDFs. open: files, line ranges or PDF pages. verify: check quotes word for word. web: search papers and the web. Returns: verbatim text with locations.",
             "inputSchema": {
                 "type": "object",
@@ -226,6 +265,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_record_event",
+            "annotations": annotations("Record a learning event", Effect::Writes, Reach::Local),
             "description": "Record what the user did or was given: `told` before any /tell answer, `claim`/`retract_claim` for \"I already know this\" and /undo. Never a pass or fail.",
             "inputSchema": {
                 "type": "object",
@@ -246,6 +286,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_report",
+            "annotations": annotations("Understanding record and coverage", Effect::Reads, Reach::Local),
             "description": "why: the understanding record (shown, claimed, told, delegated). coverage: how much of the working tree the user can vouch for, per file.",
             "inputSchema": {
                 "type": "object",
@@ -259,6 +300,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_start",
+            "annotations": annotations("Open an understanding check", Effect::Writes, Reach::Local),
             "description": "Open an understanding check. Main thread: part_id and summary; returns target concepts and whether the candidate should be flawed. Examiner subagent: also candidate, flawed, key_reason; returns only secret_id and the candidate.",
             "inputSchema": {
                 "type": "object",
@@ -275,6 +317,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_secret_for_judge",
+            "annotations": annotations("Read a check's answer key", Effect::Reads, Reach::Local),
             "description": "Judge subagent only, never the main thread: read the hidden key for a waiting check. Returns: candidate or question, and the key.",
             "inputSchema": {
                 "type": "object",
@@ -284,6 +327,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_check_judge",
+            "annotations": annotations("Record a check's verdict", Effect::Writes, Reach::Local),
             "description": "Record the Judge subagent's grading of the user's verdict; retires the check. Set is_judgment=false if the message was not a verdict. Returns: pass and feedback.",
             "inputSchema": {
                 "type": "object",
@@ -301,6 +345,8 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_gate_check",
+            // The draft goes to the decision model.
+            "annotations": annotations("Check a draft reply", Effect::Reads, Reach::Outside),
             "description": "While a check is waiting, test a draft reply for hints at the answer before sending it. Returns: allowed, or the fixed reply to send instead.",
             "inputSchema": {
                 "type": "object",
@@ -314,6 +360,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_work_begin",
+            "annotations": annotations("Hand off or delegate a part", Effect::Writes, Reach::Local),
             "description": "Open an edit grant for a part. handoff: the user has shown they understand it (refused otherwise). delegate: handed over without understanding; never vouched.",
             "inputSchema": {
                 "type": "object",
@@ -328,6 +375,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pathfinder_work_finish",
+            "annotations": annotations("Finish the edits for a part", Effect::Writes, Reach::Local),
             "description": "Call alone, after every edit has completed: records the changes in the ledger and closes the grant. Handoff: in_review, then approve or object only after the user's own /approve or /object; never approve on your own.",
             "inputSchema": {
                 "type": "object",
@@ -353,7 +401,11 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: Value) -> Result<Val
         "pathfinder_source" => source_tool(ctx, args).await,
         "pathfinder_report" => match action(&args, "view")?.as_str() {
             "why" => why(ctx, args),
-            "coverage" => coverage(ctx, args),
+            // Read-only, as its annotations say.
+            "coverage" if args.get("export").is_some_and(|e| e != false) => {
+                bail!("the report tool doesn't export; run `pathfinder coverage --export`")
+            }
+            "coverage" => coverage_value(&ctx.store, &ctx.resolve_workspace(&args), false),
             other => bail!("unknown view `{other}`; use why or coverage"),
         },
         "pathfinder_work_begin" => match action(&args, "kind")?.as_str() {
@@ -3259,6 +3311,96 @@ mod tests {
                 "pathfinder_work_finish",
             ]
         );
+    }
+
+    /// Hosts decide from a tool's annotations what to confirm before a
+    /// call; one without them is treated as a write.
+    #[test]
+    fn every_tool_says_what_it_does() {
+        for def in tool_definitions() {
+            let name = def["name"].as_str().unwrap();
+            let a = &def["annotations"];
+            assert!(
+                a["title"].as_str().is_some_and(|t| !t.is_empty()),
+                "{name} has no title"
+            );
+            for hint in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(a[hint].is_boolean(), "{name} lacks {hint}");
+            }
+        }
+    }
+
+    /// Changing what one of these tools writes means changing its hints.
+    #[test]
+    fn the_hints_match_what_each_tool_does() {
+        let defs = tool_definitions();
+        let with = |hint: &str| -> Vec<&str> {
+            defs.iter()
+                .filter(|d| d["annotations"][hint] == true)
+                .map(|d| d["name"].as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            with("readOnlyHint"),
+            [
+                "pathfinder_report",
+                "pathfinder_check_secret_for_judge",
+                "pathfinder_gate_check",
+            ]
+        );
+        // `start` with a map and `set` replace the map and its parts' logs;
+        // `change` can remove parts.
+        assert_eq!(
+            with("destructiveHint"),
+            ["pathfinder_session", "pathfinder_map"]
+        );
+        assert_eq!(
+            with("openWorldHint"),
+            ["pathfinder_source", "pathfinder_gate_check"]
+        );
+    }
+
+    /// The listed report tool is read-only, so it doesn't take the old
+    /// coverage tool's `export`, which writes `.pathfinder/coverage.json`.
+    #[tokio::test]
+    async fn the_report_tool_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("pf-rep-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        let ctx = test_ctx(&dir);
+        let exported = dir.join(".pathfinder").join("coverage.json");
+
+        let refused = call_tool(
+            &ctx,
+            "pathfinder_report",
+            json!({"view": "coverage", "export": true}),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("coverage --export"));
+        assert!(!exported.exists());
+
+        let out = call_tool(&ctx, "pathfinder_report", json!({"view": "coverage"}))
+            .await
+            .unwrap();
+        assert_eq!(out["is_git_repo"], true, "{out}");
+        assert!(out["exported"].is_null());
+        assert!(!exported.exists());
+
+        // The 0.5 name, which no host lists, still exports.
+        call_tool(&ctx, "pathfinder_coverage", json!({"export": true}))
+            .await
+            .unwrap();
+        assert!(exported.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

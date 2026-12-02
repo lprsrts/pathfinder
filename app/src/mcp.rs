@@ -640,6 +640,14 @@ mod tests {
         );
         let view_tool = tools.iter().find(|t| t["name"] == mcp_view::TOOL).unwrap();
         assert_eq!(view_tool["_meta"]["ui"]["visibility"], json!(["app"]));
+        // Every listed tool tells the host what it does, the page's too.
+        for tool in tools {
+            let a = &tool["annotations"];
+            assert!(a["title"].is_string(), "{} has no title", tool["name"]);
+            assert!(a["readOnlyHint"].is_boolean(), "{}", tool["name"]);
+        }
+        assert_eq!(view_tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(view_tool["annotations"]["openWorldHint"], false);
 
         assert_eq!(r[2]["result"]["resources"][0]["uri"], mcp_view::URI);
         let page = &r[3]["result"]["contents"][0];
