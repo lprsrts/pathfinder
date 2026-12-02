@@ -20,4 +20,3 @@
 
 # Harness eval run output
 /evals/harness/results/
-__pycache__/
