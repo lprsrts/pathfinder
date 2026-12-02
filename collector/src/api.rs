@@ -234,8 +234,8 @@ async fn cache_headers(req: Request, next: Next) -> Response {
 }
 
 /// Counts downloads of the installer and releases by app version (from the
-/// user agent), so adoption shows without any install id. The home page reads
-/// latest.json to show the newest release; that isn't a download, and counting
+/// user agent), so adoption shows without any install id. A page on this
+/// site reading latest.json (none does today) isn't a download, and counting
 /// it would blur the installers' fetches, so the browser's own same-origin
 /// fetches aren't counted. curl and PowerShell never send `Sec-Fetch-Site`.
 async fn count_fetches(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
@@ -897,8 +897,9 @@ async fn join_page(
          <tr><td>Your session histories (content)</td><td>{histories}</td></tr></table>\
          <p class=\"meta\">You chose these in Pathfinder, and can change them there any time \
          (<code>pathfinder data</code>). Linking also turns on the shared gate: if you have no decision key of your own, \
-         the terminal app’s gate check goes through my server to TypeSafe. My server passes it on \
-         without storing or logging it. \
+         Pathfinder’s gate check, in the terminal app or your harness, goes through my server \
+         to TypeSafe. My server passes it on \
+         without storing or logging it, and only counts checks per person per day. \
          <a href=\"/privacy/\">Privacy notice</a></p>\
          <form method=\"post\" action=\"/join\"><input type=\"hidden\" name=\"code\" value=\"{code}\">\
          <button type=\"submit\">Link this computer</button></form>",
@@ -972,71 +973,24 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
 <link rel="apple-touch-icon" href="/icon-180.png">
 <title>{title} · Pathfinder</title>
 <style>
-  /* The website's paper, ink, grain, bar and grid (public/index.html). */
-  :root {{ color-scheme: light dark; --paper: #f2efe7; --ink: #141311; --ink-2: rgba(20, 19, 17, .7); --rule: rgba(20, 19, 17, .2);
-    --serif: "Iowan Old Style", "Noto Serif Display", "Sitka Display", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
-    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-    --pad: clamp(1.1rem, 4vw, 3rem);
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .07 0 0 0 0 .06 0 0 0 .3 -.11'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-    --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-opacity='0'/%3E%3Cstop offset='.5'/%3E%3Cstop offset='1' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0.5 0V17.5H18' fill='none' stroke='%23000' stroke-opacity='0.9'/%3E%3Cg stroke='url(%23f)' fill='none'%3E%3Cpath d='M2.2 17.5L0.5 -32.2' stroke-opacity='0.11'/%3E%3Cpath d='M2.6 17.5L0.5 -22.2' stroke-opacity='0.34'/%3E%3Cpath d='M3.2 17.5L0.5 -14.2' stroke-opacity='0.56'/%3E%3Cpath d='M3.8 17.5L0.5 -7.8' stroke-opacity='0.60'/%3E%3Cpath d='M4.7 17.5L0.5 -2.7' stroke-opacity='0.60'/%3E%3Cpath d='M5.7 17.5L0.5 1.4' stroke-opacity='0.60'/%3E%3Cpath d='M7.1 17.5L0.5 4.6' stroke-opacity='0.60'/%3E%3Cpath d='M8.7 17.5L0.5 7.2' stroke-opacity='0.60'/%3E%3Cpath d='M10.8 17.5L0.5 9.3' stroke-opacity='0.60'/%3E%3Cpath d='M13.4 17.5L0.5 10.9' stroke-opacity='0.60'/%3E%3Cpath d='M16.6 17.5L0.5 12.3' stroke-opacity='0.60'/%3E%3Cpath d='M20.7 17.5L0.5 13.3' stroke-opacity='0.60'/%3E%3Cpath d='M25.8 17.5L0.5 14.2' stroke-opacity='0.60'/%3E%3Cpath d='M32.2 17.5L0.5 14.8' stroke-opacity='0.56'/%3E%3Cpath d='M40.2 17.5L0.5 15.4' stroke-opacity='0.34'/%3E%3Cpath d='M50.2 17.5L0.5 15.8' stroke-opacity='0.11'/%3E%3C/g%3E%3C/svg%3E"); }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --paper: #141311; --ink: #ebe7dc; --ink-2: rgba(235, 231, 220, .7); --rule: rgba(235, 231, 220, .2);
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .9 0 0 0 0 .86 0 0 0 .22 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }} }}
-  * {{ box-sizing: border-box; }}
-  html {{ background: var(--paper); }}
-  body {{ margin: 0; color: var(--ink); background: var(--grain); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }}
-  a {{ color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }}
-  a:hover {{ text-decoration-thickness: 2px; }}
-  :focus-visible {{ outline: 1px solid currentColor; outline-offset: 3px; }}
-  code {{ font: .86em var(--mono); overflow-wrap: anywhere; }}
-  .wrap {{ max-width: 78rem; margin: 0 auto; padding: 0 var(--pad); }}
-  .label {{ font: 500 .72rem/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }}
-  .glyph {{ display: inline-block; flex: none; background: currentColor; -webkit-mask: var(--mark) no-repeat; mask: var(--mark) no-repeat; }}
-  .bar {{ border-bottom: 1px solid var(--rule); }}
-  .bar .wrap {{ display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: .9rem; }}
-  .mark {{ display: inline-flex; align-items: flex-end; gap: .5rem; font: 400 1.35rem/1 var(--serif); text-decoration: none; }}
-  .mark .glyph {{ width: 18px; height: 18px; margin-bottom: .12em; }}
-  .bar nav {{ display: flex; gap: 1.4rem; }}
-  .bar nav a {{ text-decoration: none; }}
-  .head {{ display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 1.5rem; padding-top: clamp(2.5rem, 7vw, 5rem); padding-bottom: 4rem; }}
-  .side {{ grid-column: 1 / span 3; padding-top: .7rem; }}
-  .side svg {{ display: block; width: 100%; max-width: 15rem; height: auto; margin-top: 1rem; color: var(--ink); }}
-  .body {{ grid-column: 4 / span 6; min-width: 0; }}
-  h1 {{ font: 300 clamp(2.3rem, 5vw, 3.4rem)/1.05 var(--serif); letter-spacing: -.012em; margin: 0 0 1.4rem; }}
-  p {{ margin: 0 0 1rem; }}
-  .meta {{ font-size: .92rem; color: var(--ink-2); }}
-  /* The code to compare is the one thing on the page that matters: a
-     hairline frame around it. */
-  .code {{ font: 400 clamp(1.8rem, 8vw, 2.6rem)/1.2 var(--mono); letter-spacing: .12em; margin: .6rem 0 1.2rem; padding: .9rem 1rem; border: 1px solid var(--ink); overflow-wrap: anywhere; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 1.2rem 0; border-top: 1px solid var(--rule); }}
-  td {{ padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--rule); vertical-align: baseline; }}
-  td:last-child {{ text-align: right; font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; }}
-  /* Framed like the home page's copy buttons, so signing in looks like the
-     same site, and full width, so it is easy to hit on a phone. */
-  button {{ display: flex; justify-content: space-between; align-items: center; width: 100%; font: 500 .72rem/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink); background: transparent; border: 1px solid var(--ink); border-radius: 0; padding: 1.05rem 1.1rem; margin-top: 1rem; cursor: pointer; }}
-  /* The arrow is decoration, so it gets empty alt text and isn't read out;
-     browsers that don't know the syntax keep the first value. */
-  button::after {{ content: "→"; content: "→" / ""; font-size: 1rem; letter-spacing: 0; }}
-  button:hover {{ background: rgba(127, 127, 127, .12); }}
-  footer {{ border-top: 1px solid var(--rule); padding: 1.6rem 0 2.4rem; }}
-  footer .wrap {{ display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }}
-  footer nav {{ display: flex; gap: 1.2rem; flex-wrap: wrap; }}
-  @media (max-width: 60rem) {{
-    .side, .body {{ grid-column: 1 / -1; }}
-    .side {{ display: flex; justify-content: space-between; align-items: flex-start; padding: 0 0 1.5rem; }}
-    .side svg {{ width: 6rem; margin: 0; }}
-  }}
-  @media (max-width: 38rem) {{ body {{ font-size: 16px; }} }}
+  :root {{ color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --muted: #6e6e73; --rule: #e5e5ea; --accent: #0a66d8; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --fg: #f5f5f7; --bg: #111; --muted: #a1a1a6; --rule: #333; --accent: #4c9bff; }} }}
+  body {{ margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
+  main {{ max-width: 34rem; margin: 0 auto; padding: 3rem 1rem 4rem; }}
+  h1 {{ font-size: 1.5rem; margin: 0 0 1rem; }}
+  .meta {{ color: var(--muted); font-size: .95rem; }}
+  .code {{ font: 600 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; margin: .5rem 0 1rem; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; }}
+  td {{ padding: .4rem .75rem .4rem 0; border-bottom: 1px solid var(--rule); }}
+  td:last-child {{ text-align: right; }}
+  code {{ font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }}
+  button {{ font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: .7rem 1.2rem; margin-top: 1rem; cursor: pointer; width: 100%; }}
+  a {{ color: var(--accent); }}
 </style></head>
-<body><header class="bar"><div class="wrap"><a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>Pathfinder</a>
-<nav class="label" aria-label="Site"><a href="/#setup">Start</a><a href="/#data">Data</a><a href="{source}">Source</a></nav></div></header>
-<main class="wrap head"><div class="side"><p class="label">Beta sign-in</p>
-<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180" aria-hidden="true"><defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0"/><stop offset=".5" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="M0.5 0V179.5H240" fill="none" stroke="currentColor" stroke-opacity="0.6"/><g stroke="url(#f)" fill="none"><path d="M14.1 179.5L0.5 -515.2" stroke-opacity="0.02"/><path d="M15 179.5L0.5 -470.4" stroke-opacity="0.05"/><path d="M16 179.5L0.5 -428.5" stroke-opacity="0.09"/><path d="M17.1 179.5L0.5 -389.2" stroke-opacity="0.12"/><path d="M18.3 179.5L0.5 -352.6" stroke-opacity="0.16"/><path d="M19.5 179.5L0.5 -318.3" stroke-opacity="0.19"/><path d="M20.8 179.5L0.5 -286.2" stroke-opacity="0.23"/><path d="M22.2 179.5L0.5 -256.1" stroke-opacity="0.26"/><path d="M23.7 179.5L0.5 -228" stroke-opacity="0.30"/><path d="M25.3 179.5L0.5 -201.7" stroke-opacity="0.33"/><path d="M27 179.5L0.5 -177.2" stroke-opacity="0.37"/><path d="M28.8 179.5L0.5 -154.2" stroke-opacity="0.40"/><path d="M30.8 179.5L0.5 -132.6" stroke-opacity="0.42"/><path d="M32.9 179.5L0.5 -112.5" stroke-opacity="0.42"/><path d="M35.1 179.5L0.5 -93.7" stroke-opacity="0.42"/><path d="M37.5 179.5L0.5 -76.1" stroke-opacity="0.42"/><path d="M40 179.5L0.5 -59.6" stroke-opacity="0.42"/><path d="M42.7 179.5L0.5 -44.2" stroke-opacity="0.42"/><path d="M45.7 179.5L0.5 -29.7" stroke-opacity="0.42"/><path d="M48.8 179.5L0.5 -16.2" stroke-opacity="0.42"/><path d="M52.1 179.5L0.5 -3.6" stroke-opacity="0.42"/><path d="M55.7 179.5L0.5 8.2" stroke-opacity="0.42"/><path d="M59.5 179.5L0.5 19.2" stroke-opacity="0.42"/><path d="M63.5 179.5L0.5 29.6" stroke-opacity="0.42"/><path d="M67.9 179.5L0.5 39.2" stroke-opacity="0.42"/><path d="M72.5 179.5L0.5 48.3" stroke-opacity="0.42"/><path d="M77.5 179.5L0.5 56.8" stroke-opacity="0.42"/><path d="M82.8 179.5L0.5 64.7" stroke-opacity="0.42"/><path d="M88.5 179.5L0.5 72.1" stroke-opacity="0.42"/><path d="M94.5 179.5L0.5 79" stroke-opacity="0.42"/><path d="M101 179.5L0.5 85.5" stroke-opacity="0.42"/><path d="M107.9 179.5L0.5 91.5" stroke-opacity="0.42"/><path d="M115.3 179.5L0.5 97.2" stroke-opacity="0.42"/><path d="M123.2 179.5L0.5 102.5" stroke-opacity="0.42"/><path d="M131.7 179.5L0.5 107.5" stroke-opacity="0.42"/><path d="M140.8 179.5L0.5 112.1" stroke-opacity="0.42"/><path d="M150.4 179.5L0.5 116.5" stroke-opacity="0.42"/><path d="M160.8 179.5L0.5 120.5" stroke-opacity="0.42"/><path d="M171.8 179.5L0.5 124.3" stroke-opacity="0.42"/><path d="M183.6 179.5L0.5 127.9" stroke-opacity="0.42"/><path d="M196.2 179.5L0.5 131.2" stroke-opacity="0.42"/><path d="M209.7 179.5L0.5 134.3" stroke-opacity="0.42"/><path d="M224.2 179.5L0.5 137.3" stroke-opacity="0.42"/><path d="M239.6 179.5L0.5 140" stroke-opacity="0.42"/><path d="M256.1 179.5L0.5 142.5" stroke-opacity="0.42"/><path d="M273.7 179.5L0.5 144.9" stroke-opacity="0.42"/><path d="M292.5 179.5L0.5 147.1" stroke-opacity="0.42"/><path d="M312.6 179.5L0.5 149.2" stroke-opacity="0.42"/><path d="M334.2 179.5L0.5 151.2" stroke-opacity="0.40"/><path d="M357.2 179.5L0.5 153" stroke-opacity="0.37"/><path d="M381.7 179.5L0.5 154.7" stroke-opacity="0.33"/><path d="M408 179.5L0.5 156.3" stroke-opacity="0.30"/><path d="M436.1 179.5L0.5 157.8" stroke-opacity="0.26"/><path d="M466.2 179.5L0.5 159.2" stroke-opacity="0.23"/><path d="M498.3 179.5L0.5 160.5" stroke-opacity="0.19"/><path d="M532.6 179.5L0.5 161.7" stroke-opacity="0.16"/><path d="M569.2 179.5L0.5 162.9" stroke-opacity="0.12"/><path d="M608.5 179.5L0.5 164" stroke-opacity="0.09"/><path d="M650.4 179.5L0.5 165" stroke-opacity="0.05"/><path d="M695.2 179.5L0.5 165.9" stroke-opacity="0.02"/><path d="M26.4 179.5L0.5 -1059.4" stroke-opacity="0.02"/><path d="M30.1 179.5L0.5 -904.8" stroke-opacity="0.06"/><path d="M34.4 179.5L0.5 -769.4" stroke-opacity="0.10"/><path d="M39.2 179.5L0.5 -651" stroke-opacity="0.14"/><path d="M44.7 179.5L0.5 -547.3" stroke-opacity="0.18"/><path d="M51 179.5L0.5 -456.6" stroke-opacity="0.22"/><path d="M58.2 179.5L0.5 -377.2" stroke-opacity="0.24"/><path d="M66.4 179.5L0.5 -307.7" stroke-opacity="0.24"/><path d="M75.8 179.5L0.5 -246.9" stroke-opacity="0.24"/><path d="M86.6 179.5L0.5 -193.7" stroke-opacity="0.24"/><path d="M98.9 179.5L0.5 -147.1" stroke-opacity="0.24"/><path d="M112.9 179.5L0.5 -106.3" stroke-opacity="0.24"/><path d="M128.9 179.5L0.5 -70.6" stroke-opacity="0.24"/><path d="M147.2 179.5L0.5 -39.4" stroke-opacity="0.24"/><path d="M168.2 179.5L0.5 -12.1" stroke-opacity="0.24"/><path d="M192.1 179.5L0.5 11.8" stroke-opacity="0.24"/><path d="M219.4 179.5L0.5 32.8" stroke-opacity="0.24"/><path d="M250.6 179.5L0.5 51.1" stroke-opacity="0.24"/><path d="M286.3 179.5L0.5 67.1" stroke-opacity="0.24"/><path d="M327.1 179.5L0.5 81.1" stroke-opacity="0.24"/><path d="M373.7 179.5L0.5 93.4" stroke-opacity="0.24"/><path d="M426.9 179.5L0.5 104.2" stroke-opacity="0.24"/><path d="M487.7 179.5L0.5 113.6" stroke-opacity="0.24"/><path d="M557.2 179.5L0.5 121.8" stroke-opacity="0.24"/><path d="M636.6 179.5L0.5 129" stroke-opacity="0.22"/><path d="M727.3 179.5L0.5 135.3" stroke-opacity="0.18"/><path d="M831 179.5L0.5 140.8" stroke-opacity="0.14"/><path d="M949.4 179.5L0.5 145.6" stroke-opacity="0.10"/><path d="M1084.8 179.5L0.5 149.9" stroke-opacity="0.06"/><path d="M1239.4 179.5L0.5 153.6" stroke-opacity="0.02"/></g></svg></div>
-<div class="body"><h1>{title}</h1>
+<body><main><h1>{title}</h1>
 {body}
-</div></main>
-<footer><div class="wrap"><span class="label">Built by Alper Sarıtaş</span><nav class="label" aria-label="Links"><a href="/privacy/">Privacy</a><a href="{source}">Source</a></nav></div></footer>
-</body></html>"#,
+<p class="meta"><a href="/">Pathfinder</a> · <a href="/privacy/">Privacy</a> · <a href="{source}">Source</a></p>
+</main></body></html>"#,
         title = esc(title),
         source = env!("CARGO_PKG_REPOSITORY"),
     );
