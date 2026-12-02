@@ -447,9 +447,16 @@
     return c ? c.label : id;
   }
 
+  // Hosts that can't keep a check's key from the model talking to you get no
+  // checks (the server refuses them), so the view mustn't send people to one.
+  // A server from before the flag sends none: checks ran everywhere then.
+  var WHERE = "Claude Code, Codex or the Pathfinder terminal app";
+  var ELSEWHERE = "Checks run in " + WHERE + ", not in this app.";
+
   // The one thing to do now, in plain words: { title, text, part }.
   function nextAction(view) {
     var parts = view.parts || [];
+    var here = view.checks_here !== false;
     if (view.ended) {
       // The line under the map already sums up parts and concepts. The
       // history is the folder's: only this session's checks count here.
@@ -463,6 +470,7 @@
     var part = byId(parts)[view.active_part];
     if (view.check_waiting) {
       var on = byId(parts)[view.check_waiting_part] || part;
+      if (!here) return { part: on, kind: "check", title: "A check is waiting in another app", text: "Give your verdict where it was asked. This app can't judge it." };
       return { part: on, kind: "check", title: "A check is waiting for your verdict", text: "Say in the chat whether it's right, and why." };
     }
     var next = ready(parts)[0] || parts.filter(function (p) { return p.status === "open"; })[0];
@@ -479,15 +487,16 @@
     var st = stages(view, part);
     if (st.check === "failed") {
       var shaky = (part.concepts || []).filter(function (id) { return conceptState(byId(view.concepts)[id]) === "shaky"; });
-      return { part: part, concept: shaky[0] || null, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "You got the last check here wrong. Tell the agent what you see differently now; another check follows." };
+      return { part: part, concept: shaky[0] || null, title: "Go back over " + (shaky.length ? label(view, shaky[0]) : "this part"), text: "You got the last check here wrong. Tell the agent what you see differently now; " + (here ? "another check follows." : "the next check runs in " + WHERE + ", not in this app.") };
     }
     // A passed check can leave a part open: it didn't cover every concept.
     var left = unchecked(view, part);
     if (st.check === "passed" && left.length) {
-      return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." };
+      return { part: part, title: (left.length === 1 ? "One concept" : left.length + " concepts") + " still to check", text: left.map(function (id) { return label(view, id); }).join(", ") + ". The part counts as understood once every concept in it is shown." + (here ? "" : " " + ELSEWHERE) };
     }
     if (!st.logged) return { part: part, title: "Work through it and log your thinking", text: "Tell the agent what you notice and why, as you go." };
-    if (!st.summary) return { part: part, title: "Put the part in your own words", text: "Then ask for a check: you'll judge a worked answer." };
+    if (!st.summary) return { part: part, title: "Put the part in your own words", text: here ? "Then ask for a check: you'll judge a worked answer." : "A check comes after that. " + ELSEWHERE };
+    if (!here) return { part: part, title: "Checks don't run in this app", text: "Pathfinder can't be sure this app keeps a check's answer key from the model you're talking to. They run in " + WHERE + ". Until you pass one, this part stays open." };
     return { part: part, title: "Ask for a check", text: "You'll judge a worked answer and say why it's right or wrong." };
   }
 

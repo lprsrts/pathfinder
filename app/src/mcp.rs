@@ -312,7 +312,7 @@ pub async fn handle_line(ctx: &ToolContext, conn: &mut Connection, line: &str) -
                 .unwrap_or_else(|| json!({}));
             // The page's own call: not the agent's, so it isn't counted.
             if conn.shows_views && name == mcp_view::TOOL {
-                return Some(json_rpc_ok(id, mcp_view::call(ctx, &arguments)));
+                return Some(json_rpc_ok(id, mcp_view::call(ctx, conn.host, &arguments)));
             }
             conn.tool_calls += 1;
             let for_history = telemetry::histories_enabled().then(|| arguments.clone());
@@ -710,6 +710,50 @@ mod tests {
         }
     }
 
+    /// A client that calls tools without `initialize` hasn't said what it
+    /// is, so it gets no checks either.
+    #[tokio::test]
+    async fn a_client_that_never_initializes_gets_no_checks() {
+        let dir = std::env::temp_dir().join(format!("pf-noinit-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut frames = mapped(1);
+        frames.extend([
+            call(3, "pathfinder_check_start", json!({"part_id": "tides"})),
+            submit_candidate(4),
+        ]);
+        let (conn, r) = replies_on(store.clone(), &dir, &frames).await;
+        assert_eq!(conn.host, Host::WithoutSubagents);
+        assert_eq!(r[1]["result"]["isError"], false, "{}", r[1]);
+        for reply in &r[2..] {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert_eq!(body(reply)["error"], tool_api::NO_CHECKS_HERE);
+        }
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM secrets"), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The session view in a chat app that shows MCP Apps pages: it's told
+    /// checks can't run here, so it doesn't send people to one.
+    #[tokio::test]
+    async fn the_view_knows_when_checks_cant_run_here() {
+        let ui = json!({"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}});
+        for (client, here) in [("claude-ai", false), ("claude-code", true)] {
+            let dir =
+                std::env::temp_dir().join(format!("pf-viewhost-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut frames = vec![init_from(json!({"name": client}), ui.clone())];
+            frames.extend(mapped(2));
+            frames.push(call(4, mcp_view::TOOL, json!({})));
+            let (conn, r) = replies(&dir, &frames).await;
+            assert!(conn.shows_views);
+            let view = &r[3]["result"]["structuredContent"];
+            assert_eq!(view["has_session"], true, "{client}: {view}");
+            assert_eq!(view["checks_here"], here, "{client}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
     #[tokio::test]
     async fn a_waiting_check_stays_closed_to_a_host_without_subagents() {
         let dir = std::env::temp_dir().join(format!("pf-shared-{}", uuid::Uuid::new_v4().simple()));
@@ -951,6 +995,7 @@ mod tests {
         assert_eq!(r[4]["error"]["code"], -32002);
 
         assert_eq!(r[5]["result"]["structuredContent"]["has_session"], false);
+        assert_eq!(r[5]["result"]["structuredContent"]["checks_here"], true);
 
         assert_eq!(r[9]["result"]["isError"], false, "{}", r[9]);
         let view = &r[10]["result"]["structuredContent"];

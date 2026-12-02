@@ -598,19 +598,31 @@ pub async fn tool(args: &[String]) -> Result<()> {
         &crate::config::Config::load().db_path,
         crate::telemetry::QUICK_WAIT,
     );
-    // `pathfinder tool` is how Pi's extension calls Pathfinder; it runs the
-    // Examiner and Judge as separate `pi -p` processes.
-    let result = crate::telemetry::plugin::call_tool(
-        &ctx,
+    let result = run_tool(&ctx, &name, parsed).await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+/// One `pathfinder tool` call. Its callers are Pi's extension, which runs
+/// the Examiner and Judge as separate `pi -p` processes, and any harness the
+/// skill sends here when its MCP connection is down. A command line can't
+/// tell which app ran it, so the check tools aren't refused here: an app
+/// refused over MCP that can run shell commands could still open a check
+/// this way (honesty-boundaries.md says so).
+async fn run_tool(
+    ctx: &crate::tool_api::ToolContext,
+    name: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value> {
+    crate::telemetry::plugin::call_tool(
+        ctx,
         crate::tool_api::Host::WithSubagents,
-        &name,
-        parsed,
+        name,
+        args,
         crate::telemetry::plugin::harness_from_env(),
         pathfinder_schema::ToolVia::Cli,
     )
-    .await?;
-    println!("{}", serde_json::to_string_pretty(&result)?);
-    Ok(())
+    .await
 }
 
 /// `pathfinder data`: what Pathfinder may send, and changing it.
@@ -848,6 +860,90 @@ pub async fn data(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::models_by_account;
+
+    /// Pi has no MCP connection: it opens and judges checks through
+    /// `pathfinder tool`, which must keep working for it.
+    #[tokio::test]
+    async fn the_command_line_still_opens_and_judges_a_check() {
+        use std::sync::Arc;
+
+        use futures_util::future::BoxFuture;
+        use serde_json::json;
+
+        use crate::engine::{Engine, EngineRequest, StreamSink};
+
+        struct NoEngine;
+        impl Engine for NoEngine {
+            fn run_text<'a>(
+                &'a self,
+                _req: &'a EngineRequest,
+                _sink: StreamSink,
+            ) -> BoxFuture<'a, anyhow::Result<String>> {
+                Box::pin(async { anyhow::bail!("no engine") })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("pf-cli-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let rt = Arc::new(
+            crate::runtime::Runtime::new(store.clone(), Arc::new(NoEngine)).with_config(|| {
+                crate::config::Config {
+                    models: vec![],
+                    discover: false,
+                    ..crate::config::Config::default()
+                }
+            }),
+        );
+        let ctx =
+            crate::tool_api::ToolContext::with_runtime(rt, store.clone(), dir.clone()).unwrap();
+        let call = |name: &'static str, args: serde_json::Value| super::run_tool(&ctx, name, args);
+
+        call(
+            "pathfinder_session",
+            json!({"action": "start", "goal": "Learn tides"}),
+        )
+        .await
+        .unwrap();
+        call(
+            "pathfinder_map",
+            json!({
+                "action": "set",
+                "brief": "One part.",
+                "concepts": [{"id": "pull", "label": "The Moon's pull", "domain": "tides"}],
+                "parts": [{"id": "tides", "title": "Why tides happen", "concepts": ["pull"]}]
+            }),
+        )
+        .await
+        .unwrap();
+        let opened = call(
+            "pathfinder_check_start",
+            json!({
+                "part_id": "tides",
+                "subagent": true,
+                "candidate": "Tides come from wind pushing the sea.",
+                "flawed": true,
+                "key_reason": "The Moon's pull, not wind."
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(opened["secret_id"].is_string(), "{opened}");
+        let judged = call(
+            "pathfinder_check_judge",
+            json!({
+                "subagent": true,
+                "user_judgment": "Wrong, it's the Moon.",
+                "pass": true,
+                "feedback": "Right: the Moon's pull."
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged["is_judgment"], true, "{judged}");
+        assert_eq!(judged["judged_by"], "host_subagent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn models_print_in_sections_by_account() {
