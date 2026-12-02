@@ -404,28 +404,22 @@ impl Runtime {
         self.store.load_session(id)
     }
 
-    /// The threads opened in `cwd`, most recently active first.
+    /// The threads in the project `cwd` belongs to (from any of its
+    /// subfolders), most recently active first.
     pub fn sessions_in(&self, cwd: &std::path::Path) -> Vec<Session> {
-        let mut all: Vec<Session> = self
-            .store
-            .all_sessions()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| s.cwd == cwd)
-            .collect();
-        all.reverse();
-        all
+        self.threads_in(cwd).into_iter().map(|(s, _)| s).collect()
     }
 
-    /// The threads in `cwd` with the seconds since each was last saved,
-    /// the most recent first.
+    /// The threads in the project `cwd` belongs to with the seconds since
+    /// each was last saved, the most recent first.
     pub fn threads_in(&self, cwd: &std::path::Path) -> Vec<(Session, u64)> {
+        let ids = self.store.project_session_ids(cwd).unwrap_or_default();
         let mut all: Vec<(Session, u64)> = self
             .store
             .all_sessions_aged()
             .unwrap_or_default()
             .into_iter()
-            .filter(|(s, _)| s.cwd == cwd)
+            .filter(|(s, _)| ids.contains(&s.id))
             .collect();
         all.reverse();
         all
@@ -1515,6 +1509,35 @@ mod command_tests {
         }
     }
 
+    #[test]
+    fn a_subfolder_lists_the_threads_of_its_repo() {
+        let dir =
+            std::env::temp_dir().join(format!("pf-threads-{}", uuid::Uuid::new_v4().simple()));
+        let repo = dir.join("repo");
+        let sub = repo.join("src");
+        let other = dir.join("other");
+        for d in [&repo.join(".git"), &sub, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let rt = Runtime::new(
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(UnusedEngine),
+        );
+        rt.create_session("at-root".into(), repo.clone()).unwrap();
+        rt.create_session("in-sub".into(), sub.clone()).unwrap();
+        rt.create_session("elsewhere".into(), other.clone())
+            .unwrap();
+        let ids = |cwd: &std::path::Path| {
+            let mut ids: Vec<String> = rt.threads_in(cwd).into_iter().map(|(s, _)| s.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&sub), ["at-root", "in-sub"]);
+        assert_eq!(ids(&repo), ["at-root", "in-sub"]);
+        assert_eq!(ids(&other), ["elsewhere"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn runtime_commands_are_case_insensitive() {
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -1651,7 +1674,7 @@ mod command_tests {
         assert_eq!(reloaded.history[3].role, "assistant");
 
         // Raw filename does not pollute `concepts` table.
-        let ws = crate::understanding::workspace_key(&s.cwd);
+        let ws = crate::project::key_for(&s.cwd);
         assert!(store.concepts(&ws).unwrap().is_empty());
         // Read event is still recorded under `sources`.
         let events = store.events(&ws, &["sources".to_string()]).unwrap();

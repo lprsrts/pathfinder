@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::domain::Session;
+use crate::project;
 use crate::secrets::Secret;
 use crate::understanding::{Concept, Event, EventKind, Misconception, NewEvent};
 use crate::validate::Violation;
@@ -35,6 +36,7 @@ impl Store {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
+        store.migrate_projects(Some(&crate::paths::pre_projects_backup(path)))?;
         Ok(store)
     }
 
@@ -44,7 +46,89 @@ impl Store {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
+        store.migrate_projects(None)?;
         Ok(store)
+    }
+
+    /// Sets up projects (see `project`). The first time, a store that holds
+    /// anything is copied to `backup` before any project row is written, so
+    /// the file as it was can be put back by hand. Without that copy the
+    /// projects wait for the next open: until then every read falls back to
+    /// the older keys, which is how older versions read.
+    fn migrate_projects(&self, backup: Option<&Path>) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        if let Some(backup) = backup
+            && !project::migrated(&conn)?
+            && Self::holds_anything(&conn)?
+            && !backup.exists()
+            && let Err(err) = Self::write_backup(&conn, backup)
+        {
+            tracing::warn!("projects not set up yet: {err:#}");
+            conn.execute_batch(project::SCHEMA)?;
+            return Ok(());
+        }
+        project::sync(&mut conn)
+    }
+
+    fn holds_anything(conn: &Connection) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions) OR EXISTS (SELECT 1 FROM events) \
+             OR EXISTS (SELECT 1 FROM ledger)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn write_backup(conn: &Connection, backup: &Path) -> Result<()> {
+        let written = conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy().as_ref()]);
+        // Another process opening the store at the same moment may have
+        // written it first.
+        if let Err(err) = written
+            && !backup.exists()
+        {
+            return Err(err).with_context(|| format!("back up the store to {}", backup.display()));
+        }
+        // The copy holds everything the store does, answer keys included.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(backup, fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("make {} private", backup.display()))?;
+        }
+        Ok(())
+    }
+
+    /// The key of the project a scope string belongs to, or the string itself
+    /// when it isn't listed yet.
+    fn scope_of(conn: &Connection, workspace: &str) -> Result<String> {
+        Ok(conn
+            .query_row(
+                "SELECT p.key FROM project_keys k JOIN projects p ON p.id = k.project_id \
+                 WHERE k.key = ?1",
+                params![workspace],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| workspace.to_string()))
+    }
+
+    /// The project a call works in (see [`project::resolve`]).
+    pub fn resolve_project(&self, hint: &project::Hint<'_>) -> Result<project::Project> {
+        let conn = self.conn.lock().unwrap();
+        project::resolve(&conn, hint)
+    }
+
+    /// The ids of the sessions in the project `cwd` belongs to.
+    pub fn project_session_ids(&self, cwd: &Path) -> Result<HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let p = project::resolve(
+            &conn,
+            &project::Hint {
+                path: Some(cwd),
+                ..Default::default()
+            },
+        )?;
+        project::session_ids(&conn, &p.id)
     }
 
     /// Runs `f` with exclusive access to the underlying SQLite connection.
@@ -462,6 +546,7 @@ impl Store {
                 json,
             ],
         )?;
+        project::place_session(&conn, &session.id, &session.cwd.to_string_lossy())?;
         Ok(())
     }
 
@@ -577,19 +662,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Global concepts associated with `workspace` (linked directly or
-    /// referenced by events in `workspace`, honoring `concept_id_map`).
+    /// Global concepts used in the project `workspace` belongs to (linked
+    /// under any of its keys or referenced by its events, honoring
+    /// `concept_id_map`).
     pub fn workspace_concepts(&self, workspace: &str) -> Result<Vec<Concept>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT c.id, c.label, c.aliases_json, c.domain, c.created_by \
+        let scope = Self::scope_of(&conn, workspace)?;
+        let mut stmt = conn.prepare(&format!(
+            "WITH keys(key) AS ( \
+                 SELECT ?1 UNION SELECT k.key FROM project_keys k \
+                 JOIN projects p ON p.id = k.project_id WHERE p.key = ?1 \
+             ) \
+             SELECT DISTINCT c.id, c.label, c.aliases_json, c.domain, c.created_by \
              FROM concepts c \
              WHERE EXISTS ( \
                  SELECT 1 FROM workspace_concepts wc \
-                 WHERE wc.workspace = ?1 AND wc.concept_id = c.id \
+                 WHERE wc.workspace IN (SELECT key FROM keys) AND wc.concept_id = c.id \
              ) OR EXISTS ( \
                  SELECT 1 FROM events e \
-                 WHERE e.workspace = ?1 \
+                 WHERE (e.workspace IN (SELECT key FROM keys) OR e.session_id IN ( \
+                     SELECT session_id FROM session_projects WHERE moved_at IS NOT NULL)) \
+                   AND {} = ?1 \
                    AND ( \
                        (e.concept = c.id AND NOT EXISTS ( \
                            SELECT 1 FROM concept_id_map m \
@@ -608,8 +701,9 @@ impl Store {
                    ) \
              ) \
              ORDER BY c.id",
-        )?;
-        let rows = stmt.query_map(params![workspace], |row| {
+            project::EVENT_SCOPE_SQL
+        ))?;
+        let rows = stmt.query_map(params![scope], |row| {
             let aliases: String = row.get(2)?;
             Ok(Concept {
                 id: row.get(0)?,
@@ -741,6 +835,11 @@ impl Store {
     ) -> Result<Vec<i64>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let project = project::project_for_key(&tx, workspace)?;
+        tx.execute(
+            "UPDATE projects SET last_active = ?2 WHERE id = ?1",
+            params![project.id, at],
+        )?;
         let mut ids = Vec::new();
         for e in events {
             tx.execute(
@@ -765,13 +864,18 @@ impl Store {
         Ok(ids)
     }
 
-    /// Every event for `concepts` across ALL workspaces, oldest first.
+    /// Every event for `concepts` in every project, oldest first, each with
+    /// its project's key as `workspace`.
     /// Legacy concept ids disambiguated during migration are resolved to their
     /// canonical `concept` id transparently without mutating `events`.
     pub fn events_for_concepts(&self, concepts: &[String]) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT e.id, e.workspace, e.kind, e.ref, e.detail_json, e.at \
+        Self::events_for_concepts_conn(&conn, concepts)
+    }
+
+    fn events_for_concepts_conn(conn: &Connection, concepts: &[String]) -> Result<Vec<Event>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT e.id, {}, e.kind, e.ref, e.detail_json, e.at \
              FROM events e \
              WHERE ( \
                  e.concept = ?1 \
@@ -790,7 +894,8 @@ impl Store {
                    AND m.concept_id = ?1 \
              ) \
              ORDER BY e.id",
-        )?;
+            project::EVENT_SCOPE_SQL
+        ))?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for c in concepts {
@@ -827,65 +932,15 @@ impl Store {
         Ok(out)
     }
 
-    /// Every event for `concepts` in `workspace`, oldest first.
-    /// Honors `concept_id_map` for legacy disambiguated ids.
+    /// Every event for `concepts` in the project `workspace` belongs to,
+    /// oldest first. Honors `concept_id_map` for legacy disambiguated ids.
     pub fn events(&self, workspace: &str, concepts: &[String]) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT e.id, e.workspace, e.kind, e.ref, e.detail_json, e.at \
-             FROM events e \
-             WHERE e.workspace = ?1 \
-               AND ( \
-                   (e.concept = ?2 AND NOT EXISTS ( \
-                       SELECT 1 FROM concept_id_map m \
-                       WHERE m.workspace = e.workspace \
-                         AND m.legacy_id = e.concept \
-                         AND e.id <= m.max_event_id \
-                         AND m.concept_id != ?2 \
-                   )) \
-                   OR EXISTS ( \
-                       SELECT 1 FROM concept_id_map m \
-                       WHERE m.workspace = e.workspace \
-                         AND m.legacy_id = e.concept \
-                         AND e.id <= m.max_event_id \
-                         AND m.concept_id = ?2 \
-                   ) \
-               ) \
-             ORDER BY e.id",
-        )?;
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for c in concepts {
-            if !seen.insert(c.as_str()) {
-                continue;
-            }
-            let rows = stmt.query_map(params![workspace, c], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, ws, kind, reference, detail, at) = row?;
-                let Some(kind) = EventKind::parse(&kind) else {
-                    continue;
-                };
-                out.push(Event {
-                    id,
-                    workspace: ws,
-                    concept: c.clone(),
-                    kind,
-                    reference,
-                    detail: serde_json::from_str(&detail).unwrap_or_default(),
-                    at,
-                });
-            }
-        }
-        out.sort_by_key(|e| e.id);
+        let scope = Self::scope_of(&conn, workspace)?;
+        // Filtered from every project's events, so the local fold can never
+        // disagree with what `events_for_concepts` calls local.
+        let mut out = Self::events_for_concepts_conn(&conn, concepts)?;
+        out.retain(|e| e.workspace == scope);
         Ok(out)
     }
 

@@ -93,10 +93,13 @@ pub fn check(env: &SetupEnv) -> Result<Report> {
             .map(|p| format!(" ({})", p.display()))
             .unwrap_or_default()
     ));
-    r.lines.push(format!(
-        "Database: {}",
-        crate::config::Config::load().db_path.display()
-    ));
+    let db = crate::config::Config::load().db_path;
+    r.lines.push(format!("Database: {}", db.display()));
+    let backup = crate::paths::pre_projects_backup(&db);
+    if backup.is_file() {
+        r.lines
+            .push(format!("Copy from before projects: {}", backup.display()));
+    }
 
     if let (Some(exe), Some(on_path)) = (exe.as_deref(), first_on_path())
         && on_path != exe

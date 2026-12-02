@@ -480,7 +480,7 @@ async fn an_exam_asks_grades_and_goes_on_until_stopped() {
         prompt.contains("Already asked") && prompt.contains("Warum schlägt der Router"),
         "the next question knows the last one"
     );
-    let ws = crate::understanding::workspace_key(&s.cwd);
+    let ws = crate::project::key_for(&s.cwd);
     let ids: Vec<String> = ["dispatch", "handlers", "registry"]
         .map(String::from)
         .to_vec();
@@ -540,7 +540,7 @@ async fn an_ignored_quick_check_is_dropped_without_a_record() {
             .content
             .starts_with("**Not found**")
     );
-    let ws = crate::understanding::workspace_key(&s.cwd);
+    let ws = crate::project::key_for(&s.cwd);
     let ids: Vec<String> = ["dispatch", "handlers", "registry"]
         .map(String::from)
         .to_vec();
@@ -624,7 +624,7 @@ async fn a_claim_of_understanding_gets_one_candidate_then_chat_goes_on() {
         s.history.last().unwrap().content,
         "Richtig: nachgeschlagen."
     );
-    let ws = crate::understanding::workspace_key(&s.cwd);
+    let ws = crate::project::key_for(&s.cwd);
     let events = rt
         .store
         .events(&ws, &["dispatch".to_string(), "handlers".to_string()])
@@ -860,7 +860,7 @@ async fn a_question_is_answered_without_a_task() {
         false,
     );
     let session = rt.load_session("s").unwrap().unwrap();
-    let ws = crate::understanding::workspace_key(&session.cwd);
+    let ws = crate::project::key_for(&session.cwd);
     rt.store
         .upsert_workspace_concept(
             &ws,
@@ -1980,7 +1980,7 @@ fn session(rt: &Runtime) -> Session {
 
 fn events_of(rt: &Runtime, concept: &str) -> Vec<Event> {
     let s = session(rt);
-    let ws = crate::understanding::workspace_key(&s.cwd);
+    let ws = crate::project::key_for(&s.cwd);
     rt.store.events(&ws, &[concept.to_string()]).unwrap()
 }
 
@@ -2667,7 +2667,7 @@ async fn tell_is_gated_while_a_review_secret_is_active() {
     assert!(last.ends_with(crate::secrets::FIXED_REPLY), "{last}");
     assert!(!last.contains("falls back to help"), "{last}");
     assert!(engine.replies.lock().unwrap().is_empty());
-    let ws = crate::understanding::workspace_key(&s.cwd);
+    let ws = crate::project::key_for(&s.cwd);
     assert!(
         rt.store.concepts(&ws).unwrap().is_empty(),
         "nothing recorded as told"
@@ -4675,7 +4675,7 @@ async fn a_check_passed_in_another_thread_of_the_folder_counts_here() {
     // A quick check in this folder's chat thread passed on the idea, as
     // that thread worded it.
     let chat = session(&rt);
-    let ws = crate::understanding::workspace_key(&chat.cwd);
+    let ws = crate::project::key_for(&chat.cwd);
     rt.store
         .upsert_workspace_concept(
             &ws,
@@ -5227,7 +5227,7 @@ async fn cross_workspace_prior_transfer_check_fast_promotion_and_prompt_privacy(
 
     // Workspace A establishes Solid evidence on `electric-field`.
     let sa = rt.create_session("sa".into(), dir_a.clone()).unwrap();
-    let ws_a = crate::understanding::workspace_key(&sa.cwd);
+    let ws_a = crate::project::key_for(&sa.cwd);
     store
         .upsert_workspace_concept(
             &ws_a,
@@ -5380,7 +5380,7 @@ async fn homonym_safe_concept_resolution_uses_domain_tags() {
 
     // Workspace A records physics "field".
     let sa = rt.create_session("sa".into(), dir_a.clone()).unwrap();
-    let ws_a = crate::understanding::workspace_key(&sa.cwd);
+    let ws_a = crate::project::key_for(&sa.cwd);
     store
         .upsert_workspace_concept(
             &ws_a,
@@ -5592,7 +5592,7 @@ async fn same_workspace_shown_part_advances_immediately_with_carryover_note() {
 
     // Prior thread in the same workspace already passed `dispatch`.
     let s1 = rt.create_session("s1".into(), dir.clone()).unwrap();
-    let ws = crate::understanding::workspace_key(&s1.cwd);
+    let ws = crate::project::key_for(&s1.cwd);
     store
         .upsert_workspace_concept(
             &ws,
@@ -5660,7 +5660,7 @@ async fn why_why_all_and_append_only_revisit() {
 
     // Workspace A has Solid evidence on `electric-field` and another concept `ohms-law`.
     let sa = rt.create_session("sa".into(), dir_a.clone()).unwrap();
-    let ws_a = crate::understanding::workspace_key(&sa.cwd);
+    let ws_a = crate::project::key_for(&sa.cwd);
     for (id, label) in [
         ("electric-field", "Electric field"),
         ("ohms-law", "Ohm's law"),
@@ -5810,7 +5810,7 @@ async fn a7_vouched_and_handoff_remain_strictly_local_only() {
 
     // Workspace A has Solid evidence on `dispatch`.
     let sa = rt.create_session("sa".into(), dir_a.clone()).unwrap();
-    let ws_a = crate::understanding::workspace_key(&sa.cwd);
+    let ws_a = crate::project::key_for(&sa.cwd);
     store
         .upsert_workspace_concept(
             &ws_a,

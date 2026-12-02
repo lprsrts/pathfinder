@@ -26,6 +26,7 @@ pub mod paths;
 pub mod pdftext;
 pub mod picker;
 pub mod plugin_state;
+pub mod project;
 pub mod providers;
 pub mod runtime;
 pub mod secrets;

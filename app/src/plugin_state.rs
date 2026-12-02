@@ -37,27 +37,6 @@ pub struct PluginSession {
     pub updated_at: i64,
 }
 
-/// Normalizes a workspace path to its canonical root string.
-///
-/// Inside a git repository, resolves the git top-level directory first so
-/// subdirectories and the repo root share one `plugin_sessions` row. Falls back
-/// to `std::fs::canonicalize` (via `dunce`) and finally the input path.
-pub fn normalize_workspace_root(path: &Path) -> String {
-    let root = crate::ledger::repo_root(path).unwrap_or_else(|| path.to_path_buf());
-    let canonical = dunce::canonicalize(&root)
-        .or_else(|_| std::fs::canonicalize(&root))
-        .unwrap_or(root);
-    let mut s = canonical.to_string_lossy().into_owned();
-    while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
-        // Preserve Windows drive root like `C:\`.
-        if s.len() == 3 && s.as_bytes()[1] == b':' {
-            break;
-        }
-        s.pop();
-    }
-    s
-}
-
 pub fn ensure_table_conn(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_TABLE_SQL)?;
     Ok(())
@@ -95,12 +74,12 @@ pub fn get_by_key_conn(conn: &Connection, workspace_root: &str) -> Result<Option
 }
 
 pub fn get(store: &Store, workspace: &Path) -> Result<Option<PluginSession>> {
-    let key = normalize_workspace_root(workspace);
+    let key = crate::project::key_for(workspace);
     store.with_conn(|conn| get_by_key_conn(conn, &key))
 }
 
 pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<PluginSession> {
-    let key = normalize_workspace_root(workspace);
+    let key = crate::project::key_for(workspace);
     let now = understanding::now();
     store.with_conn(|conn| {
         ensure_table_conn(conn)?;
@@ -135,12 +114,13 @@ pub fn activate(store: &Store, workspace: &Path, session_id: &str) -> Result<Plu
             "#,
             params![key, session_id, now],
         )?;
+        crate::project::mirror_plugin_session(conn, &key)?;
         Ok(get_by_key_conn(conn, &key)?.expect("plugin_session inserted"))
     })
 }
 
 pub fn deactivate(store: &Store, workspace: &Path) -> Result<bool> {
-    let key = normalize_workspace_root(workspace);
+    let key = crate::project::key_for(workspace);
     let now = understanding::now();
     store.with_conn(|conn| {
         ensure_table_conn(conn)?;
@@ -151,6 +131,9 @@ pub fn deactivate(store: &Store, workspace: &Path) -> Result<bool> {
              WHERE workspace_root = ?1",
             params![key, now],
         )?;
+        if changed > 0 {
+            crate::project::mirror_plugin_session(conn, &key)?;
+        }
         Ok(changed > 0)
     })
 }
@@ -165,7 +148,7 @@ pub fn grant_edit(
     if !matches!(kind, "handoff" | "delegate") {
         bail!("invalid edit grant kind `{kind}`; expected `handoff` or `delegate`");
     }
-    let key = normalize_workspace_root(workspace);
+    let key = crate::project::key_for(workspace);
     let now = understanding::now();
     store.with_conn(|conn| {
         ensure_table_conn(conn)?;
@@ -179,12 +162,13 @@ pub fn grant_edit(
         if changed == 0 {
             bail!("no Pathfinder plugin session exists for workspace `{key}`; call pathfinder_session_start first");
         }
+        crate::project::mirror_plugin_session(conn, &key)?;
         Ok(get_by_key_conn(conn, &key)?.expect("plugin_session updated"))
     })
 }
 
 pub fn clear_edit(store: &Store, workspace: &Path) -> Result<bool> {
-    let key = normalize_workspace_root(workspace);
+    let key = crate::project::key_for(workspace);
     let now = understanding::now();
     store.with_conn(|conn| {
         ensure_table_conn(conn)?;
@@ -195,6 +179,9 @@ pub fn clear_edit(store: &Store, workspace: &Path) -> Result<bool> {
              WHERE workspace_root = ?1",
             params![key, now],
         )?;
+        if changed > 0 {
+            crate::project::mirror_plugin_session(conn, &key)?;
+        }
         Ok(changed > 0)
     })
 }
@@ -287,18 +274,5 @@ mod tests {
         store.retire_secret(&sec.id).unwrap();
         assert!(!has_active_secret(&store, "sess-1").unwrap());
         assert!(active_secret_ids(&store, "sess-1").unwrap().is_empty());
-    }
-
-    #[test]
-    fn normalize_workspace_root_trims_trailing_slashes() {
-        let a = normalize_workspace_root(Path::new("/nonexistent/pf-trail///"));
-        let b = normalize_workspace_root(Path::new("/nonexistent/pf-trail"));
-        assert_eq!(a, b);
-        assert!(!a.ends_with(['/', '\\']));
-
-        let cwd = std::env::current_dir().unwrap();
-        let root = cwd.ancestors().last().unwrap();
-        let normalized = normalize_workspace_root(root);
-        assert_eq!(Path::new(&normalized), root);
     }
 }

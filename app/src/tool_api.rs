@@ -760,7 +760,7 @@ fn with_update_first(started: Value, version: String) -> Value {
 
 fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root_str = crate::project::key_for(&raw_cwd);
     let root = PathBuf::from(&root_str);
 
     let explicit_id = args
@@ -832,7 +832,7 @@ fn session_start(ctx: &ToolContext, args: Value) -> Result<Value> {
 
 fn session_end(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root_str = crate::project::key_for(&raw_cwd);
     let root = PathBuf::from(&root_str);
 
     let session = ctx.load_session_optional(&root, &args);
@@ -856,7 +856,7 @@ fn session_end(ctx: &ToolContext, args: Value) -> Result<Value> {
 
 fn session_status(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root_str = plugin_state::normalize_workspace_root(&raw_cwd);
+    let root_str = crate::project::key_for(&raw_cwd);
     let root = PathBuf::from(&root_str);
 
     let ps = plugin_state::get(&ctx.store, &root)?;
@@ -924,9 +924,7 @@ const VIEW_CHECKS: usize = 120;
 /// not only those near the check: a check can be built to embody one (A5
 /// T1), so what went missing would say what the check is about.
 pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
-    let root = PathBuf::from(plugin_state::normalize_workspace_root(
-        &ctx.resolve_workspace(args),
-    ));
+    let root = PathBuf::from(crate::project::key_for(&ctx.resolve_workspace(args)));
     let Some(session) = ctx.load_session_optional(&root, args) else {
         return json!({"has_session": false});
     };
@@ -998,7 +996,7 @@ pub(crate) fn session_view(ctx: &ToolContext, args: &Value) -> Value {
 
     let events = ctx
         .store
-        .events(&understanding::workspace_key(&session.cwd), &concept_ids)
+        .events(&crate::project::key_for(&session.cwd), &concept_ids)
         .unwrap_or_default();
     let here = ctx.store.verdict_event_ids(&session.id).unwrap_or_default();
     let verdict_parts = ctx.store.verdict_parts(&session.id).unwrap_or_default();
@@ -1656,7 +1654,7 @@ fn record_event(ctx: &ToolContext, args: Value) -> Result<Value> {
         );
     }
 
-    let ws = understanding::workspace_key(&session.cwd);
+    let ws = crate::project::key_for(&session.cwd);
     let mut concepts: Vec<String> = match args.get("concepts") {
         Some(Value::Array(arr)) => arr
             .iter()
@@ -1995,7 +1993,7 @@ fn why(ctx: &ToolContext, args: Value) -> Result<Value> {
     let mut session = match ctx.load_session(&cwd, &args) {
         Ok(s) => s,
         Err(_) => {
-            let root = PathBuf::from(plugin_state::normalize_workspace_root(&cwd));
+            let root = PathBuf::from(crate::project::key_for(&cwd));
             Session::new(String::new(), root)
         }
     };
@@ -2016,7 +2014,7 @@ fn why(ctx: &ToolContext, args: Value) -> Result<Value> {
         ctx.runtime.api_folder_record(&session)
     };
 
-    let ws = understanding::workspace_key(&session.cwd);
+    let ws = crate::project::key_for(&session.cwd);
     let concept_ids: Vec<String> = if all {
         ctx.store
             .all_concepts()
@@ -2534,7 +2532,7 @@ async fn gate_check_inner(ctx: &ToolContext, args: Value) -> Result<Value> {
 
 fn handoff_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let root = PathBuf::from(crate::project::key_for(&raw_cwd));
     let mut session = ctx.load_session(&root, &args)?;
     let part_id = args
         .get("part_id")
@@ -2643,7 +2641,7 @@ fn handoff_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
 
 fn delegate_begin(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let root = PathBuf::from(crate::project::key_for(&raw_cwd));
     let mut session = ctx.load_session(&root, &args)?;
     let part_id = args
         .get("part_id")
@@ -2733,7 +2731,7 @@ async fn settled_snapshot(git_root: &Path) -> Result<String> {
 
 async fn work_finish(ctx: &ToolContext, args: Value) -> Result<Value> {
     let raw_cwd = ctx.resolve_workspace(&args);
-    let root = PathBuf::from(plugin_state::normalize_workspace_root(&raw_cwd));
+    let root = PathBuf::from(crate::project::key_for(&raw_cwd));
     let mut session = ctx.load_session(&root, &args)?;
     let ps = plugin_state::get(&ctx.store, &root)?;
 
@@ -2919,7 +2917,7 @@ async fn record_work_changes(
         .unwrap_or_default();
     let labels: HashMap<String, String> = ctx
         .store
-        .concepts(&understanding::workspace_key(&session.cwd))
+        .concepts(&crate::project::key_for(&session.cwd))
         .unwrap_or_default()
         .into_iter()
         .map(|c| (c.id, c.label))
@@ -4146,7 +4144,7 @@ mod tests {
         .await
         .unwrap();
         let session = ctx.load_session_optional(&dir, &json!({})).unwrap();
-        let ws = understanding::workspace_key(&session.cwd);
+        let ws = crate::project::key_for(&session.cwd);
         for (id, concept, source) in [("m-judge", "speed", "judge"), ("m-log", "focus", "log")] {
             ctx.store
                 .add_misconception(
