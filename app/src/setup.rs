@@ -593,7 +593,7 @@ fn claude_desktop_config_path(env: &SetupEnv) -> PathBuf {
 /// Said at install, so nobody finds out from a refused check. The app's
 /// connection doesn't say it's Claude Code, so the MCP server refuses it
 /// checks (`mcp::host_of`).
-const DESKTOP_NO_CHECKS: &str = "Checks of understanding don't run through this connection: Pathfinder can't confirm Claude Desktop keeps a check's answer key apart from the model you talk to, so the check tools refuse and record nothing. Run checks in Claude Code (`pathfinder setup claude`), Codex or the Pathfinder terminal app.";
+const DESKTOP_NO_CHECKS: &str = "Checks of understanding: Pathfinder can't confirm Claude Desktop keeps a check's answer key apart from the model you talk to, so Claude Desktop never writes or grades one. If you've connected a model account (`pathfinder auth login`), Pathfinder's own model writes and grades each check, at least two calls on that account; without one, the check tools refuse and record nothing. Claude Code (`pathfinder setup claude`), Codex and the Pathfinder terminal app run checks too.";
 
 fn setup_claude_desktop(env: &SetupEnv, opts: &SetupOptions) -> Result<TargetReport> {
     if opts.scope == Scope::Project {
@@ -2563,12 +2563,12 @@ mod tests {
             ..dry_run
         };
         let installed = execute(&fx.env, &install).unwrap();
-        // It says up front that checks don't run there.
+        // It says up front who writes and grades checks there.
         assert!(
             installed[0]
                 .next_steps
                 .iter()
-                .any(|s| s.contains("Checks of understanding don't run")),
+                .any(|s| s.contains("Claude Desktop never writes or grades one")),
             "{:?}",
             installed[0].next_steps
         );

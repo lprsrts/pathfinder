@@ -433,6 +433,8 @@ flowchart LR
     T1[a concept with an open misconception<br/>→ flawed candidate that embodies it] --> T2[a concept with no evidence:<br/>unknown, claimed or delegated] --> T3[a shaky concept] --> T4[the concept with<br/>the fewest passes or oldest evidence]
 ```
 
+Server checks (`server_model`, for a chat app without subagents) differ at T1: the model you talk to has seen your misconceptions, so the flaw coin alone decides. The candidate aims at the misconception only when the coin comes up flawed, and is a correct one on the same concept otherwise, so a misconception can take more checks to resolve there.
+
 *Gaps, checked when a part is entered (after a claim or a delegation, only when there is a next part to enter; right after an agent run, only gaps on that run's concepts, the rest wait for the next part entered):*
 
 ```mermaid

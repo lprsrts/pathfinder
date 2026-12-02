@@ -780,6 +780,7 @@ mod tests {
         let ctx = crate::engine::RunContext {
             cancel: cancel.clone(),
             host: None,
+            deadline: None,
         };
         let started = std::time::Instant::now();
         let stopper = cancel.clone();

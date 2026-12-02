@@ -25,7 +25,7 @@ Pathfinder helps you understand a task before you hand it to an AI agent. Use it
 2. Set up your harness. For example, run `pathfinder setup codex` for Codex. The [plugin guide](docs/plugins.md#per-harness-installation) has the command and any extra steps for each harness, including the Claude Desktop MCP setup.
 3. Open your working folder in your harness and ask **“Start a Pathfinder session on this folder.”** When you’re done, ask to end the session.
 
-Understanding checks use isolated subagents on your harness’s model. You don’t need separate model credentials in Pathfinder. [The plugin guide](docs/plugins.md#honest-boundaries-in-host-harnesses-14) explains how edit protection and answer gating depend on the host.
+Understanding checks use isolated subagents on your harness’s model. You don’t need separate model credentials in Pathfinder. Claude Desktop and other MCP clients without subagents get checks only when the computer running `pathfinder mcp` has a model account connected: Pathfinder’s own model then writes and grades them. [The plugin guide](docs/plugins.md#honest-boundaries-in-host-harnesses-14) explains how edit protection and answer gating depend on the host.
 
 ## How it works
 

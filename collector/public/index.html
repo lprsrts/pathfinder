@@ -881,7 +881,7 @@
   const setupNote = document.getElementById("setup-note");
   if (picker && setupCmd && setupNote) {
     const after = {
-      "claude-desktop": "Then quit and reopen Claude Desktop. Checks of understanding don’t run there: take them in Claude Code, Codex or the terminal app.",
+      "claude-desktop": "Then quit and reopen Claude Desktop. Checks of understanding run there only if you’ve connected a model account with pathfinder auth login: Pathfinder’s own model writes and grades them. Otherwise take them in Claude Code, Codex or the terminal app.",
       opencode: "Then restart OpenCode.",
       pi: "Then type /reload in Pi.",
     };

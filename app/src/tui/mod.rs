@@ -2816,6 +2816,7 @@ impl App {
             host: Some(Arc::new(TuiHost {
                 tx: self.tx.clone(),
             })),
+            deadline: None,
         };
         let rt = self.rt.clone();
         let id = self.session.id.clone();
