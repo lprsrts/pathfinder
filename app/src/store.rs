@@ -29,7 +29,9 @@ const BACKUP_RETRY_SECS: i64 = 3600;
 /// goes, so a live one is never this old.
 const STALE_TEMP_SECS: u64 = 600;
 
-/// Deletes a copy cut short by a process that was stopped mid-way.
+/// Deletes a copy cut short by a process that was stopped mid-way. It is
+/// moved to a name of this process's own first, so a temp another process
+/// has just made in its place is never the one deleted.
 fn remove_stale_temp(backup: &Path) {
     let tmp = crate::paths::pre_projects_temp(backup);
     let stale = fs::metadata(&tmp)
@@ -38,7 +40,34 @@ fn remove_stale_temp(backup: &Path) {
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age.as_secs() >= STALE_TEMP_SECS);
     if stale {
-        let _ = fs::remove_file(&tmp);
+        let mut name = tmp.as_os_str().to_os_string();
+        name.push(format!(
+            ".{}.{}",
+            std::process::id(),
+            crate::understanding::now()
+        ));
+        let doomed = std::path::PathBuf::from(name);
+        if fs::rename(&tmp, &doomed).is_ok() {
+            let _ = fs::remove_file(&doomed);
+        }
+    }
+}
+
+/// Whether the file at `path` is still the one `mine` has open. Another
+/// process may have removed it (and made a new one) while it was written.
+fn still_mine(mine: &fs::File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (mine.metadata(), fs::metadata(path)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mine;
+        path.is_file()
     }
 }
 
@@ -221,7 +250,8 @@ impl Store {
     /// file at that name may be anything (a copy someone cut short, one
     /// put back from elsewhere), so it is checked, not trusted. Only
     /// happens while projects aren't set up, so the check's full read of
-    /// the copy is paid about once.
+    /// the copy is paid about once. The project tables may be there, empty:
+    /// an open whose copy failed or was left to another process makes them.
     fn is_whole_copy(backup: &Path) -> bool {
         if !backup.is_file() {
             return false;
@@ -230,9 +260,11 @@ impl Store {
             let copy =
                 Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let ok: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-            Ok(ok == "ok"
-                && Self::has_table(&copy, "sessions")?
-                && !Self::has_table(&copy, "projects")?)
+            if ok != "ok" || !Self::has_table(&copy, "sessions")? {
+                return Ok(false);
+            }
+            Ok(!Self::has_table(&copy, "projects")?
+                || !copy.prepare("SELECT 1 FROM projects LIMIT 1")?.exists([])?)
         };
         check().unwrap_or(false)
     }
@@ -264,21 +296,33 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             open.mode(0o600);
         }
-        match open.open(&tmp) {
-            Ok(_) => {}
+        let mine = match open.open(&tmp) {
+            Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
             Err(err) => {
                 return Err(err).with_context(|| format!("make {}", tmp.display()));
             }
-        }
-        let result = Self::write_copy(conn, &tmp).and_then(|()| {
-            fs::rename(&tmp, backup)
-                .with_context(|| format!("move the copy to {}", backup.display()))
-        });
-        if result.is_err() {
+        };
+        let result = Self::write_copy(conn, &tmp)
+            .and_then(|()| Self::put_copy_in_place(&mine, &tmp, backup));
+        if result.is_err() && still_mine(&mine, &tmp) {
             let _ = fs::remove_file(&tmp);
         }
         result.map(|()| true)
+    }
+
+    /// Renames the finished temp `tmp` to `backup`, but only if it is still
+    /// the file this process made and a whole copy: one removed mid-way
+    /// (and maybe made again, empty or by another process) never becomes
+    /// the copy.
+    fn put_copy_in_place(mine: &fs::File, tmp: &Path, backup: &Path) -> Result<()> {
+        if !still_mine(mine, tmp) {
+            anyhow::bail!("{} was removed while the copy was written", tmp.display());
+        }
+        if !Self::is_whole_copy(tmp) {
+            anyhow::bail!("{} is not a whole copy of the store", tmp.display());
+        }
+        fs::rename(tmp, backup).with_context(|| format!("move the copy to {}", backup.display()))
     }
 
     /// Fills the empty, private file `to` with a copy of the store.
@@ -287,11 +331,20 @@ impl Store {
         // never readable by others, even cut short.
         conn.execute("VACUUM INTO ?1", params![to.to_string_lossy().as_ref()])
             .with_context(|| format!("copy the store to {}", to.display()))?;
+        Self::strip_outboxes(to)
+    }
+
+    fn strip_outboxes(to: &Path) -> Result<()> {
         // The copy is for putting the store back by hand. What was waiting
         // to be sent is left out, so `pathfinder data delete` can't leave it
         // behind in here. Deleted pages are zeroed in place, and the journal
         // kept in memory, rather than writing the whole copy a second time.
-        let copy = Connection::open(to)?;
+        // Opened without CREATE: if the temp is gone, this fails rather than
+        // making an empty database at its name.
+        let copy = Connection::open_with_flags(
+            to,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
         copy.query_row("PRAGMA journal_mode = MEMORY", [], |_| Ok(()))?;
         copy.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
         for t in ["telemetry_outbox", "history_outbox"] {
@@ -1487,6 +1540,70 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_temp_removed_while_the_copy_is_written_never_becomes_the_copy() {
+        let dir = std::env::temp_dir().join(format!("pf-copy-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let backup = dir.join("harness.sqlite-pre-projects");
+        let tmp = crate::paths::pre_projects_temp(&backup);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sessions (id TEXT); INSERT INTO sessions VALUES ('a');")
+            .unwrap();
+        let make = || fs::File::create_new(&tmp).unwrap();
+
+        // Removed mid-copy, then written again by this copy.
+        let mine = make();
+        fs::remove_file(&tmp).unwrap();
+        let _ = Store::write_copy(&conn, &tmp);
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).ok();
+
+        // Removed mid-copy, and an empty file made at its name.
+        let mine = make();
+        fs::remove_file(&tmp).unwrap();
+        fs::write(&tmp, b"").unwrap();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).unwrap();
+
+        // Still ours but not a whole copy.
+        let mine = make();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&tmp).unwrap();
+
+        // A whole copy goes in place, also with the project tables made
+        // empty by an earlier open whose copy failed.
+        conn.execute_batch("CREATE TABLE projects (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        let mine = make();
+        Store::write_copy(&conn, &tmp).unwrap();
+        Store::put_copy_in_place(&mine, &tmp, &backup).unwrap();
+        assert!(Store::is_whole_copy(&backup) && !tmp.exists());
+        // A store that already has projects isn't one from before them.
+        conn.execute_batch("INSERT INTO projects VALUES (1);")
+            .unwrap();
+        fs::remove_file(&backup).unwrap();
+        let mine = make();
+        Store::write_copy(&conn, &tmp).unwrap();
+        assert!(Store::put_copy_in_place(&mine, &tmp, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_copy_is_reopened_without_making_a_new_file() {
+        let dir = std::env::temp_dir().join(format!("pf-copy-reopen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("gone.tmp");
+        assert!(Store::strip_outboxes(&gone).is_err());
+        assert!(!gone.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn round_trips_session_outcomes_and_critic_events() {

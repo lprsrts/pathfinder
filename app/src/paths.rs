@@ -273,14 +273,14 @@ pub fn pre_projects_temp(backup: &Path) -> PathBuf {
 }
 
 /// Deletes that copy, and one cut short. It holds what the store held on
-/// the day it was made (deleted threads, answer keys). Returns whether
-/// there was a copy.
-pub fn remove_pre_projects_backup(db: &Path) -> bool {
+/// the day it was made (deleted threads, answer keys). Returns the files
+/// that were there and are now gone.
+pub fn remove_pre_projects_backup(db: &Path) -> Vec<PathBuf> {
     let backup = pre_projects_backup(db);
-    let mut removed = false;
-    for file in [pre_projects_temp(&backup), backup] {
+    let mut removed = Vec::new();
+    for file in [backup.clone(), pre_projects_temp(&backup)] {
         match std::fs::remove_file(&file) {
-            Ok(()) => removed = true,
+            Ok(()) => removed.push(file),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => tracing::warn!("could not delete {}: {err}", file.display()),
         }

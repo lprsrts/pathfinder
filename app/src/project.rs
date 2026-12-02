@@ -1703,8 +1703,18 @@ mod tests {
 
         // Deleting the copy takes one cut short too.
         fs::write(&tmp, b"half").unwrap();
-        assert!(crate::paths::remove_pre_projects_backup(&db));
+        assert_eq!(
+            crate::paths::remove_pre_projects_backup(&db),
+            vec![backup.clone(), tmp.clone()]
+        );
         assert!(!tmp.exists() && !backup.exists());
+        // Only what was there is named.
+        fs::write(&tmp, b"half").unwrap();
+        assert_eq!(
+            crate::paths::remove_pre_projects_backup(&db),
+            vec![tmp.clone()]
+        );
+        assert!(crate::paths::remove_pre_projects_backup(&db).is_empty());
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -1801,27 +1811,23 @@ mod tests {
     }
 
     #[test]
-    fn the_server_finds_a_session_an_older_version_keyed_by_a_subfolder() {
-        let dir = temp_dir("subrow");
+    fn a_session_in_a_parent_folder_is_not_the_repos_session() {
+        let dir = temp_dir("parentrow");
         let root = repo(&dir.join("r"));
-        let sub = root.join("sub");
-        fs::create_dir_all(&sub).unwrap();
-        let db = dir.join("harness.sqlite");
-        let store = Store::open(&db).unwrap();
-        // 0.8.0 without git keyed the session by the folder it started in.
-        store
-            .with_conn(|c| {
-                add_plugin_session(c, &s(&sub), "old", 5);
-                Ok(())
-            })
-            .unwrap();
-        let found = crate::plugin_state::get(&store, &sub).unwrap().unwrap();
-        assert_eq!(found.session_id, "old");
-        // And changes go to that row, the one the hooks read.
-        crate::plugin_state::grant_edit(&store, &sub, "handoff", "p1", None).unwrap();
-        let row = crate::plugin_state::get(&store, &sub).unwrap().unwrap();
-        assert_eq!(row.workspace_root, s(&sub));
-        assert_eq!(row.edit_grant_part_id.as_deref(), Some("p1"));
+        let store = Store::open(&dir.join("harness.sqlite")).unwrap();
+        // A session started in the plain folder above the repo.
+        crate::plugin_state::activate(&store, &dir, "parent").unwrap();
+        for at in [root.clone(), PathBuf::from(key_for(&root))] {
+            assert!(crate::plugin_state::get(&store, &at).unwrap().is_none());
+            assert!(!crate::plugin_state::deactivate(&store, &at).unwrap());
+            assert!(!crate::plugin_state::clear_edit(&store, &at).unwrap());
+            assert!(crate::plugin_state::grant_edit(&store, &at, "handoff", "p1", None).is_err());
+        }
+        // The parent's session is untouched.
+        let row = crate::plugin_state::get(&store, &dir).unwrap().unwrap();
+        assert_eq!(row.session_id, "parent");
+        assert!(row.active);
+        assert_eq!(row.edit_grant_part_id, None);
         fs::remove_dir_all(&dir).ok();
     }
 
